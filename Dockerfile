@@ -17,23 +17,39 @@ COPY backend/Cargo.toml backend/Cargo.lock* ./
 COPY backend/src ./src
 RUN cargo build --release --locked 2>/dev/null || cargo build --release
 
-# ── Stage 3: Minimal runtime image with FFmpeg & fonts ──────────────────────
+# ── Stage 3: Minimal runtime image with FFmpeg, fonts & AI engines ──────────
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg fontconfig fonts-dejavu-core fonts-liberation2 fonts-noto-core \
+    fonts-noto-color-emoji python3 python3-venv libglib2.0-0 libgomp1 \
     ca-certificates curl tini \
   && rm -rf /var/lib/apt/lists/* \
   && fc-cache -fv
+
+# Isolated Python AI runtime: Whisper (subtitles), OpenCV (reframe), ONNX U2Net (bg remove), Pillow (emojis)
+RUN python3 -m venv /opt/venv \
+  && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
+  && /opt/venv/bin/pip install --no-cache-dir \
+       numpy pillow opencv-python-headless onnxruntime faster-whisper
+
+# Pre-download lightweight U2Netp ONNX model (~4.5 MB) for instant background removal
+RUN mkdir -p /opt/models \
+  && curl -fsSL -o /opt/models/u2netp.onnx \
+     "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx" \
+  || true
 
 WORKDIR /app
 COPY --from=backend-builder /app/backend/target/release/dory-backend /usr/local/bin/dory-backend
 COPY --from=frontend-builder /app/frontend/dist /app/static
 
-RUN mkdir -p /data/uploads /data/exports /data/cache /data/projects
+RUN mkdir -p /data/uploads /data/exports /data/cache/whisper /data/projects
 
 ENV DORY_PORT=8088 \
     DORY_DATA_DIR=/data \
     DORY_STATIC_DIR=/app/static \
+    DORY_PYTHON_BIN=/opt/venv/bin/python \
+    DORY_BG_MODEL_PATH=/opt/models/u2netp.onnx \
+    DORY_WHISPER_CACHE=/data/cache/whisper \
     RUST_LOG=dory_backend=info,tower_http=info
 
 EXPOSE 8088

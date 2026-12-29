@@ -488,3 +488,136 @@ pub async fn record_recent(Json(req): Json<RecordRecentReq>) -> Json<Vec<RecentP
     save_recents_list(&list);
     Json(list)
 }
+
+// ── AI Engines (Whisper, OpenCV Auto-Reframe, ONNX U2Net Bg Remove) ─────────
+
+pub async fn ai_status() -> Json<serde_json::Value> {
+    let status = tokio::task::spawn_blocking(|| {
+        use crate::core::python_runtime::{
+            available_ram_mb, find_onnx_model, find_python_bin, find_python_for_module,
+            recommended_whisper_model,
+        };
+        let py = find_python_bin();
+        let has_whisper = find_python_for_module("faster_whisper").is_some();
+        let has_opencv = find_python_for_module("cv2").is_some();
+        let has_onnx = find_python_for_module("onnxruntime").is_some();
+        let bg_model = find_onnx_model().is_some();
+        let free_ram_mb = available_ram_mb();
+        let (rec_model, note) = recommended_whisper_model();
+        serde_json::json!({
+            "venvReady": py.is_some(),
+            "venvPath": py.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+            "hasWhisper": has_whisper,
+            "hasOpencv": has_opencv,
+            "hasOnnxruntime": has_onnx,
+            "hasBgModel": bg_model && has_onnx,
+            "freeRamMb": free_ram_mb,
+            "recommendedModel": rec_model,
+            "note": note,
+            "usingIsolatedVenv": true,
+        })
+    })
+    .await
+    .unwrap_or_else(|_| serde_json::json!({ "hasWhisper": false, "hasOpencv": false, "hasBgModel": false }));
+    Json(status)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoSubsReq {
+    pub clips: Vec<crate::studio::studio_whisper::WhisperClipInput>,
+    #[serde(default = "default_tiny")]
+    pub model_size: String,
+    #[serde(default = "default_es")]
+    pub language: String,
+    pub max_words: Option<u32>,
+}
+
+fn default_tiny() -> String { "base".to_string() }
+fn default_es() -> String { "es".to_string() }
+
+pub async fn auto_subtitles_batch(
+    Json(req): Json<AutoSubsReq>,
+) -> Result<Json<Vec<crate::studio::studio_whisper::WhisperClipResult>>, (StatusCode, String)> {
+    let mut clips = Vec::with_capacity(req.clips.len());
+    for mut c in req.clips {
+        let canon = resolve_sandboxed_path(&c.path).map_err(err_400)?;
+        c.path = canon.to_string_lossy().to_string();
+        clips.push(c);
+    }
+    let res = crate::studio::studio_whisper::generate_auto_subtitles_batch(
+        clips,
+        req.model_size,
+        req.language,
+        req.max_words,
+    )
+    .await
+    .map_err(err_400)?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReframeReq {
+    pub path: String,
+    pub source_start: f64,
+    pub source_duration: f64,
+    #[serde(default = "default_one_f64")]
+    pub speed: f64,
+    pub crop_x: Option<f64>,
+    pub crop_y: Option<f64>,
+    pub crop_w: Option<f64>,
+    pub crop_h: Option<f64>,
+    pub rotation: Option<i32>,
+    pub flip_h: Option<bool>,
+}
+
+fn default_one_f64() -> f64 { 1.0 }
+
+pub async fn reframe_faces(
+    Json(req): Json<ReframeReq>,
+) -> Result<Json<Vec<crate::studio::studio_reframe::ReframePoint>>, (StatusCode, String)> {
+    let canon = resolve_sandboxed_path(&req.path).map_err(err_400)?;
+    let res = crate::studio::studio_reframe::auto_reframe_faces(
+        canon.to_string_lossy().to_string(),
+        req.source_start,
+        req.source_duration,
+        req.speed,
+        req.crop_x,
+        req.crop_y,
+        req.crop_w,
+        req.crop_h,
+        req.rotation,
+        req.flip_h,
+    )
+    .await
+    .map_err(err_400)?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BgRemoveReq {
+    pub path: String,
+    pub is_image: bool,
+    #[serde(default)]
+    pub source_start: f64,
+    #[serde(default)]
+    pub source_duration: f64,
+}
+
+pub async fn bg_remove(
+    Json(req): Json<BgRemoveReq>,
+) -> Result<Json<crate::studio::studio_bgremove::BgRemoveResult>, (StatusCode, String)> {
+    let canon = resolve_sandboxed_path(&req.path).map_err(err_400)?;
+    let mut res = crate::studio::studio_bgremove::remove_clip_background(
+        canon.to_string_lossy().to_string(),
+        req.is_image,
+        req.source_start,
+        req.source_duration,
+    )
+    .await
+    .map_err(err_400)?;
+    res.mask_path = to_relative_key(Path::new(&res.mask_path));
+    Ok(Json(res))
+}

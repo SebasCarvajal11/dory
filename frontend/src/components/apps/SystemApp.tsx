@@ -26,6 +26,11 @@ export function SystemApp({
   onChangeWallpaper: (id: WallpaperId) => void;
 }) {
   const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [aiStatus, setAiStatus] = useState<{
+    hasWhisper: boolean;
+    hasOpencv: boolean;
+    hasOnnxruntime: boolean;
+  } | null>(null);
   const [cache, setCache] = useState<CacheStats | null>(null);
   const [uploads, setUploads] = useState<UploadedMediaItem[]>([]);
   const [exportsList, setExportsList] = useState<ExportListItem[]>([]);
@@ -35,13 +40,15 @@ export function SystemApp({
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const [h, c, u, e] = await Promise.all([
+      const [h, ai, c, u, e] = await Promise.all([
         api.getHealth(),
+        api.getPythonRuntimeInfo().catch(() => null),
         api.getAuraCacheStats(),
         api.listUploadedMedia(),
         api.listExports(),
       ]);
       setHealth(h);
+      setAiStatus(ai);
       setCache(c);
       setUploads(u);
       setExportsList(e);
@@ -154,6 +161,27 @@ export function SystemApp({
                 </span>
               </div>
             </div>
+            {aiStatus && (
+              <>
+                <div className="rounded-lg border border-white/8 bg-white/[0.03] p-3">
+                  <div className="text-[11px] text-white/50">Subtítulos IA (Whisper)</div>
+                  <div className={`mt-1 flex items-center gap-1.5 font-medium ${aiStatus.hasWhisper ? "text-emerald-300" : "text-white/50"}`}>
+                    {aiStatus.hasWhisper ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
+                    <span>{aiStatus.hasWhisper ? "Activo (CPU int8)" : "No disponible"}</span>
+                  </div>
+                </div>
+                <div className="rounded-lg border border-white/8 bg-white/[0.03] p-3">
+                  <div className="text-[11px] text-white/50">Visión IA (OpenCV + U2Net)</div>
+                  <div className={`mt-1 flex items-center gap-1.5 font-medium ${aiStatus.hasOpencv && aiStatus.hasOnnxruntime ? "text-emerald-300" : "text-amber-300"}`}>
+                    {aiStatus.hasOpencv ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
+                    <span>
+                      {aiStatus.hasOpencv ? "Auto-reframe activo" : "Sin OpenCV"}
+                      {aiStatus.hasOnnxruntime ? " · Recorte ONNX" : ""}
+                    </span>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         ) : (
           <p className="text-[12.5px] text-white/55">Cargando estado del servidor…</p>

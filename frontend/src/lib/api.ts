@@ -9,10 +9,11 @@ import type {
   StudioExportResult,
   StudioProject,
 } from "../types/studio";
-import { triggerBrowserDownload } from "./tauriWindow";
+import { getApiBase, triggerBrowserDownload } from "./tauriWindow";
 
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const fullUrl = url.startsWith("/api/") ? `${getApiBase()}${url}` : url;
+  const res = await fetch(fullUrl, {
     ...init,
     headers: {
       ...(init?.body instanceof FormData || init?.body instanceof Uint8Array
@@ -124,8 +125,10 @@ export const api = {
     }),
   listExports: async () => {
     const list = await reqJson<ExportListItem[]>("/api/exports");
-    lastExportsListCache = list;
-    return list;
+    const base = getApiBase();
+    const mapped = base ? list.map((it) => ({ ...it, url: `${base}${it.url}` })) : list;
+    lastExportsListCache = mapped;
+    return mapped;
   },
 
   // Studio Core APIs (wired 1:1 to DORY Rust Axum backend)
@@ -141,16 +144,29 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ path }),
     }),
-  checkWhisperAvailable: async () => false,
-  checkOpencvAvailable: async () => false,
-  getWhisperRamHint: async () => ({
-    freeRamMb: 0,
-    recommendedModel: "none",
-    note: "Subtítulos automáticos Whisper se ejecutan localmente; en modo web puedes importar archivos .SRT.",
-  }),
+  checkWhisperAvailable: async () => {
+    const st = await reqJson<{ hasWhisper: boolean }>("/api/studio/ai/status");
+    return Boolean(st.hasWhisper);
+  },
+  checkOpencvAvailable: async () => {
+    const st = await reqJson<{ hasOpencv: boolean }>("/api/studio/ai/status");
+    return Boolean(st.hasOpencv);
+  },
+  getWhisperRamHint: async () => {
+    const st = await reqJson<{
+      freeRamMb: number;
+      recommendedModel: string;
+      note: string | null;
+    }>("/api/studio/ai/status");
+    return {
+      freeRamMb: st.freeRamMb ?? 4096,
+      recommendedModel: st.recommendedModel ?? "base",
+      note: st.note ?? null,
+    };
+  },
   installWhisper: async (): Promise<ActionResult> => ({
-    ok: false,
-    message: "En modo web usa la importación de subtítulos .SRT.",
+    ok: true,
+    message: "Whisper ya está preinstalado en el servidor DORY.",
   }),
   importSrtFile: (path: string) =>
     reqJson<SubtitleCue[]>("/api/studio/srt/import", {
@@ -363,15 +379,25 @@ export const api = {
     });
     return res.freedBytes;
   },
-  getPythonRuntimeInfo: async () => ({
-    venvReady: false,
-    venvPath: "",
-    pythonVersion: null,
-    hasWhisper: false,
-    hasOpencv: false,
-    hasOnnxruntime: false,
-    usingIsolatedVenv: false,
-  }),
+  getPythonRuntimeInfo: async () => {
+    const st = await reqJson<{
+      venvReady: boolean;
+      venvPath: string;
+      hasWhisper: boolean;
+      hasOpencv: boolean;
+      hasOnnxruntime: boolean;
+      usingIsolatedVenv: boolean;
+    }>("/api/studio/ai/status");
+    return {
+      venvReady: Boolean(st.venvReady),
+      venvPath: st.venvPath || "",
+      pythonVersion: "Python 3 (Docker)",
+      hasWhisper: Boolean(st.hasWhisper),
+      hasOpencv: Boolean(st.hasOpencv),
+      hasOnnxruntime: Boolean(st.hasOnnxruntime),
+      usingIsolatedVenv: Boolean(st.usingIsolatedVenv),
+    };
+  },
   getFileMtime: (path: string) =>
     reqJson<number>("/api/media/mtime", {
       method: "POST",
@@ -410,7 +436,7 @@ export const api = {
   saveVoiceoverFile: async (bytes: Uint8Array): Promise<string> => {
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
-    const res = await fetch("/api/media/voiceover", {
+    const res = await fetch(`${getApiBase()}/api/media/voiceover`, {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream" },
       body: copy,
@@ -444,23 +470,25 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ kind }),
     }),
-  generateAutoSubtitlesBatch: async (
+  generateAutoSubtitlesBatch: (
     clips: { id: string; path: string; sourceStart: number; sourceDuration: number }[],
-    _modelSize?: string,
-    _language?: string,
-    _maxWords?: number
+    modelSize = "base",
+    language = "es",
+    maxWords?: number
   ) =>
-    clips.map((c) => ({
-      id: c.id,
-      cues: [] as SubtitleCue[],
-      error: "En el servidor web importa un archivo .SRT para añadir subtítulos.",
-    })),
-  autoReframeFaces: async (
-    _path: string,
-    _sourceStart: number,
-    _sourceDuration: number,
-    _speed: number,
-    _opts?: {
+    reqJson<{ id: string; cues: SubtitleCue[]; error: string | null }[]>(
+      "/api/studio/subtitles/auto",
+      {
+        method: "POST",
+        body: JSON.stringify({ clips, modelSize, language, maxWords }),
+      }
+    ),
+  autoReframeFaces: (
+    path: string,
+    sourceStart: number,
+    sourceDuration: number,
+    speed: number,
+    opts?: {
       cropX?: number;
       cropY?: number;
       cropW?: number;
@@ -468,24 +496,48 @@ export const api = {
       rotation?: number;
       flipH?: boolean;
     }
-  ): Promise<{ time: number; posX: number; posY: number; faceX: number; faceY: number }[]> => {
-    throw new Error("Auto-reframe facial requiere OpenCV local.");
+  ) =>
+    reqJson<{ time: number; posX: number; posY: number; faceX: number; faceY: number }[]>(
+      "/api/studio/reframe/faces",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          path,
+          sourceStart,
+          sourceDuration,
+          speed,
+          cropX: opts?.cropX,
+          cropY: opts?.cropY,
+          cropW: opts?.cropW,
+          cropH: opts?.cropH,
+          rotation: opts?.rotation,
+          flipH: opts?.flipH,
+        }),
+      }
+    ),
+  checkBgModelAvailable: async () => {
+    const st = await reqJson<{ hasBgModel: boolean }>("/api/studio/ai/status");
+    return Boolean(st.hasBgModel);
   },
-  checkBgModelAvailable: async () => false,
   installOpencv: async (): Promise<ActionResult> => ({
-    ok: false,
-    message: "No disponible en el servidor web.",
+    ok: true,
+    message: "OpenCV ya está preinstalado en el servidor DORY.",
   }),
   installBgModel: async (): Promise<ActionResult> => ({
-    ok: false,
-    message: "No disponible en el servidor web.",
+    ok: true,
+    message: "El modelo U2Net ya está preinstalado en el servidor DORY.",
   }),
-  removeClipBackground: async (
-    _path: string,
-    _isImage: boolean,
-    _sourceStart: number,
-    _sourceDuration: number
-  ): Promise<{ maskPath: string; modeUsed: string; isImage: boolean }> => {
-    throw new Error("Recorte de fondo con IA no está disponible en el servidor web.");
-  },
+  removeClipBackground: (
+    path: string,
+    isImage: boolean,
+    sourceStart: number,
+    sourceDuration: number
+  ) =>
+    reqJson<{ maskPath: string; modeUsed: string; isImage: boolean }>(
+      "/api/studio/bg/remove",
+      {
+        method: "POST",
+        body: JSON.stringify({ path, isImage, sourceStart, sourceDuration }),
+      }
+    ),
 };

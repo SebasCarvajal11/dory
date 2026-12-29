@@ -1,4 +1,13 @@
+use std::collections::HashSet;
+use std::fs;
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+use crate::core::exec::silent_command;
+use crate::core::job_control::studio_media_subdir;
+use crate::core::python_runtime::find_python_for_module;
+
+static FAILED_EMOJIS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
 pub fn is_emoji_char(ch: char) -> bool {
     let cp = ch as u32;
@@ -66,8 +75,75 @@ pub fn extract_emojis_and_strip(input: &str) -> (String, Vec<String>) {
     (normalized, emojis)
 }
 
-/// Offline-safe stub for containerized server builds (emojis render in browser preview;
-/// ASS subtitle export strips unsupported emoji codepoints cleanly without network stalls).
-pub fn ensure_emoji_png(_emoji: &str) -> Option<PathBuf> {
+fn emoji_codepoint_hex(emoji: &str) -> String {
+    emoji
+        .chars()
+        .filter(|&c| c != '\u{FE0F}')
+        .map(|c| format!("{:x}", c as u32))
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// Renders color emoji PNGs offline using Pillow + NotoColorEmoji / Segoe UI Emoji.
+pub fn ensure_emoji_png(emoji: &str) -> Option<PathBuf> {
+    let hex = emoji_codepoint_hex(emoji);
+    if hex.is_empty() {
+        return None;
+    }
+    if FAILED_EMOJIS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .ok()
+        .is_some_and(|s| s.contains(&hex))
+    {
+        return None;
+    }
+    let dir = studio_media_subdir("emojis");
+    let out = dir.join(format!("{hex}.png"));
+    if out.exists() && fs::metadata(&out).map(|m| m.len() > 100).unwrap_or(false) {
+        return Some(out);
+    }
+    if crate::core::job_control::is_cancelled() {
+        return None;
+    }
+
+    if let Some(py) = find_python_for_module("PIL") {
+        let script = r#"
+import sys, os
+from PIL import Image, ImageDraw, ImageFont
+ch, dst = sys.argv[1], sys.argv[2]
+cands = [
+    "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+    r"C:\Windows\Fonts\seguiemj.ttf",
+]
+font_path = next((p for p in cands if os.path.exists(p)), None)
+if not font_path:
+    sys.exit(1)
+size = 109 if "NotoColorEmoji" in font_path else 72
+img = Image.new("RGBA", (size + 24, size + 24), (0, 0, 0, 0))
+draw = ImageDraw.Draw(img)
+font = ImageFont.truetype(font_path, size)
+draw.text((8, 8), ch, font=font, embedded_color=True)
+bbox = img.getbbox()
+if bbox:
+    img = img.crop(bbox)
+    img.thumbnail((72, 72), Image.LANCZOS)
+img.save(dst, "PNG")
+"#;
+        let ok = silent_command(&py.to_string_lossy())
+            .env("PYTHONIOENCODING", "utf-8")
+            .args(["-c", script, emoji, &out.to_string_lossy()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok && out.exists() && fs::metadata(&out).map(|m| m.len() > 100).unwrap_or(false) {
+            return Some(out);
+        }
+        let _ = fs::remove_file(&out);
+    }
+
+    if let Ok(mut set) = FAILED_EMOJIS.get_or_init(|| Mutex::new(HashSet::new())).lock() {
+        set.insert(hex);
+    }
     None
 }

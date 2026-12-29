@@ -55,10 +55,15 @@ export function getSafeWindow(): SafeWindowHandle {
 let sharedEventSource: EventSource | null = null;
 const eventListeners = new Map<string, Set<EventCallback<unknown>>>();
 
+export function getApiBase(): string {
+  if (typeof window === "undefined") return "";
+  return window.location.pathname.startsWith("/dory") ? "/dory" : "";
+}
+
 function ensureEventSource(): EventSource | null {
   if (typeof window === "undefined" || typeof EventSource === "undefined") return null;
   if (!sharedEventSource) {
-    sharedEventSource = new EventSource("/api/events");
+    sharedEventSource = new EventSource(`${getApiBase()}/api/events`);
     sharedEventSource.addEventListener("aura-export-progress", (e) => {
       const listeners = eventListeners.get("aura-export-progress");
       if (!listeners || listeners.size === 0) return;
@@ -109,16 +114,17 @@ export function safeConvertFileSrc(filePath: string): string {
     filePath.startsWith("https://") ||
     filePath.startsWith("blob:") ||
     filePath.startsWith("data:") ||
+    filePath.startsWith("/dory/api/") ||
     filePath.startsWith("/api/")
   ) {
     return filePath;
   }
-  return `/api/media/file?path=${encodeURIComponent(filePath)}`;
+  return `${getApiBase()}/api/media/file?path=${encodeURIComponent(filePath)}`;
 }
 
 export function getDownloadUrl(filePath: string): string {
   if (!filePath) return "";
-  return `/api/media/file?path=${encodeURIComponent(filePath)}&download=true`;
+  return `${getApiBase()}/api/media/file?path=${encodeURIComponent(filePath)}&download=true`;
 }
 
 export function triggerBrowserDownload(filePath: string, filename?: string): void {

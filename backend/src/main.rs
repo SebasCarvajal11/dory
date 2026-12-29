@@ -83,6 +83,11 @@ async fn main() {
         .route("/studio/projects/recents", get(routes::studio::list_recents).post(routes::studio::record_recent))
         .route("/studio/projects/save", post(routes::studio::save_project))
         .route("/studio/projects/open", post(routes::studio::open_project))
+        // Studio AI engines (Whisper, OpenCV Auto-Reframe, ONNX U2Net Bg Remove)
+        .route("/studio/ai/status", get(routes::studio::ai_status))
+        .route("/studio/subtitles/auto", post(routes::studio::auto_subtitles_batch))
+        .route("/studio/reframe/faces", post(routes::studio::reframe_faces))
+        .route("/studio/bg/remove", post(routes::studio::bg_remove))
         .layer(DefaultBodyLimit::max(512 * 1024 * 1024)); // 512 MB upload limit
 
     let app = Router::new()
