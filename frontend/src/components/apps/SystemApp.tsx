@@ -1,0 +1,277 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  CheckCircle2,
+  Download,
+  Film,
+  HardDrive,
+  RefreshCw,
+  Server,
+  Trash2,
+  XCircle,
+} from "lucide-react";
+import { api, type ExportListItem, type HealthInfo, type UploadedMediaItem } from "../../lib/api";
+import { formatBytes } from "../../lib/format";
+import { DORY_WALLPAPERS, type WallpaperId } from "../desktop/apps";
+
+interface CacheStats {
+  totalBytes: number;
+  buckets: { id: string; label: string; bytes: number; files: number; path: string }[];
+}
+
+export function SystemApp({
+  wallpaper,
+  onChangeWallpaper,
+}: {
+  wallpaper: WallpaperId;
+  onChangeWallpaper: (id: WallpaperId) => void;
+}) {
+  const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [cache, setCache] = useState<CacheStats | null>(null);
+  const [uploads, setUploads] = useState<UploadedMediaItem[]>([]);
+  const [exportsList, setExportsList] = useState<ExportListItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [h, c, u, e] = await Promise.all([
+        api.getHealth(),
+        api.getAuraCacheStats(),
+        api.listUploadedMedia(),
+        api.listExports(),
+      ]);
+      setHealth(h);
+      setCache(c);
+      setUploads(u);
+      setExportsList(e);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  const handleClearCache = async (id: string) => {
+    setBusy(true);
+    try {
+      await api.clearAuraCache([id]);
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteUpload = async (path: string) => {
+    setBusy(true);
+    try {
+      await api.deleteUploadedMedia(path);
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="aura-scroll h-full overflow-y-auto bg-[#111622] p-5 text-white">
+      <div className="mb-5 flex items-center justify-between">
+        <div>
+          <h2 className="text-[18px] font-semibold tracking-tight">Ajustes y Servidor DORY</h2>
+          <p className="text-[12.5px] text-white/60">
+            Estado en vivo del backend Rust (Axum), FFmpeg y archivos multimedia.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={refresh}
+          disabled={loading}
+          className="aura-btn-secondary flex items-center gap-1.5 px-3 py-1.5 text-[12px]"
+        >
+          <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
+          Actualizar
+        </button>
+      </div>
+
+      {/* Fondo de pantalla */}
+      <section className="aura-card mb-4 p-4">
+        <h3 className="mb-3 text-[13px] font-semibold text-white/90">Fondo del escritorio</h3>
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          {DORY_WALLPAPERS.map((w) => {
+            const active = wallpaper === w.id;
+            return (
+              <button
+                key={w.id}
+                type="button"
+                onClick={() => onChangeWallpaper(w.id)}
+                className={`group flex flex-col gap-1.5 rounded-xl border p-2 text-left transition ${
+                  active
+                    ? "border-sky-400 bg-sky-500/12"
+                    : "border-white/10 bg-white/[0.03] hover:bg-white/[0.07]"
+                }`}
+              >
+                <div
+                  className="h-12 w-full rounded-lg ring-1 ring-white/20"
+                  style={{ background: w.swatch }}
+                />
+                <span className="text-[12px] font-medium text-white/90">{w.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Estado del Backend Rust */}
+      <section className="aura-card mb-4 p-4">
+        <div className="mb-3 flex items-center gap-2 text-[13px] font-semibold text-white/90">
+          <Server size={15} className="text-sky-300" />
+          <span>Backend Rust (Axum)</span>
+        </div>
+        {health ? (
+          <div className="grid gap-2.5 text-[12.5px] sm:grid-cols-2">
+            <div className="rounded-lg border border-white/8 bg-white/[0.03] p-3">
+              <div className="text-[11px] text-white/50">Estado del servicio</div>
+              <div className="mt-1 flex items-center gap-1.5 font-medium text-emerald-300">
+                <CheckCircle2 size={14} />
+                <span>
+                  {health.service} v{health.version}
+                </span>
+              </div>
+            </div>
+            <div className="rounded-lg border border-white/8 bg-white/[0.03] p-3">
+              <div className="text-[11px] text-white/50">Motor de video FFmpeg</div>
+              <div
+                className={`mt-1 flex items-center gap-1.5 font-medium ${
+                  health.ffmpegAvailable ? "text-emerald-300" : "text-rose-300"
+                }`}
+              >
+                {health.ffmpegAvailable ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
+                <span className="truncate">
+                  {health.ffmpegAvailable
+                    ? health.ffmpegVersion || "Disponible"
+                    : "No detectado"}
+                </span>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <p className="text-[12.5px] text-white/55">Cargando estado del servidor…</p>
+        )}
+      </section>
+
+      {/* Almacenamiento y Caché */}
+      <section className="aura-card mb-4 p-4">
+        <div className="mb-3 flex items-center justify-between">
+          <div className="flex items-center gap-2 text-[13px] font-semibold text-white/90">
+            <HardDrive size={15} className="text-sky-300" />
+            <span>Almacenamiento en el servidor</span>
+          </div>
+          {cache && (
+            <span className="font-mono text-[12px] text-white/70">
+              Total: {formatBytes(cache.totalBytes)}
+            </span>
+          )}
+        </div>
+        <div className="space-y-2">
+          {cache?.buckets.map((b) => (
+            <div
+              key={b.id}
+              className="flex items-center justify-between rounded-lg border border-white/8 bg-white/[0.03] px-3 py-2 text-[12.5px]"
+            >
+              <div>
+                <div className="font-medium text-white/90">{b.label}</div>
+                <div className="text-[11px] text-white/50">
+                  {b.files} archivos · {formatBytes(b.bytes)}
+                </div>
+              </div>
+              {b.id !== "projects" && b.bytes > 0 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleClearCache(b.id)}
+                  className="rounded-lg border border-rose-400/25 bg-rose-500/12 px-2.5 py-1 text-[11px] font-medium text-rose-200 transition hover:bg-rose-500/22"
+                >
+                  Limpiar
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Exportaciones recientes */}
+      <section className="aura-card mb-4 p-4">
+        <div className="mb-3 flex items-center gap-2 text-[13px] font-semibold text-white/90">
+          <Download size={15} className="text-emerald-300" />
+          <span>Exportaciones listas ({exportsList.length})</span>
+        </div>
+        {exportsList.length === 0 ? (
+          <p className="text-[12px] text-white/50">
+            Aún no hay videos o archivos exportados desde Dory Studio.
+          </p>
+        ) : (
+          <div className="space-y-1.5">
+            {exportsList.map((item) => (
+              <div
+                key={item.path}
+                className="flex items-center justify-between rounded-lg border border-white/8 bg-white/[0.03] px-3 py-2 text-[12px]"
+              >
+                <div className="min-w-0 flex-1 pr-3">
+                  <div className="truncate font-medium text-white/90">{item.name}</div>
+                  <div className="text-[11px] text-white/50">{formatBytes(item.sizeBytes)}</div>
+                </div>
+                <a
+                  href={item.url}
+                  download={item.name}
+                  className="aura-btn-accent flex shrink-0 items-center gap-1.5 px-2.5 py-1 text-[11px]"
+                >
+                  <Download size={12} />
+                  Descargar
+                </a>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Archivos multimedia subidos */}
+      <section className="aura-card p-4">
+        <div className="mb-3 flex items-center gap-2 text-[13px] font-semibold text-white/90">
+          <Film size={15} className="text-amber-300" />
+          <span>Medios subidos ({uploads.length})</span>
+        </div>
+        {uploads.length === 0 ? (
+          <p className="text-[12px] text-white/50">
+            Los videos, audios e imágenes que subas al editor aparecerán aquí.
+          </p>
+        ) : (
+          <div className="space-y-1.5">
+            {uploads.map((u) => (
+              <div
+                key={u.path}
+                className="flex items-center justify-between rounded-lg border border-white/8 bg-white/[0.03] px-3 py-2 text-[12px]"
+              >
+                <div className="min-w-0 flex-1 pr-3">
+                  <div className="truncate font-medium text-white/90">{u.name}</div>
+                  <div className="text-[11px] text-white/50">
+                    {u.kind.toUpperCase()} · {formatBytes(u.sizeBytes)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleDeleteUpload(u.path)}
+                  className="rounded-lg p-1.5 text-white/50 transition hover:bg-rose-500/18 hover:text-rose-200"
+                  aria-label={`Eliminar ${u.name}`}
+                >
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

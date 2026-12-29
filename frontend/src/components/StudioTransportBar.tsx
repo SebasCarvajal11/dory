@@ -1,0 +1,293 @@
+import { memo, useEffect, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { POPOVER_MOTION } from "../lib/motion";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Grid3x3,
+  Pause,
+  Play,
+  Repeat,
+  Shield,
+  SkipBack,
+  SkipForward,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import { ASPECT_OPTIONS } from "../lib/editorPresets";
+import { getPlayhead, usePlayhead } from "../lib/playheadStore";
+import type { StudioProject } from "../types/studio";
+
+interface StudioTransportBarProps {
+  totalDur: number;
+  fps: number;
+  aspect: StudioProject["aspect"];
+  playing: boolean;
+  looping?: boolean;
+  playbackRate?: number;
+  previewQuality?: "full" | "half" | "quarter";
+  safeZones: boolean;
+  showGuides: boolean;
+  masterVolume: number;
+  masterMuted: boolean;
+  onTogglePlay: () => void;
+  onToggleLoop?: () => void;
+  onChangePreviewQuality?: (q: "full" | "half" | "quarter") => void;
+  onSeek: (sec: number) => void;
+  onChangeAspect: (aspect: StudioProject["aspect"]) => void;
+  onToggleSafeZones: () => void;
+  onToggleGuides: () => void;
+  onMasterVolumeChange: (v: number) => void;
+  onToggleMasterMute: () => void;
+}
+
+function formatTimecodeFrames(sec: number, fps: number): string {
+  const s = Number.isFinite(sec) && sec > 0 ? sec : 0;
+  const safeFps = Math.max(12, Math.round(fps || 30));
+  const m = Math.floor(s / 60);
+  const rem = Math.floor(s % 60);
+  const f = Math.min(safeFps - 1, Math.floor((s - Math.floor(s)) * safeFps + 1e-6));
+  return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}:${String(f).padStart(2, "0")}`;
+}
+
+function TransportTimecode({ totalDur, fps }: { totalDur: number; fps: number }) {
+  const currentTime = usePlayhead();
+  return (
+    <span className="font-mono text-[11.5px] font-medium tabular text-[var(--studio-text)] whitespace-nowrap">
+      {formatTimecodeFrames(currentTime, fps)}{" "}
+      <span className="text-[var(--studio-text-muted)]">/ {formatTimecodeFrames(totalDur, fps)}</span>
+    </span>
+  );
+}
+
+export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTransportBarProps) {
+  const [aspectOpen, setAspectOpen] = useState(false);
+  const frameStep = 1 / Math.max(15, p.fps || 30);
+  const activeAspectLabel = ASPECT_OPTIONS.find((a) => a.id === p.aspect)?.label ?? p.aspect;
+
+  useEffect(() => {
+    if (!aspectOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setAspectOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [aspectOpen]);
+
+  return (
+    <div className="mt-2.5 w-full max-w-[780px] px-2.5 py-1.5 rounded-[10px] border border-[var(--studio-border)] bg-[var(--studio-panel)] flex flex-wrap items-center justify-between gap-y-1.5 gap-x-2 min-w-0">
+      <div className="flex items-center gap-1 min-w-0">
+        <button
+          type="button"
+          onClick={() => p.onSeek(0)}
+          title="Ir al inicio"
+          aria-label="Ir al inicio"
+          className="w-6 h-6 rounded-[6px] flex items-center justify-center hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] cursor-pointer"
+        >
+          <SkipBack className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => p.onSeek(Math.max(0, getPlayhead() - frameStep))}
+          title="Cuadro anterior"
+          aria-label="Cuadro anterior"
+          className="w-6 h-6 rounded-[6px] flex items-center justify-center hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] cursor-pointer"
+        >
+          <ChevronLeft className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={p.onTogglePlay}
+          title="Reproducir / Pausar (Espacio)"
+          aria-label={p.playing ? "Pausar" : "Reproducir"}
+          className="w-7 h-7 rounded-[7px] bg-[var(--studio-text)] text-[var(--studio-recess)] flex items-center justify-center hover:opacity-90 active:scale-[0.96] transition-[opacity,transform] cursor-pointer mx-0.5"
+        >
+          {p.playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
+        </button>
+        <button
+          type="button"
+          onClick={() => p.onSeek(Math.min(p.totalDur, getPlayhead() + frameStep))}
+          title="Cuadro siguiente"
+          aria-label="Cuadro siguiente"
+          className="w-6 h-6 rounded-[6px] flex items-center justify-center hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] cursor-pointer"
+        >
+          <ChevronRight className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => p.onSeek(p.totalDur)}
+          title="Ir al final"
+          aria-label="Ir al final"
+          className="w-6 h-6 rounded-[6px] flex items-center justify-center hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] cursor-pointer"
+        >
+          <SkipForward className="w-3.5 h-3.5" />
+        </button>
+        <span className="w-px h-4 bg-[var(--studio-border)] mx-1 shrink-0" aria-hidden="true" />
+        <TransportTimecode totalDur={p.totalDur} fps={p.fps} />
+        {p.playbackRate !== undefined && p.playbackRate !== 1 && (
+          <span className="ml-1 font-mono text-[10.5px] font-semibold px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] tabular">
+            {`${p.playbackRate}×`}
+          </span>
+        )}
+        {p.onToggleLoop && (
+          <button
+            type="button"
+            onClick={p.onToggleLoop}
+            title="Reproducir en bucle"
+            aria-label="Reproducir en bucle"
+            aria-pressed={Boolean(p.looping)}
+            className={`ml-0.5 w-6 h-6 rounded-[6px] flex items-center justify-center cursor-pointer transition-colors ${
+              p.looping
+                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                : "hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)]"
+            }`}
+          >
+            <Repeat className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+
+      <div className="flex items-center gap-1 shrink-0">
+        {p.onChangePreviewQuality && (
+          <button
+            type="button"
+            onClick={() => {
+              const order = ["full", "half", "quarter"] as const;
+              const idx = order.indexOf(p.previewQuality ?? "full");
+              p.onChangePreviewQuality?.(order[(idx + 1) % order.length]);
+            }}
+            title="Calidad de vista previa (no afecta exportación)"
+            aria-label="Calidad de vista previa"
+            className="h-6 px-1.5 rounded-[6px] bg-[var(--studio-elevated)] hover:bg-[var(--studio-hover)] border border-[var(--studio-border)] font-mono text-[10.5px] font-medium text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] cursor-pointer whitespace-nowrap"
+          >
+            {p.previewQuality === "quarter" ? "¼" : p.previewQuality === "half" ? "½" : "1:1"}
+          </button>
+        )}
+        <div className="relative">
+          <button
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded={aspectOpen}
+            onClick={() => setAspectOpen((v) => !v)}
+            title="Cambiar proporción del lienzo"
+            className="h-6 px-2 rounded-[6px] bg-[var(--studio-elevated)] hover:bg-[var(--studio-hover)] border border-[var(--studio-border)] text-[11px] font-medium text-[var(--studio-text)] cursor-pointer whitespace-nowrap"
+          >
+            {activeAspectLabel}
+          </button>
+          <AnimatePresence>
+            {aspectOpen && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setAspectOpen(false)} />
+                <motion.div
+                  {...POPOVER_MOTION}
+                  role="menu"
+                  aria-label="Proporción del lienzo"
+                  className="absolute right-0 bottom-8 z-50 w-[136px] rounded-[9px] border border-[var(--studio-border-strong)] bg-[var(--studio-elevated)] p-1 shadow-[var(--shadow-float)] origin-bottom-right"
+                >
+                  {ASPECT_OPTIONS.map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={p.aspect === a.id}
+                      onClick={() => {
+                        p.onChangeAspect(a.id);
+                        setAspectOpen(false);
+                      }}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-[6px] text-[11.5px] cursor-pointer ${
+                        p.aspect === a.id
+                          ? "bg-[var(--accent-soft)] text-[var(--studio-text)] font-medium"
+                          : "text-[var(--studio-text-secondary)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
+                      }`}
+                    >
+                      {a.label}
+                    </button>
+                  ))}
+                </motion.div>
+              </>
+            )}
+          </AnimatePresence>
+        </div>
+
+        <button
+          type="button"
+          onClick={p.onToggleSafeZones}
+          title="Zonas seguras (Reels / TikTok / Shorts)"
+          aria-label="Zonas seguras"
+          aria-pressed={p.safeZones}
+          className={`w-6 h-6 rounded-[6px] flex items-center justify-center cursor-pointer transition-colors ${
+            p.safeZones
+              ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+              : "hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)]"
+          }`}
+        >
+          <Shield className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={p.onToggleGuides}
+          title="Guías de tercios y centro"
+          aria-label="Guías de encuadre"
+          aria-pressed={p.showGuides}
+          className={`w-6 h-6 rounded-[6px] flex items-center justify-center cursor-pointer transition-colors ${
+            p.showGuides
+              ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+              : "hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)]"
+          }`}
+        >
+          <Grid3x3 className="w-3.5 h-3.5" />
+        </button>
+
+        <span className="w-px h-4 bg-[var(--studio-border)] mx-0.5 shrink-0" aria-hidden="true" />
+
+        <button
+          type="button"
+          onClick={p.onToggleMasterMute}
+          title={p.masterMuted ? "Activar sonido de vista previa" : "Silenciar vista previa"}
+          aria-label={p.masterMuted ? "Activar sonido de vista previa" : "Silenciar vista previa"}
+          aria-pressed={p.masterMuted}
+          className={`w-6 h-6 rounded-[6px] flex items-center justify-center cursor-pointer transition-colors ${
+            p.masterMuted
+              ? "text-[var(--danger)] hover:bg-[var(--studio-hover)]"
+              : "text-[var(--studio-text-secondary)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
+          }`}
+        >
+          {p.masterMuted || p.masterVolume <= 0.01 ? (
+            <VolumeX className="w-3.5 h-3.5" />
+          ) : (
+            <Volume2 className="w-3.5 h-3.5" />
+          )}
+        </button>
+        <div className="hidden sm:flex relative items-center w-[62px] h-6 touch-none">
+          <div className="w-full h-[3px] rounded-full bg-[var(--studio-track)] overflow-hidden">
+            <div
+              className="h-full rounded-full bg-[var(--accent)]"
+              style={{ width: `${Math.round((p.masterMuted ? 0 : p.masterVolume) * 100)}%` }}
+            />
+          </div>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-[10px] h-[10px] rounded-full bg-[var(--studio-text)] border border-black/45"
+            style={{ left: `${Math.round((p.masterMuted ? 0 : p.masterVolume) * 100)}%` }}
+          />
+          <input
+            id="studio-preview-volume"
+            name="preview-volume"
+            type="range"
+            min={0}
+            max={1}
+            step={0.05}
+            aria-label="Volumen de vista previa"
+            value={p.masterMuted ? 0 : p.masterVolume}
+            onChange={(e) => p.onMasterVolumeChange(Number(e.target.value))}
+            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+          />
+        </div>
+      </div>
+    </div>
+  );
+});

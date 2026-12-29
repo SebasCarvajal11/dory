@@ -1,0 +1,491 @@
+import type {
+  ActionResult,
+  EditSegment,
+  SubtitleCue,
+  VideoInfo,
+} from "../types/system";
+import type {
+  ExportEncoderInfo,
+  StudioExportResult,
+  StudioProject,
+} from "../types/studio";
+import { triggerBrowserDownload } from "./tauriWindow";
+
+async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      ...(init?.body instanceof FormData || init?.body instanceof Uint8Array
+        ? {}
+        : { "Content-Type": "application/json" }),
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(text || `Error HTTP ${res.status}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+const ACCEPT_MAP: Record<"video" | "audio" | "image" | "srt" | "lut", string> = {
+  video: "video/*,.mp4,.mov,.mkv,.webm,.avi,.m4v",
+  audio: "audio/*,.mp3,.wav,.m4a,.aac,.flac,.ogg,.opus",
+  image: "image/*,.png,.jpg,.jpeg,.webp,.gif,.bmp",
+  srt: ".srt,.vtt,text/plain",
+  lut: ".cube",
+};
+
+export interface UploadedMediaItem {
+  path: string;
+  url: string;
+  name: string;
+  sizeBytes: number;
+  kind: string;
+}
+
+export interface HealthInfo {
+  status: string;
+  service: string;
+  version: string;
+  ffmpegAvailable: boolean;
+  ffprobeAvailable: boolean;
+  ffmpegVersion: string | null;
+  activeJob: string | null;
+}
+
+export interface ExportListItem {
+  name: string;
+  path: string;
+  url: string;
+  sizeBytes: number;
+  modifiedAt: number;
+}
+
+let pendingUploadHandler: ((msg: string | null) => void) | null = null;
+export function setUploadStatusHandler(fn: ((msg: string | null) => void) | null) {
+  pendingUploadHandler = fn;
+}
+
+export async function uploadFileToServer(file: File): Promise<UploadedMediaItem> {
+  pendingUploadHandler?.(`Subiendo ${file.name}…`);
+  try {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    const res = await reqJson<UploadedMediaItem>("/api/media/upload", {
+      method: "POST",
+      body: form,
+    });
+    return res;
+  } finally {
+    pendingUploadHandler?.(null);
+  }
+}
+
+function pickLocalFile(accept: string): Promise<File | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = accept;
+    input.style.display = "none";
+    let settled = false;
+    const finish = (file: File | null) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener("focus", onFocus);
+      document.body.removeChild(input);
+      resolve(file);
+    };
+    const onFocus = () => {
+      setTimeout(() => {
+        if (!input.files || input.files.length === 0) finish(null);
+      }, 300);
+    };
+    input.onchange = () => finish(input.files?.[0] ?? null);
+    window.addEventListener("focus", onFocus);
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
+let lastExportsListCache: ExportListItem[] = [];
+export function getCachedExports(): ExportListItem[] {
+  return lastExportsListCache;
+}
+
+export const api = {
+  // System / DORY backend
+  getHealth: () => reqJson<HealthInfo>("/api/health"),
+  listUploadedMedia: () => reqJson<UploadedMediaItem[]>("/api/media/list"),
+  deleteUploadedMedia: (path: string) =>
+    reqJson<{ ok: boolean }>("/api/media/delete", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  listExports: async () => {
+    const list = await reqJson<ExportListItem[]>("/api/exports");
+    lastExportsListCache = list;
+    return list;
+  },
+
+  // Studio Core APIs (wired 1:1 to DORY Rust Axum backend)
+  listSystemFonts: () => reqJson<string[]>("/api/fonts"),
+  pickMediaFile: async (kind: "video" | "audio" | "image" | "srt" | "lut"): Promise<string | null> => {
+    const file = await pickLocalFile(ACCEPT_MAP[kind]);
+    if (!file) return null;
+    const uploaded = await uploadFileToServer(file);
+    return uploaded.path;
+  },
+  probeVideoInfo: (path: string) =>
+    reqJson<VideoInfo>("/api/media/probe", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  checkWhisperAvailable: async () => false,
+  checkOpencvAvailable: async () => false,
+  getWhisperRamHint: async () => ({
+    freeRamMb: 0,
+    recommendedModel: "none",
+    note: "Subtítulos automáticos Whisper se ejecutan localmente; en modo web puedes importar archivos .SRT.",
+  }),
+  installWhisper: async (): Promise<ActionResult> => ({
+    ok: false,
+    message: "En modo web usa la importación de subtítulos .SRT.",
+  }),
+  importSrtFile: (path: string) =>
+    reqJson<SubtitleCue[]>("/api/studio/srt/import", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  exportSrtFile: async (
+    cues: SubtitleCue[],
+    _askPath = true,
+    suggestedName?: string | null,
+    _outputDir?: string | null
+  ): Promise<ActionResult> => {
+    const res = await reqJson<{ ok: boolean; message: string; path: string }>(
+      "/api/studio/srt/export",
+      {
+        method: "POST",
+        body: JSON.stringify({ cues, suggestedName: suggestedName ?? null }),
+      }
+    );
+    if (res.path) {
+      triggerBrowserDownload(res.path, `${suggestedName || "Dory_Subtitulos"}.srt`);
+    }
+    return { ok: res.ok, message: res.message };
+  },
+  exportTranscriptTxt: async (
+    text: string,
+    suggestedName?: string | null
+  ): Promise<ActionResult> => {
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${suggestedName || "Dory_Guion"}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    return { ok: true, message: "Guion descargado correctamente." };
+  },
+  detectSilenceSmart: (opts: {
+    path: string;
+    trimStart: number;
+    trimEnd: number;
+    noiseDb?: number;
+    minSilence?: number;
+    leadPad?: number;
+    tailPad?: number;
+    minKeep?: number;
+    autoThreshold?: boolean;
+    fps?: number;
+  }) =>
+    reqJson<{
+      segments: EditSegment[];
+      detectedDb: number;
+      dynamicRangeDb: number;
+      flatAudioWarning: string | null;
+    }>("/api/studio/silence-smart", {
+      method: "POST",
+      body: JSON.stringify(opts),
+    }),
+  openEditorWindow: async () => {},
+  openRecorderWindow: async () => {},
+  openPath: async (path: string) => {
+    if (path) triggerBrowserDownload(path);
+  },
+  openExportsFolder: async () => {
+    const list = await api.listExports();
+    if (list[0]) {
+      window.open(list[0].url, "_blank", "noopener");
+    }
+  },
+  exportStudioProject: async (project: StudioProject): Promise<StudioExportResult> => {
+    const res = await reqJson<StudioExportResult>("/api/studio/export/video", {
+      method: "POST",
+      body: JSON.stringify({ project }),
+    });
+    if (res.path) {
+      triggerBrowserDownload(res.path, res.name);
+    }
+    return res;
+  },
+  exportStudioGif: async (project: StudioProject): Promise<StudioExportResult> => {
+    const res = await reqJson<StudioExportResult>("/api/studio/export/gif", {
+      method: "POST",
+      body: JSON.stringify({ project }),
+    });
+    if (res.path) {
+      triggerBrowserDownload(res.path, res.name);
+    }
+    return res;
+  },
+  exportStudioAudio: async (
+    project: StudioProject,
+    format: "mp3" | "m4a" | "wav" | "flac"
+  ): Promise<StudioExportResult> => {
+    const res = await reqJson<StudioExportResult>("/api/studio/export/audio", {
+      method: "POST",
+      body: JSON.stringify({ project, format }),
+    });
+    if (res.path) {
+      triggerBrowserDownload(res.path, res.name);
+    }
+    return res;
+  },
+  exportStudioThumbnail: async (
+    project: StudioProject,
+    timeSec: number
+  ): Promise<StudioExportResult> => {
+    const res = await reqJson<StudioExportResult>("/api/studio/export/thumbnail", {
+      method: "POST",
+      body: JSON.stringify({ project, timeSec }),
+    });
+    if (res.path) {
+      triggerBrowserDownload(res.path, res.name);
+    }
+    return res;
+  },
+  pickExportFolder: async (_initialDir?: string | null): Promise<string | null> => null,
+  loadLutCube: (path: string) =>
+    reqJson<{
+      size: number;
+      data: number[];
+      domainMin: [number, number, number];
+      domainMax: [number, number, number];
+    }>("/api/studio/lut", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  extractReversedAudio: (path: string, sourceStart: number, sourceDuration: number) =>
+    reqJson<string>("/api/studio/reverse-audio", {
+      method: "POST",
+      body: JSON.stringify({ path, sourceStart, sourceDuration }),
+    }),
+  getExportEncoderInfo: () => reqJson<ExportEncoderInfo>("/api/studio/encoder-info"),
+  saveStudioProjectFile: (
+    json: string,
+    currentPath?: string | null,
+    suggestedName?: string | null
+  ) =>
+    reqJson<string>("/api/studio/projects/save", {
+      method: "POST",
+      body: JSON.stringify({
+        json,
+        currentPath: currentPath ?? null,
+        suggestedName: suggestedName ?? null,
+      }),
+    }),
+  openStudioProjectFile: async (): Promise<{ path: string; json: string } | null> => {
+    const file = await pickLocalFile(".json,.dory.json,.aura.json");
+    if (!file) return null;
+    const json = await file.text();
+    const savedPath = await api.saveStudioProjectFile(
+      json,
+      null,
+      file.name.replace(/\.(dory|aura)?\.?json$/i, "")
+    );
+    return { path: savedPath, json };
+  },
+  openStudioProjectPath: (path: string) =>
+    reqJson<string>("/api/studio/projects/open", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  writeStudioAutosave: async (json: string) => {
+    await reqJson("/api/studio/projects/autosave", {
+      method: "POST",
+      body: JSON.stringify({ json }),
+    });
+  },
+  readStudioAutosave: () => reqJson<string | null>("/api/studio/projects/autosave"),
+  clearStudioAutosave: async () => {
+    await reqJson("/api/studio/projects/autosave", { method: "DELETE" });
+  },
+  listRecentStudioProjects: () =>
+    reqJson<{ path: string; name: string; updatedAt: number }[]>(
+      "/api/studio/projects/recents"
+    ),
+  recordRecentStudioProject: (path: string, name: string) =>
+    reqJson<{ path: string; name: string; updatedAt: number }[]>(
+      "/api/studio/projects/recents",
+      {
+        method: "POST",
+        body: JSON.stringify({ path, name }),
+      }
+    ),
+  checkFilesExist: (paths: string[]) =>
+    reqJson<string[]>("/api/media/exists", {
+      method: "POST",
+      body: JSON.stringify({ paths }),
+    }),
+  cancelHeavyJob: async () => {
+    const res = await reqJson<{ cancelled: boolean; message: string | null }>(
+      "/api/job/cancel",
+      { method: "POST" }
+    );
+    return res.message;
+  },
+  takePendingOpenProject: async () => null,
+  openWindowsPrivacySettings: async (_page?: "microphone" | "webcam" | "sound") => {},
+  openLogsFolder: async () => {},
+  getAuraCacheStats: () =>
+    reqJson<{
+      totalBytes: number;
+      buckets: { id: string; label: string; bytes: number; files: number; path: string }[];
+    }>("/api/cache"),
+  clearAuraCache: async (ids: string[]) => {
+    const res = await reqJson<{ freedBytes: number }>("/api/cache/clear", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    });
+    return res.freedBytes;
+  },
+  getPythonRuntimeInfo: async () => ({
+    venvReady: false,
+    venvPath: "",
+    pythonVersion: null,
+    hasWhisper: false,
+    hasOpencv: false,
+    hasOnnxruntime: false,
+    usingIsolatedVenv: false,
+  }),
+  getFileMtime: (path: string) =>
+    reqJson<number>("/api/media/mtime", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  generatePreviewProxy: (path: string) =>
+    reqJson<string>("/api/studio/proxy", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  detectSceneCuts: (
+    path: string,
+    sourceStart?: number,
+    sourceDuration?: number,
+    threshold?: number
+  ) =>
+    reqJson<number[]>("/api/studio/scene-cuts", {
+      method: "POST",
+      body: JSON.stringify({ path, sourceStart, sourceDuration, threshold }),
+    }),
+  extractWaveform: (path: string, samples?: number) =>
+    reqJson<number[]>("/api/studio/waveform", {
+      method: "POST",
+      body: JSON.stringify({ path, samples }),
+    }),
+  extractFilmstrip: (path: string, duration: number, count?: number) =>
+    reqJson<string[]>("/api/studio/filmstrip", {
+      method: "POST",
+      body: JSON.stringify({ path, duration, count }),
+    }),
+  extractFreezeFrame: (path: string, timeSec: number) =>
+    reqJson<string>("/api/studio/freeze-frame", {
+      method: "POST",
+      body: JSON.stringify({ path, timeSec }),
+    }),
+  saveVoiceoverFile: async (bytes: Uint8Array): Promise<string> => {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const res = await fetch("/api/media/voiceover", {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: copy,
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const data = (await res.json()) as { path: string };
+    return data.path;
+  },
+  detectBeats: (path: string, sourceStart?: number, sourceDuration?: number) =>
+    reqJson<number[]>("/api/studio/beats", {
+      method: "POST",
+      body: JSON.stringify({ path, sourceStart, sourceDuration }),
+    }),
+  detectHookWindow: (
+    path: string,
+    sourceStart: number,
+    sourceDuration: number,
+    windowSec?: number
+  ) =>
+    reqJson<{ startOffset: number; endOffset: number; score: number }>(
+      "/api/studio/hook-window",
+      {
+        method: "POST",
+        body: JSON.stringify({ path, sourceStart, sourceDuration, windowSec }),
+      }
+    ),
+  generateSfxAsset: (
+    kind: "whoosh" | "pop" | "click" | "bass-hit" | "riser" | "bleep"
+  ) =>
+    reqJson<{ path: string; duration: number; label: string }>("/api/studio/sfx", {
+      method: "POST",
+      body: JSON.stringify({ kind }),
+    }),
+  generateAutoSubtitlesBatch: async (
+    clips: { id: string; path: string; sourceStart: number; sourceDuration: number }[],
+    _modelSize?: string,
+    _language?: string,
+    _maxWords?: number
+  ) =>
+    clips.map((c) => ({
+      id: c.id,
+      cues: [] as SubtitleCue[],
+      error: "En el servidor web importa un archivo .SRT para añadir subtítulos.",
+    })),
+  autoReframeFaces: async (
+    _path: string,
+    _sourceStart: number,
+    _sourceDuration: number,
+    _speed: number,
+    _opts?: {
+      cropX?: number;
+      cropY?: number;
+      cropW?: number;
+      cropH?: number;
+      rotation?: number;
+      flipH?: boolean;
+    }
+  ): Promise<{ time: number; posX: number; posY: number; faceX: number; faceY: number }[]> => {
+    throw new Error("Auto-reframe facial requiere OpenCV local.");
+  },
+  checkBgModelAvailable: async () => false,
+  installOpencv: async (): Promise<ActionResult> => ({
+    ok: false,
+    message: "No disponible en el servidor web.",
+  }),
+  installBgModel: async (): Promise<ActionResult> => ({
+    ok: false,
+    message: "No disponible en el servidor web.",
+  }),
+  removeClipBackground: async (
+    _path: string,
+    _isImage: boolean,
+    _sourceStart: number,
+    _sourceDuration: number
+  ): Promise<{ maskPath: string; modeUsed: string; isImage: boolean }> => {
+    throw new Error("Recorte de fondo con IA no está disponible en el servidor web.");
+  },
+};

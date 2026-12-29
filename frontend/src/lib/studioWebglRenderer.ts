@@ -1,0 +1,256 @@
+import { STUDIO_FRAG_SHADER, STUDIO_VERT_SHADER } from "./studioWebglShader";
+
+export interface LutCubeAsset {
+  size: number;
+  data: number[];
+  domainMin?: [number, number, number];
+  domainMax?: [number, number, number];
+}
+
+export interface StudioFxUniforms {
+  crop: [number, number, number, number];
+  flipH: boolean;
+  rotation: number;
+  useBgMask: boolean;
+  chromaOn: boolean;
+  chromaRgb: [number, number, number];
+  chromaSim: number;
+  chromaBlend: number;
+  maskType: 0 | 1 | 2 | 3;
+  aspect: number;
+  canvasAspect: number;
+  fitMode: 0 | 1 | 2;
+  lutAsset: LutCubeAsset | null;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  balMid: [number, number, number];
+  balSh: [number, number, number];
+  balHi: [number, number, number];
+  sharpness: number;
+  opacity: number;
+  ignoreColor: boolean;
+}
+
+function compileShader(gl: WebGLRenderingContext, type: number, src: string): WebGLShader | null {
+  const s = gl.createShader(type);
+  if (!s) return null;
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    gl.deleteShader(s);
+    return null;
+  }
+  return s;
+}
+
+function createTex(gl: WebGLRenderingContext): WebGLTexture | null {
+  const t = gl.createTexture();
+  if (!t) return null;
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  return t;
+}
+
+function packLutAtlas(lut: LutCubeAsset): Uint8Array {
+  const n = lut.size;
+  const out = new Uint8Array(n * n * n * 4);
+  for (let b = 0; b < n; b++) {
+    for (let g = 0; g < n; g++) {
+      for (let r = 0; r < n; r++) {
+        const srcIdx = (b * n * n + g * n + r) * 3;
+        const dstX = b * n + r;
+        const dstIdx = (g * n * n + dstX) * 4;
+        out[dstIdx] = Math.round((lut.data[srcIdx] ?? 0) * 255);
+        out[dstIdx + 1] = Math.round((lut.data[srcIdx + 1] ?? 0) * 255);
+        out[dstIdx + 2] = Math.round((lut.data[srcIdx + 2] ?? 0) * 255);
+        out[dstIdx + 3] = 255;
+      }
+    }
+  }
+  return out;
+}
+
+export function hexToRgbNorm(hex: string): [number, number, number] {
+  const c = hex.trim().replace(/^#/, "");
+  if (c.length !== 6) return [0, 1, 0];
+  const r = parseInt(c.slice(0, 2), 16) / 255;
+  const g = parseInt(c.slice(2, 4), 16) / 255;
+  const b = parseInt(c.slice(4, 6), 16) / 255;
+  return [
+    Number.isFinite(r) ? r : 0,
+    Number.isFinite(g) ? g : 1,
+    Number.isFinite(b) ? b : 0,
+  ];
+}
+
+export class StudioWebglRenderer {
+  private gl: WebGLRenderingContext;
+  private prog: WebGLProgram;
+  private texMain: WebGLTexture;
+  private texMask: WebGLTexture;
+  private texLut: WebGLTexture;
+  private buf: WebGLBuffer | null = null;
+  private uploadedLut: LutCubeAsset | null = null;
+  private lastMainEl: HTMLVideoElement | HTMLImageElement | null = null;
+  private lastMainKey = "";
+  private lastMaskEl: HTMLVideoElement | HTMLImageElement | null = null;
+  private lastMaskKey = "";
+  private locs: Record<string, WebGLUniformLocation | null> = {};
+
+  constructor(canvas: HTMLCanvasElement) {
+    // A 2D fullscreen quad does not benefit from MSAA; disabling it saves fill-rate on integrated GPUs
+    const gl = canvas.getContext("webgl", { alpha: true, premultipliedAlpha: true, antialias: false });
+    if (!gl) throw new Error("WebGL unavailable");
+    const vs = compileShader(gl, gl.VERTEX_SHADER, STUDIO_VERT_SHADER);
+    const fs = compileShader(gl, gl.FRAGMENT_SHADER, STUDIO_FRAG_SHADER);
+    const prog = gl.createProgram();
+    if (!vs || !fs || !prog) throw new Error("WebGL shader init failed");
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error("WebGL link failed");
+    gl.detachShader(prog, vs);
+    gl.detachShader(prog, fs);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    gl.useProgram(prog);
+
+    const quad = new Float32Array([
+      -1, -1, 0, 1,
+       1, -1, 1, 1,
+      -1,  1, 0, 0,
+       1,  1, 1, 0,
+    ]);
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, quad, gl.STATIC_DRAW);
+    const aPos = gl.getAttribLocation(prog, "aPos");
+    const aUv = gl.getAttribLocation(prog, "aUv");
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 16, 0);
+    gl.enableVertexAttribArray(aUv);
+    gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 16, 8);
+
+    const texMain = createTex(gl);
+    const texMask = createTex(gl);
+    const texLut = createTex(gl);
+    if (!texMain || !texMask || !texLut) throw new Error("WebGL textures failed");
+    gl.bindTexture(gl.TEXTURE_2D, texMask);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
+    gl.bindTexture(gl.TEXTURE_2D, texLut);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+
+    this.gl = gl;
+    this.prog = prog;
+    this.buf = buf;
+    this.texMain = texMain;
+    this.texMask = texMask;
+    this.texLut = texLut;
+
+    for (const name of [
+      "uTex", "uMask", "uLut", "uTexSize", "uCrop", "uFlipH", "uRotation", "uUseBgMask",
+      "uChromaOn", "uChromaRgb", "uChromaSim", "uChromaBlend", "uMaskType", "uAspect",
+      "uCanvasAspect", "uFitMode",
+      "uLutOn", "uLutSize", "uLutDomainMin", "uLutDomainMax", "uBrightness", "uContrast", "uSaturation",
+      "uBalMid", "uBalSh", "uBalHi", "uSharpness", "uOpacity", "uIgnoreColor",
+    ]) {
+      this.locs[name] = gl.getUniformLocation(prog, name);
+    }
+    gl.uniform1i(this.locs.uTex, 0);
+    gl.uniform1i(this.locs.uMask, 1);
+    gl.uniform1i(this.locs.uLut, 2);
+  }
+
+  draw(
+    source: HTMLVideoElement | HTMLImageElement,
+    maskSource: HTMLVideoElement | HTMLImageElement | null,
+    srcW: number,
+    srcH: number,
+    u: StudioFxUniforms
+  ) {
+    const gl = this.gl;
+    if (gl.isContextLost()) return;
+    gl.useProgram(this.prog);
+    gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    const mainKey = source instanceof HTMLVideoElement
+      ? `v:${source.currentSrc}|${source.currentTime.toFixed(4)}|${srcW}x${srcH}`
+      : `i:${source.currentSrc}|${srcW}x${srcH}`;
+    if (source !== this.lastMainEl || mainKey !== this.lastMainKey) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.texMain);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+      this.lastMainEl = source;
+      this.lastMainKey = mainKey;
+    }
+
+    if (u.useBgMask && maskSource) {
+      const maskKey = maskSource instanceof HTMLVideoElement
+        ? `v:${maskSource.currentSrc}|${maskSource.currentTime.toFixed(4)}`
+        : `i:${maskSource.currentSrc}`;
+      if (maskSource !== this.lastMaskEl || maskKey !== this.lastMaskKey) {
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, this.texMask);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, maskSource);
+        this.lastMaskEl = maskSource;
+        this.lastMaskKey = maskKey;
+      }
+    }
+
+    if (u.lutAsset && u.lutAsset !== this.uploadedLut) {
+      const n = u.lutAsset.size;
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, this.texLut);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, n * n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, packLutAtlas(u.lutAsset));
+      this.uploadedLut = u.lutAsset;
+    }
+
+    gl.uniform2f(this.locs.uTexSize, Math.max(1, srcW), Math.max(1, srcH));
+    gl.uniform4f(this.locs.uCrop, u.crop[0], u.crop[1], u.crop[2], u.crop[3]);
+    gl.uniform1f(this.locs.uFlipH, u.flipH ? 1 : 0);
+    gl.uniform1f(this.locs.uRotation, ((u.rotation % 360) + 360) % 360);
+    gl.uniform1f(this.locs.uUseBgMask, u.useBgMask && maskSource ? 1 : 0);
+    gl.uniform1f(this.locs.uChromaOn, u.chromaOn ? 1 : 0);
+    gl.uniform3f(this.locs.uChromaRgb, u.chromaRgb[0], u.chromaRgb[1], u.chromaRgb[2]);
+    gl.uniform1f(this.locs.uChromaSim, u.chromaSim);
+    gl.uniform1f(this.locs.uChromaBlend, u.chromaBlend);
+    gl.uniform1f(this.locs.uMaskType, u.maskType);
+    gl.uniform1f(this.locs.uAspect, Math.max(0.05, u.aspect));
+    gl.uniform1f(this.locs.uCanvasAspect, Math.max(0.05, u.canvasAspect));
+    gl.uniform1f(this.locs.uFitMode, u.fitMode);
+    const dMin = u.lutAsset?.domainMin ?? [0, 0, 0];
+    const dMax = u.lutAsset?.domainMax ?? [1, 1, 1];
+    gl.uniform1f(this.locs.uLutOn, u.lutAsset ? 1 : 0);
+    gl.uniform1f(this.locs.uLutSize, u.lutAsset?.size ?? 2);
+    gl.uniform3f(this.locs.uLutDomainMin, dMin[0], dMin[1], dMin[2]);
+    gl.uniform3f(this.locs.uLutDomainMax, dMax[0], dMax[1], dMax[2]);
+    gl.uniform1f(this.locs.uBrightness, u.brightness);
+    gl.uniform1f(this.locs.uContrast, u.contrast);
+    gl.uniform1f(this.locs.uSaturation, u.saturation);
+    gl.uniform3f(this.locs.uBalMid, u.balMid[0], u.balMid[1], u.balMid[2]);
+    gl.uniform3f(this.locs.uBalSh, u.balSh[0], u.balSh[1], u.balSh[2]);
+    gl.uniform3f(this.locs.uBalHi, u.balHi[0], u.balHi[1], u.balHi[2]);
+    gl.uniform1f(this.locs.uSharpness, u.sharpness);
+    gl.uniform1f(this.locs.uOpacity, u.opacity);
+    gl.uniform1f(this.locs.uIgnoreColor, u.ignoreColor ? 1 : 0);
+
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  dispose() {
+    const gl = this.gl;
+    if (this.buf) gl.deleteBuffer(this.buf);
+    gl.deleteTexture(this.texMain);
+    gl.deleteTexture(this.texMask);
+    gl.deleteTexture(this.texLut);
+    gl.deleteProgram(this.prog);
+    // Explicitly release the WebGL context slot so Chromium doesn't hit the ~8-16 active context limit
+    try { gl.getExtension("WEBGL_lose_context")?.loseContext(); } catch { /* ignore */ }
+  }
+}
