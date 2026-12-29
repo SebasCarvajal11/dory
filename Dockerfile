@@ -1,6 +1,6 @@
 # ── Stage 1: Build React/Vite frontend ──────────────────────────────────────
 FROM node:22-slim AS frontend-builder
-RUN corepack enable && corepack prepare pnpm@10 --activate
+RUN corepack enable && corepack prepare pnpm@latest --activate
 WORKDIR /app/frontend
 COPY frontend/package.json frontend/pnpm-lock.yaml* frontend/pnpm-workspace.yaml ./
 RUN pnpm install --no-frozen-lockfile
@@ -8,7 +8,7 @@ COPY frontend/ ./
 RUN pnpm build
 
 # ── Stage 2: Build Rust Axum backend ────────────────────────────────────────
-FROM rust:1.86-slim-bookworm AS backend-builder
+FROM rust:slim-bookworm AS backend-builder
 RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config ca-certificates \
   && rm -rf /var/lib/apt/lists/*
