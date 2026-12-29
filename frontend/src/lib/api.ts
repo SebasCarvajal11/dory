@@ -69,13 +69,33 @@ export function setUploadStatusHandler(fn: ((msg: string | null) => void) | null
 }
 
 export async function uploadFileToServer(file: File): Promise<UploadedMediaItem> {
-  pendingUploadHandler?.(`Subiendo ${file.name}…`);
+  pendingUploadHandler?.(`Subiendo ${file.name}… 0%`);
   try {
-    const form = new FormData();
-    form.append("file", file, file.name);
-    const res = await reqJson<UploadedMediaItem>("/api/media/upload", {
-      method: "POST",
-      body: form,
+    const res = await new Promise<UploadedMediaItem>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const form = new FormData();
+      form.append("file", file, file.name);
+      xhr.open("POST", `${getApiBase()}/api/media/upload`);
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+          pendingUploadHandler?.(`Subiendo ${file.name}… ${pct}%`);
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            resolve(JSON.parse(xhr.responseText) as UploadedMediaItem);
+          } catch {
+            reject(new Error("Respuesta inválida del servidor al subir el archivo."));
+          }
+        } else {
+          reject(new Error(xhr.responseText || `Error HTTP ${xhr.status}`));
+        }
+      };
+      xhr.onerror = () => reject(new Error("Error de red al subir el archivo."));
+      xhr.onabort = () => reject(new Error("Subida cancelada."));
+      xhr.send(form);
     });
     return res;
   } finally {

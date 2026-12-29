@@ -1452,6 +1452,12 @@ export function StudioPreview(p: StudioPreviewProps) {
   const { tracks, clips } = project;
   const stageRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
+  const canvasPinchRef = useRef<{
+    clip: StudioClip;
+    startDist: number;
+    startScale: number;
+    lastScale: number;
+  } | null>(null);
   const cancelEditRef = useRef(false);
   const [stageSize, setStageSize] = useState({ w: 720, h: 480 });
   const [frameSize, setFrameSize] = useState({ w: 360, h: 640 });
@@ -1754,6 +1760,46 @@ export function StudioPreview(p: StudioPreviewProps) {
             <div
               ref={frameRef}
               data-drop-zone="preview-canvas"
+              onTouchStart={(e) => {
+                if (e.touches.length === 2 && !cropMode && !editingTextId && p.selectedClipId) {
+                  const target = project.clips.find((c) => c.id === p.selectedClipId);
+                  if (!target || (target.kind !== "video" && target.kind !== "image" && target.kind !== "text")) return;
+                  const dx = e.touches[0].clientX - e.touches[1].clientX;
+                  const dy = e.touches[0].clientY - e.touches[1].clientY;
+                  canvasPinchRef.current = {
+                    clip: target,
+                    startDist: Math.hypot(dx, dy),
+                    startScale: target.scale || 1,
+                    lastScale: target.scale || 1,
+                  };
+                }
+              }}
+              onTouchMove={(e) => {
+                if (e.touches.length === 2 && canvasPinchRef.current) {
+                  const st = canvasPinchRef.current;
+                  if (st.startDist < 12) return;
+                  const dx = e.touches[0].clientX - e.touches[1].clientX;
+                  const dy = e.touches[0].clientY - e.touches[1].clientY;
+                  const ratio = Math.hypot(dx, dy) / st.startDist;
+                  const nextScale = Number(
+                    Math.max(MIN_CLIP_SCALE, Math.min(MAX_CLIP_SCALE, st.startScale * ratio)).toFixed(2)
+                  );
+                  st.lastScale = nextScale;
+                  p.onUpdateClipLive(st.clip.id, { scale: nextScale });
+                }
+              }}
+              onTouchEnd={(e) => {
+                if (e.touches.length < 2 && canvasPinchRef.current) {
+                  const st = canvasPinchRef.current;
+                  canvasPinchRef.current = null;
+                  if (Math.abs(st.lastScale - st.startScale) >= 0.01) {
+                    p.onCommitClipPatch(st.clip, { scale: st.lastScale });
+                  }
+                }
+              }}
+              onTouchCancel={() => {
+                canvasPinchRef.current = null;
+              }}
               onPointerDown={(e) => {
                 if (e.target === e.currentTarget && !cropMode && !editingTextId) {
                   e.stopPropagation();

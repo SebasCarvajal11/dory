@@ -271,6 +271,12 @@ export function disposeStudioAudioFx(el: HTMLMediaElement | null | undefined) {
   }
 }
 
+function isIosWebKit(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
 export function applyStudioAudioFx(
   el: HTMLMediaElement,
   targetGain: number,
@@ -297,7 +303,8 @@ export function applyStudioAudioFx(
   }
 
   el.muted = false;
-  if (!graphs.has(el) && !needsAudioGraph(targetGain, fx)) {
+  const iosForceGainNode = isIosWebKit() && Math.abs(targetGain - 1) > 0.01;
+  if (!graphs.has(el) && !needsAudioGraph(targetGain, fx) && !iosForceGainNode) {
     el.volume = Math.max(0, Math.min(1, targetGain));
     return;
   }
