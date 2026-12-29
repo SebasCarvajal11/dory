@@ -61,8 +61,12 @@ export function PlaceholderAppView({
   const meta = PLACEHOLDERS[appId];
 
   return (
-    <div className="flex h-full flex-col items-center justify-center bg-gradient-to-b from-[#131826] to-[#0f131f] p-8 text-center">
-      <AppIcon appId={appId} size={74} className="mb-5" />
+    <div
+      className="aura-scroll flex h-full flex-col items-center overflow-y-auto bg-gradient-to-b from-[#131826] to-[#0f131f] p-5 sm:p-8 text-center"
+      style={{ paddingBottom: "max(24px, env(safe-area-inset-bottom, 0px))" }}
+    >
+      <div className="my-auto flex w-full max-w-md flex-col items-center">
+      <AppIcon appId={appId} size={68} className="mb-4 sm:mb-5" />
       <div className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/8 px-3 py-1 text-[11px] font-medium text-sky-300">
         <Clock size={12} />
         <span>Próximamente en DORY</span>
@@ -91,10 +95,11 @@ export function PlaceholderAppView({
       <button
         type="button"
         onClick={onOpenStudio}
-        className="aura-btn-accent mt-6 px-4 py-2 text-[12.5px]"
+        className="aura-btn-accent mt-6 min-h-[40px] px-4 py-2 text-[13px]"
       >
         Ir a Dory Studio (Editor activo)
       </button>
+      </div>
     </div>
   );
 }

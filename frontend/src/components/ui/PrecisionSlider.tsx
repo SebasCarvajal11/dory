@@ -90,7 +90,7 @@ export function PrecisionSlider({
               if (e.key === "Enter") commitDraft();
               if (e.key === "Escape") setEditing(false);
             }}
-            className="w-[62px] h-6 px-1.5 rounded-[4px] bg-[var(--studio-bg)] border border-[var(--accent)] font-mono tabular text-[11px] text-right text-[var(--studio-text)] outline-none"
+            className="w-[72px] min-h-[28px] sm:w-[62px] sm:h-6 sm:min-h-0 px-1.5 rounded-[4px] bg-[var(--studio-bg)] border border-[var(--accent)] font-mono tabular text-[11px] text-right text-[var(--studio-text)] outline-none"
           />
         ) : (
           <button
@@ -108,7 +108,7 @@ export function PrecisionSlider({
           </button>
         )}
       </div>
-      <div className="relative h-6 flex items-center touch-none">
+      <div className="slider-hit-row relative h-6 flex items-center touch-none">
         <div className="w-full h-[3px] rounded-full bg-[var(--studio-track)] relative overflow-hidden">
           <div
             className="h-full rounded-full bg-[var(--accent)]"
@@ -124,7 +124,7 @@ export function PrecisionSlider({
         )}
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-[11px] h-[11px] rounded-full bg-[var(--studio-text)] border border-black/45 shadow-[0_1px_3px_rgba(0,0,0,0.45)]"
+          className="slider-thumb pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full bg-[var(--studio-text)] border border-black/45 shadow-[0_1px_3px_rgba(0,0,0,0.45)]"
           style={{ left: `${pct}%` }}
         />
         <input

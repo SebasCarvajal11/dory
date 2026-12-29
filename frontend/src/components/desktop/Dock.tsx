@@ -45,15 +45,19 @@ export function Dock({
       )}
       <div
         className={`pointer-events-none fixed inset-x-0 bottom-2.5 z-[850] flex justify-center transition-transform duration-300 ease-out ${
-          shouldTuck ? "translate-y-[130%]" : "translate-y-0"
+          shouldTuck ? "translate-y-[calc(100%+48px+env(safe-area-inset-bottom,0px))]" : "translate-y-0"
         }`}
+        style={{
+          paddingLeft: "max(8px, env(safe-area-inset-left, 0px))",
+          paddingRight: "max(8px, env(safe-area-inset-right, 0px))",
+        }}
         onMouseLeave={() => {
           setHoverIdx(null);
           if (hiddenWhenMaximized) setDockRevealed(false);
         }}
       >
         <nav
-          className="dory-dock no-scrollbar pointer-events-auto flex max-w-[calc(100vw-16px)] items-end gap-1.5 overflow-x-auto rounded-[22px] px-2.5 pb-2 pt-2"
+          className="dory-dock no-scrollbar pointer-events-auto flex max-w-full items-end gap-1.5 overflow-x-auto rounded-[22px] px-2.5 pb-2 pt-2"
           style={{ marginBottom: "env(safe-area-inset-bottom, 0px)" }}
           aria-label="Dock de DORY"
         >
@@ -67,7 +71,7 @@ export function Dock({
                 className="group relative flex flex-col items-center"
                 onMouseEnter={() => setHoverIdx(idx)}
               >
-                <span className="pointer-events-none absolute -top-9 whitespace-nowrap rounded-lg border border-white/15 bg-[#101624]/92 px-2.5 py-1 text-[11px] font-medium text-white opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100">
+                <span className="hidden [@media(hover:hover)]:block pointer-events-none absolute -top-9 whitespace-nowrap rounded-lg border border-white/15 bg-[#101624]/92 px-2.5 py-1 text-[11px] font-medium text-white opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100">
                   {app.name}
                   {app.status === "soon" && (
                     <span className="ml-1.5 text-white/50">· Pronto</span>

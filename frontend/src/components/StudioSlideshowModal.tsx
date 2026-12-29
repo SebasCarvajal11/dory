@@ -51,9 +51,9 @@ export function StudioSlideshowModal({
       open={open}
       onClose={onClose}
       labelledBy={titleId}
-      panelClassName="w-full max-w-[432px] rounded-[14px] border border-[var(--studio-border-strong)] bg-[var(--studio-panel)] text-[var(--studio-text)] shadow-[var(--shadow-float)] overflow-hidden"
+      panelClassName="w-full max-w-[432px] max-h-[90dvh] flex flex-col rounded-t-[18px] sm:rounded-[14px] border border-[var(--studio-border-strong)] bg-[var(--studio-panel)] text-[var(--studio-text)] shadow-[var(--shadow-float)] overflow-hidden"
     >
-      <div className="px-5 py-3.5 border-b border-[var(--studio-border)] flex items-center justify-between">
+      <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--studio-border)] flex items-center justify-between shrink-0">
         <div>
           <h2 id={titleId} className="text-[15px] font-semibold tracking-[-0.015em] flex items-center gap-2">
             <Images className="w-4 h-4 text-[var(--accent)]" /> Presentación de fotos
@@ -74,7 +74,7 @@ export function StudioSlideshowModal({
         </button>
       </div>
 
-      <div className="p-5 flex flex-col gap-4">
+      <div className="p-4 sm:p-5 flex flex-col gap-4 overflow-y-auto studio-scroll">
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between text-[11.5px] text-[var(--studio-text-secondary)]">
             <span className="font-medium">Duración por foto</span>
@@ -111,13 +111,13 @@ export function StudioSlideshowModal({
           <span className="text-[11.5px] font-medium text-[var(--studio-text-secondary)]">
             Movimiento suave (Ken Burns)
           </span>
-          <div className="grid grid-cols-5 gap-1">
+          <div className="grid grid-cols-3 sm:grid-cols-5 gap-1">
             {MOTION_MODES.map((m) => (
               <button
                 key={m.id}
                 type="button"
                 onClick={() => setMotionMode(m.id)}
-                className={`h-7 rounded-[6px] text-[11px] border cursor-pointer transition-colors ${
+                className={`h-8 sm:h-7 rounded-[6px] text-[11px] border cursor-pointer transition-colors ${
                   motionMode === m.id
                     ? "bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--studio-text)] font-medium"
                     : "bg-[var(--studio-elevated)] border-[var(--studio-border)] text-[var(--studio-text-secondary)] hover:bg-[var(--studio-hover)]"
@@ -133,13 +133,13 @@ export function StudioSlideshowModal({
           <span className="text-[11.5px] font-medium text-[var(--studio-text-secondary)]">
             Transición entre fotos
           </span>
-          <div className="grid grid-cols-5 gap-1">
+          <div className="grid grid-cols-3 sm:grid-cols-5 gap-1">
             {TR_MODES.map((tr) => (
               <button
                 key={tr.id}
                 type="button"
                 onClick={() => setTransitionIn(tr.id)}
-                className={`h-7 rounded-[6px] text-[11px] border cursor-pointer transition-colors ${
+                className={`h-8 sm:h-7 rounded-[6px] text-[11px] border cursor-pointer transition-colors ${
                   transitionIn === tr.id
                     ? "bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--studio-text)] font-medium"
                     : "bg-[var(--studio-elevated)] border-[var(--studio-border)] text-[var(--studio-text-secondary)] hover:bg-[var(--studio-hover)]"

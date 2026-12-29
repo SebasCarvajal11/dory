@@ -105,9 +105,44 @@ body,
   .dory-window input[type="text"],
   .dory-window input[type="number"],
   .dory-window input[type="search"],
+  .dory-window input[type="url"],
+  .dory-window input[type="email"],
+  .dory-window input[type="password"],
+  .dory-window input:not([type]),
   .dory-window textarea,
-  .dory-window select {
+  .dory-window select,
+  [role="dialog"] input[type="text"],
+  [role="dialog"] input[type="number"],
+  [role="dialog"] input[type="search"],
+  [role="dialog"] input:not([type]),
+  [role="dialog"] textarea,
+  [role="dialog"] select {
     font-size: 16px;
+  }
+}
+
+/* Only lock touch-action on fine-pointer hover devices so tablets can scroll freely */
+.drag-card-touch {
+  touch-action: pan-y;
+}
+@media (hover: hover) and (pointer: fine) {
+  .drag-card-touch {
+    touch-action: none;
+  }
+}
+
+/* Slightly larger slider thumb on coarse (touch) pointers */
+.slider-thumb {
+  width: 11px;
+  height: 11px;
+}
+@media (pointer: coarse) {
+  .slider-thumb {
+    width: 16px;
+    height: 16px;
+  }
+  .slider-hit-row {
+    height: 32px;
   }
 }
 

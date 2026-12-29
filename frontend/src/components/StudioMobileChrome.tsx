@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowLeft,
@@ -13,6 +13,7 @@ import {
   Palette,
   Scissors,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   Type,
   Volume2,
@@ -22,6 +23,7 @@ import type { StudioLeftTab } from "./StudioLeftPanel";
 import type { StudioClip } from "../types/studio";
 
 export type MobileSheetKind = "left" | "inspector" | null;
+export type MobileInspectorTab = "basic" | "fx" | "speed" | "audio";
 
 interface MobileStudioTopBarProps {
   projectName: string;
@@ -37,9 +39,11 @@ interface MobileStudioTopBarProps {
 export function MobileStudioTopBar(p: MobileStudioTopBarProps) {
   return (
     <header
-      className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--studio-border)] bg-[var(--studio-panel)] px-2"
+      className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--studio-border)] bg-[var(--studio-panel)]"
       style={{
         paddingTop: "env(safe-area-inset-top, 0px)",
+        paddingLeft: "max(8px, env(safe-area-inset-left, 0px))",
+        paddingRight: "max(8px, env(safe-area-inset-right, 0px))",
         height: "calc(46px + env(safe-area-inset-top, 0px))",
       }}
     >
@@ -64,8 +68,8 @@ export function MobileStudioTopBar(p: MobileStudioTopBarProps) {
       <button
         type="button"
         onClick={p.onExport}
-        disabled={p.busy !== null && p.busy !== "export"}
-        className="aura-btn-accent flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[12px] font-semibold active:scale-95 disabled:opacity-50"
+        disabled={!p.hasMedia || (p.busy !== null && p.busy !== "export")}
+        className="aura-btn-accent flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[12px] font-semibold active:scale-95 disabled:opacity-45"
       >
         <Download className="h-3.5 w-3.5" />
         <span>
@@ -82,9 +86,10 @@ interface MobileStudioBottomBarProps {
   selectedClip: StudioClip | null;
   activeSheet: MobileSheetKind;
   activeLeftTab: StudioLeftTab;
+  activeInspectorTab: MobileInspectorTab;
   cropMode: boolean;
   onOpenTool: (tab: StudioLeftTab) => void;
-  onOpenInspector: () => void;
+  onOpenInspector: (tab?: MobileInspectorTab) => void;
   onDeselectClip: () => void;
   onSplit: () => void;
   onDuplicate: () => void;
@@ -127,12 +132,17 @@ function DockAction({
 
 export function MobileStudioBottomBar(p: MobileStudioBottomBarProps) {
   const isClip = Boolean(p.selectedClip);
+  const clipKind = p.selectedClip?.kind;
+  const isVisual = clipKind === "video" || clipKind === "image" || clipKind === "text" || clipKind === "subtitle";
+  const hasAudio = clipKind === "audio" || (clipKind === "video" && Boolean(p.selectedClip?.hasEmbeddedAudio));
 
   return (
     <nav
       aria-label="Herramientas móviles del editor"
-      className="no-scrollbar flex shrink-0 items-center gap-1 overflow-x-auto border-t border-[var(--studio-border)] bg-[var(--studio-panel)] px-2 pt-1.5"
+      className="no-scrollbar flex shrink-0 items-center gap-1 overflow-x-auto border-t border-[var(--studio-border)] bg-[var(--studio-panel)] pt-1.5"
       style={{
+        paddingLeft: "max(8px, env(safe-area-inset-left, 0px))",
+        paddingRight: "max(8px, env(safe-area-inset-right, 0px))",
         paddingBottom: "calc(6px + env(safe-area-inset-bottom, 0px))",
         minHeight: "calc(58px + env(safe-area-inset-bottom, 0px))",
       }}
@@ -173,7 +183,7 @@ export function MobileStudioBottomBar(p: MobileStudioBottomBarProps) {
             icon={SlidersHorizontal}
             label="Formato"
             active={p.activeSheet === "inspector"}
-            onClick={p.onOpenInspector}
+            onClick={() => p.onOpenInspector()}
           />
         </>
       ) : (
@@ -191,33 +201,49 @@ export function MobileStudioBottomBar(p: MobileStudioBottomBarProps) {
           <DockAction
             icon={SlidersHorizontal}
             label="Editar"
-            active={p.activeSheet === "inspector"}
-            onClick={p.onOpenInspector}
+            active={p.activeSheet === "inspector" && (p.activeInspectorTab === "basic" || (!isVisual && clipKind !== "audio"))}
+            onClick={() => p.onOpenInspector(isVisual ? "basic" : "audio")}
           />
-          <DockAction
-            icon={Gauge}
-            label="Ajustes"
-            onClick={p.onOpenInspector}
-          />
-          <DockAction
-            icon={Volume2}
-            label="Audio"
-            onClick={p.onOpenInspector}
-          />
-          {(p.selectedClip?.kind === "video" || p.selectedClip?.kind === "image") && (
+          {isVisual && (
             <DockAction
-              icon={Crop}
-              label="Recortar"
-              active={p.cropMode}
-              onClick={p.onToggleCrop}
+              icon={Sparkles}
+              label="Efectos"
+              active={p.activeSheet === "inspector" && p.activeInspectorTab === "fx"}
+              onClick={() => p.onOpenInspector("fx")}
             />
           )}
-          <DockAction
-            icon={Palette}
-            label="Color"
-            active={p.activeSheet === "left" && p.activeLeftTab === "color"}
-            onClick={() => p.onOpenTool("color")}
-          />
+          {(clipKind === "video" || clipKind === "audio") && (
+            <DockAction
+              icon={Gauge}
+              label="Veloc."
+              active={p.activeSheet === "inspector" && p.activeInspectorTab === "speed"}
+              onClick={() => p.onOpenInspector("speed")}
+            />
+          )}
+          {hasAudio && (
+            <DockAction
+              icon={Volume2}
+              label="Audio"
+              active={p.activeSheet === "inspector" && p.activeInspectorTab === "audio"}
+              onClick={() => p.onOpenInspector("audio")}
+            />
+          )}
+          {(clipKind === "video" || clipKind === "image") && (
+            <>
+              <DockAction
+                icon={Crop}
+                label="Recortar"
+                active={p.cropMode}
+                onClick={p.onToggleCrop}
+              />
+              <DockAction
+                icon={Palette}
+                label="Color"
+                active={p.activeSheet === "left" && p.activeLeftTab === "color"}
+                onClick={() => p.onOpenTool("color")}
+              />
+            </>
+          )}
           <DockAction
             icon={Copy}
             label="Duplicar"
@@ -248,6 +274,8 @@ export function MobileStudioSheet({
   onClose,
   children,
 }: MobileStudioSheetProps) {
+  const dragStartYRef = useRef<number | null>(null);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -280,20 +308,38 @@ export function MobileStudioSheet({
             animate={{ y: 0 }}
             exit={{ y: "100%" }}
             transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-            className="flex max-h-[58dvh] min-h-[38dvh] w-full flex-col overflow-hidden rounded-t-[18px] border-t border-[var(--studio-border-strong)] bg-[var(--studio-panel)] shadow-[0_-18px_48px_rgba(0,0,0,0.62)]"
-            style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
+            className="flex max-h-[64dvh] landscape:max-h-[82dvh] min-h-[36dvh] w-full flex-col overflow-hidden rounded-t-[18px] border-t border-[var(--studio-border-strong)] bg-[var(--studio-panel)] shadow-[0_-18px_48px_rgba(0,0,0,0.62)]"
+            style={{
+              paddingBottom: "env(safe-area-inset-bottom, 0px)",
+              paddingLeft: "env(safe-area-inset-left, 0px)",
+              paddingRight: "env(safe-area-inset-right, 0px)",
+            }}
           >
-            <div className="flex shrink-0 flex-col items-center border-b border-[var(--studio-border)] px-4 pb-2 pt-2">
+            <div
+              onPointerDown={(e) => {
+                dragStartYRef.current = e.clientY;
+              }}
+              onPointerUp={(e) => {
+                if (dragStartYRef.current !== null && e.clientY - dragStartYRef.current > 48) {
+                  onClose();
+                }
+                dragStartYRef.current = null;
+              }}
+              onPointerCancel={() => {
+                dragStartYRef.current = null;
+              }}
+              className="touch-none flex shrink-0 flex-col items-center border-b border-[var(--studio-border)] px-4 pb-2 pt-2"
+            >
               <div className="mb-1.5 h-1 w-10 rounded-full bg-white/22" />
               <div className="flex w-full items-center justify-between">
-                <h2 className="text-[13.5px] font-semibold text-[var(--studio-text)]">
+                <h2 className="truncate pr-2 text-[13.5px] font-semibold text-[var(--studio-text)]">
                   {title}
                 </h2>
                 <button
                   type="button"
                   onClick={onClose}
                   aria-label={`Cerrar ${title}`}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--studio-text-secondary)] active:bg-[var(--studio-hover)]"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--studio-text-secondary)] active:bg-[var(--studio-hover)]"
                 >
                   <X className="h-4 w-4" />
                 </button>

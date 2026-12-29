@@ -188,12 +188,14 @@ export const StudioBlurLayer = memo(function StudioBlurLayer({
                   <div
                     key={corner}
                     onPointerDown={(e) => startDrag(e, r, "resize", corner)}
-                    className={`touch-none absolute w-3 h-3 rounded-[3px] bg-[var(--accent)] border-2 border-white ${
-                      corner.includes("n") ? "-top-1.5" : "-bottom-1.5"
-                    } ${corner.includes("w") ? "-left-1.5" : "-right-1.5"} ${
+                    className={`touch-none absolute w-9 h-9 flex items-center justify-center ${
+                      corner.includes("n") ? "-top-[18px]" : "-bottom-[18px]"
+                    } ${corner.includes("w") ? "-left-[18px]" : "-right-[18px]"} ${
                       corner === "nw" || corner === "se" ? "cursor-nwse-resize" : "cursor-nesw-resize"
                     }`}
-                  />
+                  >
+                    <span className="w-3.5 h-3.5 sm:w-3 sm:h-3 rounded-[3px] bg-[var(--accent)] border-2 border-white shadow pointer-events-none" />
+                  </div>
                 ))}
               </>
             )}

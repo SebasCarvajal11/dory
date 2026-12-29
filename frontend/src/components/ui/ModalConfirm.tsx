@@ -29,7 +29,7 @@ export function ModalConfirm({
       open={open}
       onClose={onCancel}
       labelledBy={titleId}
-      panelClassName="w-full max-w-[400px] rounded-[14px] p-5 bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-[var(--shadow-float)]"
+      panelClassName="w-full max-w-[400px] rounded-t-[18px] sm:rounded-[14px] p-5 bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-[var(--shadow-float)]"
     >
       <h2
         id={titleId}

@@ -194,43 +194,51 @@ export function StudioCropOverlay({ clip, locked = false, mediaBox, onChange, on
               key={h}
               onPointerDown={(e) => start(e, h)}
               title="Arrastra para recortar · Shift mantiene proporción"
-              className={`touch-none absolute w-3.5 h-3.5 bg-[var(--accent)] border-2 border-white rounded-[3px] ${
-                h.includes("n") ? "-top-[7px]" : "-bottom-[7px]"
-              } ${h.includes("w") ? "-left-[7px]" : "-right-[7px]"} ${
+              className={`touch-none absolute w-9 h-9 flex items-center justify-center ${
+                h.includes("n") ? "-top-[18px]" : "-bottom-[18px]"
+              } ${h.includes("w") ? "-left-[18px]" : "-right-[18px]"} ${
                 h === "nw" || h === "se" ? "cursor-nwse-resize" : "cursor-nesw-resize"
               }`}
-            />
+            >
+              <span className="w-4 h-4 sm:w-3.5 sm:h-3.5 bg-[var(--accent)] border-2 border-white rounded-[3px] shadow pointer-events-none" />
+            </div>
           ))}
           {(["n", "s", "e", "w"] as const).map((h) => (
             <div
               key={h}
               onPointerDown={(e) => start(e, h)}
               title="Arrastra este borde para recortar"
-              className={`touch-none absolute bg-white border border-[var(--accent)] rounded-full ${
+              className={`touch-none absolute flex items-center justify-center ${
                 h === "n" || h === "s"
-                  ? `w-6 h-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize ${h === "n" ? "-top-[3px]" : "-bottom-[3px]"}`
-                  : `w-1.5 h-6 top-1/2 -translate-y-1/2 cursor-ew-resize ${h === "w" ? "-left-[3px]" : "-right-[3px]"}`
+                  ? `w-11 h-7 left-1/2 -translate-x-1/2 cursor-ns-resize ${h === "n" ? "-top-[14px]" : "-bottom-[14px]"}`
+                  : `w-7 h-11 top-1/2 -translate-y-1/2 cursor-ew-resize ${h === "w" ? "-left-[14px]" : "-right-[14px]"}`
               }`}
-            />
+            >
+              <span
+                className={`bg-white border border-[var(--accent)] rounded-full pointer-events-none ${
+                  h === "n" || h === "s" ? "w-7 h-1.5" : "w-1.5 h-7"
+                }`}
+              />
+            </div>
           ))}
         </div>
       </div>
 
-      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-2 py-1 rounded-[7px] bg-[#121216]/95 border border-white/15 backdrop-blur-md">
+      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-2 py-1.5 rounded-[10px] bg-[#121216]/95 border border-white/15 backdrop-blur-md max-w-[calc(100%-16px)]">
         <button
           type="button"
           disabled={locked}
           onClick={() => onCommit(clip, { cropX: 0, cropY: 0, cropW: 1, cropH: 1 })}
-          className="px-2 py-1 rounded-[5px] text-[11px] text-white/80 hover:bg-white/10 disabled:opacity-35 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer"
+          className="h-8 sm:h-7 px-2.5 rounded-[6px] text-[11.5px] text-white/85 hover:bg-white/10 disabled:opacity-35 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer whitespace-nowrap"
         >
-          <RotateCcw className="w-3 h-3" /> Restablecer
+          <RotateCcw className="w-3.5 h-3.5" /> Restablecer
         </button>
         <button
           type="button"
           onClick={onDone}
-          className="aura-btn-accent px-2.5 py-1 text-[11.5px] flex items-center gap-1 cursor-pointer"
+          className="aura-btn-accent h-8 sm:h-7 px-3 text-[12px] flex items-center gap-1 cursor-pointer whitespace-nowrap"
         >
-          <Check className="w-3 h-3" /> Listo
+          <Check className="w-3.5 h-3.5" /> Listo
         </button>
       </div>
     </div>

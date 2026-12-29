@@ -20,6 +20,7 @@ import {
   MobileStudioBottomBar,
   MobileStudioSheet,
   MobileStudioTopBar,
+  type MobileInspectorTab,
   type MobileSheetKind,
 } from "../components/StudioMobileChrome";
 import { useViewportMode } from "../hooks/useViewportMode";
@@ -154,6 +155,20 @@ export function EditorStudioWindow() {
   const [tab, setTab] = useState<StudioLeftTab>("media");
   const viewport = useViewportMode();
   const [mobileSheet, setMobileSheet] = useState<MobileSheetKind>(null);
+  const [tabletDrawer, setTabletDrawer] = useState<"left" | "inspector" | null>(null);
+  const [activeInspectorTab, setActiveInspectorTab] = useState<MobileInspectorTab>("basic");
+  const [requestedInspectorTab, setRequestedInspectorTab] = useState<{ tab: MobileInspectorTab; nonce: number } | null>(null);
+  const [winHeight, setWinHeight] = useState(() => (typeof window !== "undefined" ? window.innerHeight : 800));
+
+  useEffect(() => {
+    const onResize = () => setWinHeight(window.innerHeight);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onResize);
+    };
+  }, []);
   const [fonts, setFonts] = useState<string[]>(["Segoe UI", "Arial", "Impact"]);
   const [hasWhisper, setHasWhisper] = useState(false);
   const [hasOpencv, setHasOpencv] = useState(false);
@@ -4548,8 +4563,10 @@ export function EditorStudioWindow() {
           busyBgRemove={busy === "bgremove"}
           busyAutoEnhance={busyAutoEnhance}
           busyScenes={busyScenes}
-          widthPx={layout.rightWidth}
+          widthPx={viewport.isTablet ? Math.min(340, Math.max(280, Math.round(window.innerWidth * 0.4))) : layout.rightWidth}
           mobileSheet={isSheet}
+          requestedTab={requestedInspectorTab}
+          onActiveTabChange={setActiveInspectorTab}
           missingCount={missingPaths.size}
           missingPaths={missingPaths}
           fonts={fonts}
@@ -4621,7 +4638,15 @@ export function EditorStudioWindow() {
               ? "Color y filtros"
               : "Audio y SFX";
 
-  const mobileTimelineHeight = Math.max(185, Math.min(230, Math.round(window.innerHeight * 0.28)));
+  const mobileTimelineHeight =
+    winHeight < 500
+      ? Math.max(122, Math.min(156, Math.round(winHeight * 0.34)))
+      : Math.max(180, Math.min(230, Math.round(winHeight * 0.28)));
+
+  const tabletTimelineHeight =
+    winHeight < 600
+      ? Math.max(150, Math.min(196, Math.round(winHeight * 0.32)))
+      : Math.min(layout.timelineHeight, Math.round(winHeight * 0.36));
 
   return (
     <div className={`studio-shell h-full w-full flex flex-col overflow-hidden bg-[var(--studio-recess)] text-[var(--studio-text)] ${dragging === "timeline" ? "cursor-row-resize select-none" : dragging ? "cursor-col-resize select-none" : ""}`}>
@@ -4646,6 +4671,9 @@ export function EditorStudioWindow() {
           exportPct={exportPct}
           hasRange={hasRange}
           totalDur={totalDur}
+          isTablet={viewport.isTablet}
+          tabletDrawer={tabletDrawer}
+          onToggleTabletDrawer={(side) => setTabletDrawer((cur) => (cur === side ? null : side))}
           onRenameProject={(name) => commitFn((c) => ({ ...c, name }), "project-name")}
           onNew={() => (project.clips.length > 0 ? setConfirmNewOpen(true) : resetProjectConfirmed())}
           onOpen={() => void openProjectFile()}
@@ -4702,6 +4730,62 @@ export function EditorStudioWindow() {
       {viewport.isMobile ? (
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
           {previewEl}
+        </div>
+      ) : viewport.isTablet ? (
+        <div className="relative flex-1 flex min-h-0 overflow-hidden">
+          {previewEl}
+          <AnimatePresence>
+            {tabletDrawer === "left" && (
+              <>
+                <motion.button
+                  key="tablet-left-backdrop"
+                  type="button"
+                  aria-label="Cerrar panel de herramientas"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.14 }}
+                  onClick={() => setTabletDrawer(null)}
+                  className="absolute inset-0 z-30 bg-black/35"
+                />
+                <motion.div
+                  key="tablet-left-drawer"
+                  initial={{ x: "-100%" }}
+                  animate={{ x: 0 }}
+                  exit={{ x: "-100%" }}
+                  transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                  className="absolute inset-y-0 left-0 z-40 flex w-[300px] max-w-[85%] border-r border-[var(--studio-border-strong)] shadow-[18px_0_48px_rgba(0,0,0,0.55)]"
+                >
+                  {leftPanelEl(true)}
+                </motion.div>
+              </>
+            )}
+            {tabletDrawer === "inspector" && (
+              <>
+                <motion.button
+                  key="tablet-right-backdrop"
+                  type="button"
+                  aria-label="Cerrar inspector"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.14 }}
+                  onClick={() => setTabletDrawer(null)}
+                  className="absolute inset-0 z-30 bg-black/35"
+                />
+                <motion.div
+                  key="tablet-right-drawer"
+                  initial={{ x: "100%" }}
+                  animate={{ x: 0 }}
+                  exit={{ x: "100%" }}
+                  transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                  className="absolute inset-y-0 right-0 z-40 flex w-[300px] max-w-[85%] border-l border-[var(--studio-border-strong)] shadow-[-18px_0_48px_rgba(0,0,0,0.55)]"
+                >
+                  {inspectorEl(true)}
+                </motion.div>
+              </>
+            )}
+          </AnimatePresence>
         </div>
       ) : (
         <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -4765,7 +4849,7 @@ export function EditorStudioWindow() {
         canUndo={past.length > 0} canRedo={future.length > 0}
         canPaste={canPaste} canPasteStyle={canPasteStyle}
         busyAutoCut={busy === "autocut"} busyHook={busy === "hook"}
-        heightPx={viewport.isMobile ? mobileTimelineHeight : layout.timelineHeight}
+        heightPx={viewport.isMobile ? mobileTimelineHeight : viewport.isTablet ? tabletTimelineHeight : layout.timelineHeight}
         isMobile={viewport.isMobile}
         autoCutDb={autoCutDb} autoCutMinSec={autoCutMinSec} autoCutPunchIn={autoCutPunchIn}
         autoCutStyle={autoCutStyle} autoCutAutoDb={autoCutAutoDb}
@@ -4828,13 +4912,20 @@ export function EditorStudioWindow() {
             selectedClip={selectedClip}
             activeSheet={mobileSheet}
             activeLeftTab={tab}
+            activeInspectorTab={activeInspectorTab}
             cropMode={cropMode}
             onOpenTool={(t) => {
               setTab(t);
               if (t !== "color") setCompareColor(false);
               setMobileSheet("left");
             }}
-            onOpenInspector={() => setMobileSheet("inspector")}
+            onOpenInspector={(nextTab) => {
+              if (nextTab) {
+                setRequestedInspectorTab({ tab: nextTab, nonce: Date.now() });
+                setActiveInspectorTab(nextTab);
+              }
+              setMobileSheet("inspector");
+            }}
             onDeselectClip={() => {
               selectSingleClip(null);
               setCropMode(false);

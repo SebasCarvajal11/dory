@@ -345,7 +345,7 @@ export function StudioExportModal(p: StudioExportModalProps) {
         </button>
       </div>
 
-      <div className="p-5 flex flex-col gap-3.5 overflow-y-auto">
+      <div className="p-4 sm:p-5 flex flex-col gap-3.5 overflow-y-auto studio-scroll">
         <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Formato de exportación">
           {FORMAT_CARDS.map((f) => {
             const Icon = f.icon;

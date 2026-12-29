@@ -209,12 +209,16 @@ function TimelinePlayhead({ pxPerSec, isMobile, onStartScrub }: { pxPerSec: numb
         className={
           isMobile
             ? "pointer-events-auto touch-none relative w-8 h-7 -ml-[15.25px] flex items-start justify-center cursor-ew-resize"
-            : "pointer-events-auto touch-none w-[11px] h-[9px] -ml-[4.75px] bg-[var(--studio-playhead)] rounded-b-[3px] cursor-ew-resize shadow-md border border-white/30"
+            : "pointer-events-auto touch-none relative w-6 h-6 -ml-[11.25px] flex items-start justify-center cursor-ew-resize"
         }
       >
-        {isMobile && (
-          <span className="w-[14px] h-[12px] bg-[var(--studio-playhead)] rounded-b-[4px] shadow-md border border-white/40" />
-        )}
+        <span
+          className={
+            isMobile
+              ? "w-[14px] h-[12px] bg-[var(--studio-playhead)] rounded-b-[4px] shadow-md border border-white/40"
+              : "w-[11px] h-[9px] bg-[var(--studio-playhead)] rounded-b-[3px] shadow-md border border-white/30"
+          }
+        />
       </div>
     </div>
   );
@@ -986,6 +990,19 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
   const ctxTrackLocked = Boolean(ctxClip && tracks.find((t) => t.id === ctxClip.trackId)?.locked);
   const dropInd = props.dropIndicator;
 
+  // Prevent browser page zoom during 2-finger pinch on timeline
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && pinchRef.current && e.cancelable) {
+        e.preventDefault();
+      }
+    };
+    scroller.addEventListener("touchmove", onTouchMove, { passive: false });
+    return () => scroller.removeEventListener("touchmove", onTouchMove);
+  }, []);
+
   useEffect(() => {
     const el = sectionRef.current;
     if (!el) return;
@@ -1310,6 +1327,9 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
           onTouchEnd={(e) => {
             if (e.touches.length < 2) pinchRef.current = null;
           }}
+          onTouchCancel={() => {
+            pinchRef.current = null;
+          }}
           onScroll={(e) => {
             if (headerScrollRef.current) headerScrollRef.current.scrollTop = e.currentTarget.scrollTop;
             if (!scrollRafRef.current) {
@@ -1554,17 +1574,19 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
                           const r = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
                           setTrMenu({ clipId: next.id, trackId: track.id, x: r.left + r.width / 2, y: r.top });
                         }}
-                        style={{ left: cutX - 10 }}
+                        style={{ left: cutX - (props.isMobile ? 14 : 10) }}
                         title={
                           activeTr
                             ? `Transición: ${TRANSITION_OPTIONS.find((o) => o.id === next.transitionIn)?.label ?? next.transitionIn} (${next.transitionDur.toFixed(1)}s) — clic para cambiar`
                             : "Añadir transición entre clips"
                         }
                         aria-label={activeTr ? "Cambiar transición del corte" : "Añadir transición entre clips"}
-                        className={`absolute top-1/2 -translate-y-1/2 z-25 w-5 h-5 rounded-[5px] border flex items-center justify-center cursor-pointer transition-[transform,opacity,background-color] hover:scale-110 ${
+                        className={`absolute top-1/2 -translate-y-1/2 z-25 ${
+                          props.isMobile ? "w-7 h-7 rounded-[7px]" : "w-5 h-5 rounded-[5px]"
+                        } border flex items-center justify-center cursor-pointer transition-[transform,opacity,background-color] hover:scale-110 ${
                           activeTr
                             ? "bg-[var(--accent)] border-white/80 text-white shadow-md"
-                            : "bg-[var(--studio-elevated)]/90 border-white/30 text-white/80 opacity-65 hover:opacity-100 hover:bg-[var(--accent)] hover:border-white"
+                            : "bg-[var(--studio-elevated)]/90 border-white/30 text-white/80 opacity-80 md:opacity-65 hover:opacity-100 hover:bg-[var(--accent)] hover:border-white"
                         }`}
                       >
                         {activeTr ? <Sparkles className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
@@ -1704,18 +1726,30 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
           if (!targetClip) return null;
           const trackCuts = findAdjacentCutPairs(clipsByTrack.get(trMenu.trackId) ?? [], trMenu.trackId);
           const hasAnyActive = trackCuts.some((p) => p.next.transitionIn !== "none");
+          const estH = 248;
           const left = Math.max(8, Math.min(window.innerWidth - 260, trMenu.x - 126));
-          const top = Math.max(8, trMenu.y - 236);
+          const top = Math.max(8, Math.min(window.innerHeight - estH - 8, trMenu.y - estH > 12 ? trMenu.y - estH : trMenu.y + 18));
           return (
             <>
-              <div className="fixed inset-0 z-40" onClick={() => setTrMenu(null)} />
+              <div className={`fixed inset-0 z-[950] ${props.isMobile ? "bg-black/45" : ""}`} onClick={() => setTrMenu(null)} />
               <motion.div
-                {...POPOVER_MOTION}
+                {...(props.isMobile
+                  ? { initial: { y: "100%" }, animate: { y: 0 }, exit: { y: "100%" }, transition: { duration: 0.22, ease: [0.16, 1, 0.3, 1] as const } }
+                  : POPOVER_MOTION)}
                 role="dialog"
                 aria-label="Transición entre clips"
-                style={{ left, top, width: 252 }}
-                className="fixed z-50 rounded-[11px] border border-[var(--studio-border-strong)] bg-[var(--studio-elevated)] p-3 shadow-[var(--shadow-float)] flex flex-col gap-2.5"
+                style={
+                  props.isMobile
+                    ? { paddingBottom: "calc(16px + env(safe-area-inset-bottom, 0px))" }
+                    : { left, top, width: 252 }
+                }
+                className={
+                  props.isMobile
+                    ? "fixed inset-x-0 bottom-0 z-[960] max-h-[70dvh] overflow-y-auto studio-scroll rounded-t-[18px] border-t border-[var(--studio-border-strong)] bg-[var(--studio-elevated)] p-4 shadow-[0_-18px_48px_rgba(0,0,0,0.65)] flex flex-col gap-3"
+                    : "fixed z-[960] rounded-[11px] border border-[var(--studio-border-strong)] bg-[var(--studio-elevated)] p-3 shadow-[var(--shadow-float)] flex flex-col gap-2.5"
+                }
               >
+                {props.isMobile && <div className="mx-auto -mt-1 h-1 w-10 rounded-full bg-white/22 shrink-0" />}
                 <div className="flex items-center justify-between">
                   <span className="text-[12px] font-semibold text-[var(--studio-text)] flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" /> Transición del corte
@@ -1862,6 +1896,21 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
                     </span>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    {isAudio && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          props.onToggleTrack(t.id, "solo");
+                        }}
+                        aria-label={t.solo ? `Quitar Solo de ${meta.label}` : `Solo ${meta.label}`}
+                        className={`flex h-9 w-9 items-center justify-center rounded-lg text-[12px] font-bold ${
+                          t.solo ? "bg-amber-500/25 text-amber-300" : "bg-white/8 text-white/80"
+                        }`}
+                      >
+                        S
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1903,6 +1952,34 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
                     >
                       {t.locked ? <Lock className="h-4 w-4" /> : <Unlock className="h-4 w-4" />}
                     </button>
+                    {t.id === "s1" && props.onClearSubTrack && clips.some((cl) => cl.trackId === t.id && cl.kind === "subtitle") && (
+                      <button
+                        type="button"
+                        disabled={t.locked}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          props.onClearSubTrack?.(t.id);
+                        }}
+                        aria-label={`Vaciar subtítulos de ${meta.label}`}
+                        className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/8 text-white/75 disabled:opacity-35 active:bg-[#ef4444]/25 active:text-[#fca5a5]"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    )}
+                    {t.id !== "v1" && t.id !== "a1" && t.id !== "s1" && t.id !== "t1" && props.onDeleteTrack && (
+                      <button
+                        type="button"
+                        disabled={t.locked}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          props.onDeleteTrack?.(t.id);
+                        }}
+                        aria-label={`Eliminar pista ${meta.label}`}
+                        className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/8 text-white/75 disabled:opacity-35 active:bg-[#ef4444]/25 active:text-[#fca5a5]"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
               );

@@ -77,7 +77,7 @@ export function Dialog({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1, transition: { duration: 0.14 } }}
           exit={{ opacity: 0, transition: EASE_EXIT }}
-          className={`fixed inset-0 z-50 flex justify-center overflow-hidden bg-black/70 px-0 sm:px-4 ${
+          className={`fixed inset-0 z-[1100] flex justify-center overflow-hidden bg-black/70 px-0 sm:px-4 ${
             align === "top" ? "items-start pt-[10vh] sm:pt-[13vh] px-3" : "items-end sm:items-center pt-4 sm:py-4"
           }`}
           onMouseDown={(e) => {

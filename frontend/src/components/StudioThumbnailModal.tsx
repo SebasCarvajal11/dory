@@ -88,9 +88,9 @@ export function StudioThumbnailModal({
       open={open}
       onClose={onClose}
       labelledBy={titleId}
-      panelClassName="w-full max-w-[640px] rounded-[14px] border border-[var(--studio-border-strong)] bg-[var(--studio-panel)] text-[var(--studio-text)] shadow-[var(--shadow-float)] overflow-hidden"
+      panelClassName="w-full max-w-[640px] max-h-[90dvh] flex flex-col rounded-t-[18px] sm:rounded-[14px] border border-[var(--studio-border-strong)] bg-[var(--studio-panel)] text-[var(--studio-text)] shadow-[var(--shadow-float)] overflow-hidden"
     >
-      <div className="px-5 py-3.5 border-b border-[var(--studio-border)] flex items-center justify-between">
+      <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--studio-border)] flex items-center justify-between shrink-0">
         <div>
           <h2 id={titleId} className="text-[15px] font-semibold tracking-[-0.015em] flex items-center gap-2">
             <Camera className="w-4 h-4 text-[var(--accent)]" />
@@ -110,7 +110,7 @@ export function StudioThumbnailModal({
         </button>
       </div>
 
-      <div className="p-5 flex flex-col gap-3">
+      <div className="p-4 sm:p-5 flex flex-col gap-3 overflow-y-auto studio-scroll">
         {loading ? (
           <div className="py-10 flex flex-col items-center justify-center gap-2 text-[12px] text-[var(--studio-text-secondary)]">
             <Loader2 className="w-5 h-5 animate-spin text-[var(--accent)]" />
@@ -155,7 +155,7 @@ export function StudioThumbnailModal({
           </>
         )}
 
-        <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--studio-border)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--studio-border)]">
           <button
             type="button"
             disabled={busy}

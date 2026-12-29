@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { POPOVER_MOTION } from "../lib/motion";
 import {
@@ -62,8 +62,26 @@ function TransportTimecode({ totalDur, fps }: { totalDur: number; fps: number })
 
 export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTransportBarProps) {
   const [aspectOpen, setAspectOpen] = useState(false);
+  const [aspectMenuPos, setAspectMenuPos] = useState<{ left: number; top: number }>({ left: 12, top: 0 });
+  const aspectBtnRef = useRef<HTMLButtonElement>(null);
   const frameStep = 1 / Math.max(15, p.fps || 30);
   const activeAspectLabel = ASPECT_OPTIONS.find((a) => a.id === p.aspect)?.label ?? p.aspect;
+
+  const toggleAspectMenu = () => {
+    if (aspectOpen) {
+      setAspectOpen(false);
+      return;
+    }
+    const r = aspectBtnRef.current?.getBoundingClientRect();
+    if (r) {
+      const w = 148;
+      const estH = ASPECT_OPTIONS.length * 36 + 12;
+      const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w));
+      const top = Math.max(52, r.top - estH > 48 ? r.top - estH - 6 : r.bottom + 6);
+      setAspectMenuPos({ left, top });
+    }
+    setAspectOpen(true);
+  };
 
   useEffect(() => {
     if (!aspectOpen) return;
@@ -79,8 +97,8 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
   }, [aspectOpen]);
 
   return (
-    <div className="mt-1.5 md:mt-2.5 w-full max-w-[780px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-[10px] border border-[var(--studio-border)] bg-[var(--studio-panel)] flex flex-wrap items-center justify-between gap-y-1 gap-x-1.5 md:gap-x-2 min-w-0">
-      <div className="flex items-center gap-0.5 md:gap-1 min-w-0">
+    <div className="no-scrollbar mt-1.5 md:mt-2.5 w-full max-w-[780px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-[10px] border border-[var(--studio-border)] bg-[var(--studio-panel)] flex flex-nowrap items-center justify-between gap-x-1.5 md:gap-x-2 overflow-x-auto min-w-0">
+      <div className="flex items-center gap-0.5 md:gap-1 shrink-0">
         <button
           type="button"
           onClick={() => p.onSeek(0)}
@@ -140,7 +158,7 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
             title="Reproducir en bucle"
             aria-label="Reproducir en bucle"
             aria-pressed={Boolean(p.looping)}
-            className={`ml-0.5 w-6 h-6 rounded-[6px] flex items-center justify-center cursor-pointer transition-colors ${
+            className={`ml-0.5 w-8 h-8 md:w-7 md:h-7 lg:w-6 lg:h-6 rounded-[6px] flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
               p.looping
                 ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                 : "hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)]"
@@ -162,31 +180,33 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
             }}
             title="Calidad de vista previa (no afecta exportación)"
             aria-label="Calidad de vista previa"
-            className="h-6 px-1.5 rounded-[6px] bg-[var(--studio-elevated)] hover:bg-[var(--studio-hover)] border border-[var(--studio-border)] font-mono text-[10.5px] font-medium text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] cursor-pointer whitespace-nowrap"
+            className="h-8 md:h-7 lg:h-6 px-2 lg:px-1.5 rounded-[6px] bg-[var(--studio-elevated)] hover:bg-[var(--studio-hover)] border border-[var(--studio-border)] font-mono text-[10.5px] font-medium text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] cursor-pointer whitespace-nowrap"
           >
             {p.previewQuality === "quarter" ? "¼" : p.previewQuality === "half" ? "½" : "1:1"}
           </button>
         )}
         <div className="relative">
           <button
+            ref={aspectBtnRef}
             type="button"
             aria-haspopup="menu"
             aria-expanded={aspectOpen}
-            onClick={() => setAspectOpen((v) => !v)}
+            onClick={toggleAspectMenu}
             title="Cambiar proporción del lienzo"
-            className="h-6 px-2 rounded-[6px] bg-[var(--studio-elevated)] hover:bg-[var(--studio-hover)] border border-[var(--studio-border)] text-[11px] font-medium text-[var(--studio-text)] cursor-pointer whitespace-nowrap"
+            className="h-8 md:h-7 lg:h-6 px-2 rounded-[6px] bg-[var(--studio-elevated)] hover:bg-[var(--studio-hover)] border border-[var(--studio-border)] text-[11px] font-medium text-[var(--studio-text)] cursor-pointer whitespace-nowrap"
           >
             {activeAspectLabel}
           </button>
           <AnimatePresence>
             {aspectOpen && (
               <>
-                <div className="fixed inset-0 z-40" onClick={() => setAspectOpen(false)} />
+                <div className="fixed inset-0 z-[950]" onClick={() => setAspectOpen(false)} />
                 <motion.div
                   {...POPOVER_MOTION}
                   role="menu"
                   aria-label="Proporción del lienzo"
-                  className="absolute right-0 bottom-8 z-50 w-[136px] rounded-[9px] border border-[var(--studio-border-strong)] bg-[var(--studio-elevated)] p-1 shadow-[var(--shadow-float)] origin-bottom-right"
+                  style={{ left: aspectMenuPos.left, top: aspectMenuPos.top }}
+                  className="fixed z-[960] w-[148px] rounded-[10px] border border-[var(--studio-border-strong)] bg-[var(--studio-elevated)] p-1 shadow-[var(--shadow-float)] origin-bottom-right"
                 >
                   {ASPECT_OPTIONS.map((a) => (
                     <button
@@ -198,7 +218,7 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
                         p.onChangeAspect(a.id);
                         setAspectOpen(false);
                       }}
-                      className={`w-full text-left px-2.5 py-1.5 rounded-[6px] text-[11.5px] cursor-pointer ${
+                      className={`w-full min-h-[36px] lg:min-h-0 text-left px-2.5 py-2 lg:py-1.5 rounded-[6px] text-[12px] lg:text-[11.5px] cursor-pointer ${
                         p.aspect === a.id
                           ? "bg-[var(--accent-soft)] text-[var(--studio-text)] font-medium"
                           : "text-[var(--studio-text-secondary)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
@@ -219,7 +239,7 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
           title="Zonas seguras (Reels / TikTok / Shorts)"
           aria-label="Zonas seguras"
           aria-pressed={p.safeZones}
-          className={`w-6 h-6 rounded-[6px] flex items-center justify-center cursor-pointer transition-colors ${
+          className={`w-8 h-8 md:w-7 md:h-7 lg:w-6 lg:h-6 rounded-[6px] flex items-center justify-center cursor-pointer transition-colors ${
             p.safeZones
               ? "bg-[var(--accent-soft)] text-[var(--accent)]"
               : "hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)]"
@@ -233,7 +253,7 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
           title="Guías de tercios y centro"
           aria-label="Guías de encuadre"
           aria-pressed={p.showGuides}
-          className={`w-6 h-6 rounded-[6px] flex items-center justify-center cursor-pointer transition-colors ${
+          className={`w-8 h-8 md:w-7 md:h-7 lg:w-6 lg:h-6 rounded-[6px] flex items-center justify-center cursor-pointer transition-colors ${
             p.showGuides
               ? "bg-[var(--accent-soft)] text-[var(--accent)]"
               : "hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)]"
@@ -250,7 +270,7 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
           title={p.masterMuted ? "Activar sonido de vista previa" : "Silenciar vista previa"}
           aria-label={p.masterMuted ? "Activar sonido de vista previa" : "Silenciar vista previa"}
           aria-pressed={p.masterMuted}
-          className={`w-6 h-6 rounded-[6px] flex items-center justify-center cursor-pointer transition-colors ${
+          className={`w-8 h-8 md:w-7 md:h-7 lg:w-6 lg:h-6 rounded-[6px] flex items-center justify-center cursor-pointer transition-colors ${
             p.masterMuted
               ? "text-[var(--danger)] hover:bg-[var(--studio-hover)]"
               : "text-[var(--studio-text-secondary)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"

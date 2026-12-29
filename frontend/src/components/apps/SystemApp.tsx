@@ -82,10 +82,13 @@ export function SystemApp({
   };
 
   return (
-    <div className="aura-scroll h-full overflow-y-auto bg-[#111622] p-5 text-white">
-      <div className="mb-5 flex items-center justify-between">
-        <div>
-          <h2 className="text-[18px] font-semibold tracking-tight">Ajustes y Servidor DORY</h2>
+    <div
+      className="aura-scroll h-full overflow-y-auto bg-[#111622] p-4 sm:p-5 text-white"
+      style={{ paddingBottom: "max(24px, env(safe-area-inset-bottom, 0px))" }}
+    >
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-[17px] sm:text-[18px] font-semibold tracking-tight">Ajustes y Servidor DORY</h2>
           <p className="text-[12.5px] text-white/60">
             Estado en vivo del backend Rust (Axum), FFmpeg y archivos multimedia.
           </p>
@@ -94,7 +97,7 @@ export function SystemApp({
           type="button"
           onClick={refresh}
           disabled={loading}
-          className="aura-btn-secondary flex items-center gap-1.5 px-3 py-1.5 text-[12px]"
+          className="aura-btn-secondary flex min-h-[36px] items-center gap-1.5 px-3 py-1.5 text-[12px] shrink-0"
         >
           <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
           Actualizar
@@ -290,7 +293,7 @@ export function SystemApp({
                   type="button"
                   disabled={busy}
                   onClick={() => handleDeleteUpload(u.path)}
-                  className="rounded-lg p-1.5 text-white/50 transition hover:bg-rose-500/18 hover:text-rose-200"
+                  className="flex h-9 w-9 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg text-white/55 transition hover:bg-rose-500/18 hover:text-rose-200 active:bg-rose-500/22"
                   aria-label={`Eliminar ${u.name}`}
                 >
                   <Trash2 size={14} />

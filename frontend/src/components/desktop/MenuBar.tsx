@@ -52,13 +52,21 @@ export function MenuBar({
   };
 
   return (
-    <header className="dory-menubar fixed inset-x-0 top-0 z-[900] flex h-7 items-center justify-between px-3 text-[12px] text-white/90">
-      <div className="flex items-center gap-1">
-        <div className="relative">
+    <header
+      className="dory-menubar fixed inset-x-0 top-0 z-[900] flex items-center justify-between gap-2 px-2.5 sm:px-3 text-[12px] text-white/90"
+      style={{
+        paddingTop: "env(safe-area-inset-top, 0px)",
+        height: "calc(28px + env(safe-area-inset-top, 0px))",
+        paddingLeft: "max(10px, env(safe-area-inset-left, 0px))",
+        paddingRight: "max(10px, env(safe-area-inset-right, 0px))",
+      }}
+    >
+      <div className="flex min-w-0 items-center gap-1">
+        <div className="relative shrink-0">
           <button
             type="button"
             onClick={() => setMenuOpen((v) => !v)}
-            className="flex h-5.5 items-center gap-1.5 rounded px-2 font-semibold tracking-tight text-white transition hover:bg-white/14"
+            className="flex h-6 items-center gap-1.5 rounded px-1.5 sm:px-2 font-semibold tracking-tight text-white transition hover:bg-white/14 whitespace-nowrap"
             aria-label="Menú DORY"
           >
             <DoryMark size={14} className="text-sky-300" />
@@ -70,14 +78,14 @@ export function MenuBar({
                 className="fixed inset-0 z-[901]"
                 onClick={() => setMenuOpen(false)}
               />
-              <div className="dory-window absolute left-0 top-6.5 z-[902] w-56 rounded-xl p-1.5 text-[12px] text-white/90">
+              <div className="dory-window absolute left-0 top-7 z-[902] w-60 rounded-xl p-1.5 text-[12.5px] text-white/90">
                 <button
                   type="button"
                   onClick={() => {
                     setMenuOpen(false);
                     onOpenApp("studio");
                   }}
-                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:bg-sky-500/80"
+                  className="flex min-h-[38px] w-full items-center justify-between rounded-lg px-2.5 py-2 text-left hover:bg-sky-500/80 active:bg-sky-500/80"
                 >
                   <span>Abrir Dory Studio</span>
                   <span className="text-[11px] text-white/60">Video</span>
@@ -88,7 +96,7 @@ export function MenuBar({
                     setMenuOpen(false);
                     onOpenApp("system");
                   }}
-                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:bg-sky-500/80"
+                  className="flex min-h-[38px] w-full items-center justify-between rounded-lg px-2.5 py-2 text-left hover:bg-sky-500/80 active:bg-sky-500/80"
                 >
                   <span>Ajustes y Servidor…</span>
                 </button>
@@ -99,7 +107,7 @@ export function MenuBar({
                     setMenuOpen(false);
                     onMinimizeAll();
                   }}
-                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:bg-sky-500/80"
+                  className="flex min-h-[38px] w-full items-center justify-between rounded-lg px-2.5 py-2 text-left hover:bg-sky-500/80 active:bg-sky-500/80"
                 >
                   <span>Mostrar escritorio</span>
                 </button>
@@ -108,7 +116,7 @@ export function MenuBar({
           )}
         </div>
 
-        <span className="px-2 font-semibold text-white">{activeName}</span>
+        <span className="truncate px-1.5 sm:px-2 font-semibold text-white">{activeName}</span>
         <button
           type="button"
           onClick={() => onOpenApp("studio")}
@@ -132,7 +140,7 @@ export function MenuBar({
         </button>
       </div>
 
-      <div className="flex items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-0.5 sm:gap-1.5">
         <button
           type="button"
           onClick={() => onOpenApp("system")}
@@ -143,7 +151,7 @@ export function MenuBar({
                 : "Backend Rust activo (FFmpeg no detectado)"
               : "Conectando con el backend Rust…"
           }
-          className="flex h-5.5 items-center gap-1.5 rounded px-2 text-[11px] font-medium transition hover:bg-white/12"
+          className="flex h-6 items-center gap-1.5 rounded px-1.5 sm:px-2 text-[11px] font-medium transition hover:bg-white/12 whitespace-nowrap"
         >
           {backendOnline ? (
             <Wifi size={12} className={ffmpegAvailable ? "text-emerald-300" : "text-amber-300"} />
@@ -159,7 +167,8 @@ export function MenuBar({
           type="button"
           onClick={cycleWallpaper}
           title="Cambiar fondo de pantalla"
-          className="flex h-5.5 w-6 items-center justify-center rounded text-white/80 transition hover:bg-white/12 hover:text-white"
+          aria-label="Cambiar fondo de pantalla"
+          className="flex h-6 w-7 sm:w-6 items-center justify-center rounded text-white/80 transition hover:bg-white/12 hover:text-white"
         >
           <Palette size={12.5} />
         </button>
@@ -168,13 +177,15 @@ export function MenuBar({
           type="button"
           onClick={onOpenSpotlight}
           title="Buscar en DORY (Ctrl+K)"
-          className="flex h-5.5 items-center gap-1 rounded px-1.5 text-white/85 transition hover:bg-white/12 hover:text-white"
+          aria-label="Buscar en DORY"
+          className="flex h-6 w-7 sm:w-auto items-center justify-center gap-1 rounded px-1.5 text-white/85 transition hover:bg-white/12 hover:text-white"
         >
           <Search size={12.5} />
         </button>
 
-        <span className="tabular px-1.5 text-[11.5px] font-medium text-white/95">
-          {dateLabel} {timeLabel}
+        <span className="tabular whitespace-nowrap px-1 sm:px-1.5 text-[11.5px] font-medium text-white/95">
+          <span className="hidden sm:inline">{dateLabel} </span>
+          {timeLabel}
         </span>
       </div>
     </header>

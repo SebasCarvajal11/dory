@@ -52,9 +52,9 @@ export function StudioShortcutsModal({ open, onClose }: StudioShortcutsModalProp
       open={open}
       onClose={onClose}
       labelledBy={titleId}
-      panelClassName="w-full max-w-[440px] rounded-[14px] border border-[var(--studio-border-strong)] bg-[var(--studio-panel)] text-[var(--studio-text)] shadow-[var(--shadow-float)] overflow-hidden"
+      panelClassName="w-full max-w-[440px] max-h-[90dvh] flex flex-col rounded-t-[18px] sm:rounded-[14px] border border-[var(--studio-border-strong)] bg-[var(--studio-panel)] text-[var(--studio-text)] shadow-[var(--shadow-float)] overflow-hidden"
     >
-      <div className="px-5 py-3.5 border-b border-[var(--studio-border)] flex items-center justify-between">
+      <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--studio-border)] flex items-center justify-between shrink-0">
         <h2 id={titleId} className="text-[15px] font-semibold tracking-[-0.015em]">
           Atajos de teclado
         </h2>
@@ -68,7 +68,7 @@ export function StudioShortcutsModal({ open, onClose }: StudioShortcutsModalProp
           <X className="w-4 h-4" />
         </button>
       </div>
-      <div className="p-5 flex flex-col gap-4 max-h-[70vh] overflow-y-auto studio-scroll">
+      <div className="p-4 sm:p-5 flex flex-col gap-4 overflow-y-auto studio-scroll">
         {GROUPS.map((g) => (
           <div key={g.title}>
             <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--studio-text-muted)] mb-2">

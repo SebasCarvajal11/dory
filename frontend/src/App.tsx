@@ -10,6 +10,7 @@ import { PlaceholderAppView } from "./components/apps/PlaceholderApps";
 import { SystemApp } from "./components/apps/SystemApp";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { EditorStudioWindow } from "./views/EditorStudioWindow";
+import { useViewportMode } from "./hooks/useViewportMode";
 import { api, setUploadStatusHandler } from "./lib/api";
 import { registerHostWindowActions } from "./lib/tauriWindow";
 
@@ -34,16 +35,7 @@ export function App() {
   const [backendOnline, setBackendOnline] = useState(false);
   const [ffmpegAvailable, setFfmpegAvailable] = useState(false);
   const [uploadBanner, setUploadBanner] = useState<string | null>(null);
-  const [isMobile, setIsMobile] = useState(() =>
-    typeof window !== "undefined" ? window.matchMedia("(max-width: 767px)").matches : false
-  );
-
-  useEffect(() => {
-    const mq = window.matchMedia("(max-width: 767px)");
-    const onChange = () => setIsMobile(mq.matches);
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
-  }, []);
+  const { isMobile } = useViewportMode();
 
   useEffect(() => {
     setUploadStatusHandler(setUploadBanner);
@@ -108,16 +100,17 @@ export function App() {
         const cascade = (prev.length % 5) * 28;
         const winW = Math.min(meta.defaultSize.width, window.innerWidth - 40);
         const winH = Math.min(meta.defaultSize.height, window.innerHeight - 130);
+        const startMaximized = Boolean(meta.defaultMaximized) || window.innerWidth < 768;
         return [
           ...prev,
           {
             id,
             zIndex: next,
             minimized: false,
-            maximized: Boolean(meta.defaultMaximized),
+            maximized: startMaximized,
             offset: {
-              x: Math.max(20, Math.round((window.innerWidth - winW) / 2) + cascade - 20),
-              y: Math.max(46, Math.round((window.innerHeight - winH - 60) / 2) + cascade - 20),
+              x: Math.max(8, Math.round((window.innerWidth - winW) / 2) + cascade - 20),
+              y: Math.max(36, Math.round((window.innerHeight - winH - 60) / 2) + cascade - 20),
             },
           },
         ];
@@ -190,7 +183,14 @@ export function App() {
       )}
 
       {/* Desktop Icons Grid + Subtle Welcome Badge */}
-      <main className="relative flex h-full w-full flex-col justify-between px-6 pb-24 pt-12">
+      <main
+        className="aura-scroll relative flex h-full w-full flex-col justify-between overflow-y-auto px-4 sm:px-6 pb-28"
+        style={{
+          paddingTop: "calc(44px + env(safe-area-inset-top, 0px))",
+          paddingLeft: "max(16px, env(safe-area-inset-left, 0px))",
+          paddingRight: "max(16px, env(safe-area-inset-right, 0px))",
+        }}
+      >
         <div className="flex flex-col items-start gap-6 sm:flex-row sm:items-start sm:justify-between">
           <div className="grid grid-cols-2 gap-x-5 gap-y-5 sm:grid-cols-1">
             {desktopApps.map((app) => (
@@ -252,7 +252,7 @@ export function App() {
               title={meta.name}
               zIndex={win.zIndex}
               isFocused={activeAppId === win.id}
-              isMaximized={win.maximized}
+              isMaximized={win.maximized || isMobile}
               isMobile={isMobile}
               defaultSize={meta.defaultSize}
               initialOffset={win.offset}

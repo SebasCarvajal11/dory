@@ -62,7 +62,7 @@ export function Spotlight({
     <AnimatePresence>
       {open && (
         <div
-          className="fixed inset-0 z-[1000] flex items-start justify-center bg-black/35 pt-[16vh] backdrop-blur-[4px]"
+          className="fixed inset-0 z-[1000] flex items-start justify-center bg-black/35 px-3 pt-[8vh] sm:pt-[16vh] backdrop-blur-[4px]"
           onClick={onClose}
         >
           <motion.div
@@ -74,9 +74,10 @@ export function Spotlight({
             className="dory-window w-full max-w-[540px] overflow-hidden rounded-2xl"
           >
             <div className="flex items-center gap-3 border-b border-white/10 px-4 py-3.5">
-              <Search size={18} className="text-white/55" />
+              <Search size={18} className="shrink-0 text-white/55" />
               <input
                 ref={inputRef}
+                type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => {
@@ -86,14 +87,14 @@ export function Spotlight({
                   }
                 }}
                 placeholder="Buscar aplicaciones o herramientas en DORY…"
-                className="w-full bg-transparent text-[15px] text-white outline-none placeholder:text-white/45"
+                className="w-full min-w-0 bg-transparent text-[16px] sm:text-[15px] text-white outline-none placeholder:text-white/45"
               />
-              <kbd className="rounded border border-white/15 bg-white/8 px-1.5 py-0.5 font-mono text-[10px] text-white/60">
+              <kbd className="hidden sm:inline rounded border border-white/15 bg-white/8 px-1.5 py-0.5 font-mono text-[10px] text-white/60">
                 ESC
               </kbd>
             </div>
 
-            <div className="aura-scroll max-h-[360px] overflow-y-auto p-2">
+            <div className="aura-scroll max-h-[60dvh] sm:max-h-[360px] overflow-y-auto p-2">
               {filteredApps.length > 0 && (
                 <div className="space-y-0.5">
                   {filteredApps.map((app) => (

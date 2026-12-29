@@ -63,6 +63,8 @@ interface StudioInspectorProps {
   busyScenes?: boolean;
   widthPx: number;
   mobileSheet?: boolean;
+  requestedTab?: { tab: InspectorTab; nonce: number } | null;
+  onActiveTabChange?: (tab: InspectorTab) => void;
   missingCount: number;
   missingPaths: Set<string>;
   fonts?: string[];
@@ -253,6 +255,16 @@ function ClipVolumeSlider({
 export function StudioInspector(p: StudioInspectorProps) {
   const { project, selectedClip, trackLocked = false } = p;
   const [tab, setTab] = useState<InspectorTab>("basic");
+
+  useEffect(() => {
+    if (p.requestedTab) {
+      setTab(p.requestedTab.tab);
+    }
+  }, [p.requestedTab?.nonce]);
+
+  useEffect(() => {
+    p.onActiveTabChange?.(tab);
+  }, [tab]);
   const [startDraft, setStartDraft] = useState("");
   const [durDraft, setDurDraft] = useState("");
   const [blurStartDraft, setBlurStartDraft] = useState("");

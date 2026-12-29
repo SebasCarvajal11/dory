@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ChevronDown, Download, FilePlus2, FolderOpen, Keyboard, Minus, Save, Square, X } from "lucide-react";
+import { ChevronDown, Download, FilePlus2, FolderOpen, Keyboard, Minus, PanelLeft, PanelRight, Save, Square, X } from "lucide-react";
 import { POPOVER_MOTION } from "../lib/motion";
 import { AuraMark } from "./ui/AuraMark";
 
@@ -13,6 +13,9 @@ interface StudioTitlebarProps {
   exportPct: number;
   hasRange: boolean;
   totalDur: number;
+  isTablet?: boolean;
+  tabletDrawer?: "left" | "inspector" | null;
+  onToggleTabletDrawer?: (side: "left" | "inspector") => void;
   onRenameProject: (name: string) => void;
   onNew: () => void;
   onOpen: () => void;
@@ -44,11 +47,11 @@ export function StudioTitlebar(p: StudioTitlebarProps) {
   }, [fileOpen]);
 
   return (
-    <header className="app-drag h-[46px] shrink-0 px-3 flex items-center justify-between border-b border-[var(--studio-border)] bg-[var(--studio-panel)] relative z-30">
+    <header className="app-drag h-[46px] shrink-0 px-2.5 lg:px-3 flex items-center justify-between gap-2 border-b border-[var(--studio-border)] bg-[var(--studio-panel)] relative z-30">
       <h1 className="sr-only">Dory Studio — Editor de video</h1>
-      <div className="app-no-drag flex items-center gap-2.5 min-w-0">
+      <div className="app-no-drag flex items-center gap-1.5 lg:gap-2.5 min-w-0 flex-1">
         <AuraMark variant="studio" />
-        <span className="w-px h-4 bg-[var(--studio-border)]" aria-hidden="true" />
+        <span className="w-px h-4 bg-[var(--studio-border)] shrink-0" aria-hidden="true" />
         <div className="relative">
           <button
             type="button"
@@ -144,7 +147,7 @@ export function StudioTitlebar(p: StudioTitlebarProps) {
             )}
           </AnimatePresence>
         </div>
-        <span className="w-px h-4 bg-[var(--studio-border)]" aria-hidden="true" />
+        <span className="hidden lg:block w-px h-4 bg-[var(--studio-border)] shrink-0" aria-hidden="true" />
         <input
           id="studio-project-name"
           name="project-name"
@@ -153,11 +156,11 @@ export function StudioTitlebar(p: StudioTitlebarProps) {
           placeholder="Proyecto sin título"
           aria-label="Nombre del proyecto"
           onChange={(e) => p.onRenameProject(e.target.value)}
-          className="px-2 py-1 rounded-[6px] bg-transparent hover:bg-[var(--studio-hover)] focus:bg-[var(--studio-elevated)] text-[12.5px] font-semibold tracking-[-0.015em] text-[var(--studio-text)] w-[170px] sm:w-[210px] truncate transition-colors"
+          className="px-2 py-1 rounded-[6px] bg-transparent hover:bg-[var(--studio-hover)] focus:bg-[var(--studio-elevated)] text-[12.5px] font-semibold tracking-[-0.015em] text-[var(--studio-text)] min-w-[96px] w-[140px] lg:w-[210px] truncate transition-colors"
         />
         <span
           title={p.projectFilePath ? p.projectFilePath : "Aún no guardado como archivo de proyecto"}
-          className="text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0 border"
+          className="hidden lg:inline-flex text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0 border"
           style={
             p.dirty || p.draftOnly
               ? { background: "var(--warning-soft)", color: "var(--warning)", borderColor: "transparent" }
@@ -166,33 +169,75 @@ export function StudioTitlebar(p: StudioTitlebarProps) {
         >
           {p.draftOnly ? "Borrador" : p.dirty ? "Sin guardar" : "Guardado"}
         </span>
+        {(p.dirty || p.draftOnly) && (
+          <span
+            aria-label={p.draftOnly ? "Borrador" : "Sin guardar"}
+            title={p.draftOnly ? "Borrador" : "Sin guardar"}
+            className="lg:hidden h-2 w-2 rounded-full bg-[var(--warning)] shrink-0"
+          />
+        )}
       </div>
 
-      <div className="app-no-drag flex items-center gap-1.5 shrink-0">
+      <div className="app-no-drag flex items-center gap-1 lg:gap-1.5 shrink-0">
+        {p.isTablet && p.onToggleTabletDrawer && (
+          <div className="flex items-center gap-1 mr-1">
+            <button
+              type="button"
+              onClick={() => p.onToggleTabletDrawer?.("left")}
+              aria-pressed={p.tabletDrawer === "left"}
+              title="Herramientas y medios"
+              aria-label="Mostrar herramientas y medios"
+              className={`h-8 px-2.5 rounded-[7px] text-[11.5px] font-medium flex items-center gap-1.5 border cursor-pointer transition-colors ${
+                p.tabletDrawer === "left"
+                  ? "bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)]"
+                  : "border-[var(--studio-border)] bg-[var(--studio-elevated)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)]"
+              }`}
+            >
+              <PanelLeft className="w-3.5 h-3.5" />
+              <span className="hidden min-[860px]:inline">Panel</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => p.onToggleTabletDrawer?.("inspector")}
+              aria-pressed={p.tabletDrawer === "inspector"}
+              title="Inspector y formato"
+              aria-label="Mostrar inspector y formato"
+              className={`h-8 px-2.5 rounded-[7px] text-[11.5px] font-medium flex items-center gap-1.5 border cursor-pointer transition-colors ${
+                p.tabletDrawer === "inspector"
+                  ? "bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-text)]"
+                  : "border-[var(--studio-border)] bg-[var(--studio-elevated)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)]"
+              }`}
+            >
+              <PanelRight className="w-3.5 h-3.5" />
+              <span className="hidden min-[860px]:inline">Inspector</span>
+            </button>
+          </div>
+        )}
         <button
           type="button"
           onClick={p.onOpenShortcuts}
           aria-label="Atajos de teclado"
           title="Atajos de teclado"
-          className="px-2.5 py-1 rounded-[6px] hover:bg-[var(--studio-hover)] text-[11.5px] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] flex items-center gap-1.5 transition-colors cursor-pointer"
+          className="h-8 lg:h-auto px-2 lg:px-2.5 lg:py-1 rounded-[6px] hover:bg-[var(--studio-hover)] text-[11.5px] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] flex items-center gap-1.5 transition-colors cursor-pointer"
         >
-          <Keyboard className="w-3.5 h-3.5" /> Atajos
+          <Keyboard className="w-3.5 h-3.5" />
+          <span className="hidden lg:inline">Atajos</span>
         </button>
         <button
           type="button"
           disabled={p.busy !== null || p.totalDur < 0.2}
           onClick={p.onOpenExportModal}
-          className="aura-btn-accent px-3.5 py-1.5 text-[12px] flex items-center gap-1.5 cursor-pointer"
+          className="aura-btn-accent h-8 lg:h-auto px-3 lg:px-3.5 lg:py-1.5 text-[12px] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
         >
           <Download className="w-3.5 h-3.5" />
-          {p.busy === "export" || p.busy === "batch" ? `Exportando ${p.exportPct}%` : p.hasRange ? "Exportar rango" : "Exportar"}
+          {p.busy === "export" || p.busy === "batch" ? `${p.exportPct}%` : p.hasRange ? "Exportar rango" : "Exportar"}
         </button>
-        <span className="w-px h-4 bg-[var(--studio-border)] mx-1" aria-hidden="true" />
+        <span className="w-px h-4 bg-[var(--studio-border)] mx-0.5 lg:mx-1 shrink-0" aria-hidden="true" />
         <button
           type="button"
           aria-label="Minimizar ventana"
           onClick={p.onMinimize}
-          className="w-7 h-7 rounded-[6px] flex items-center justify-center text-[var(--studio-text-secondary)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)] transition-colors cursor-pointer"
+          className="w-8 h-8 lg:w-7 lg:h-7 rounded-[6px] flex items-center justify-center text-[var(--studio-text-secondary)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)] transition-colors cursor-pointer"
         >
           <Minus className="w-3.5 h-3.5" />
         </button>
@@ -200,7 +245,7 @@ export function StudioTitlebar(p: StudioTitlebarProps) {
           type="button"
           aria-label="Maximizar o restaurar ventana"
           onClick={p.onToggleMaximize}
-          className="w-7 h-7 rounded-[6px] flex items-center justify-center text-[var(--studio-text-secondary)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)] transition-colors cursor-pointer"
+          className="w-8 h-8 lg:w-7 lg:h-7 rounded-[6px] flex items-center justify-center text-[var(--studio-text-secondary)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)] transition-colors cursor-pointer"
         >
           <Square className="w-2.5 h-2.5" />
         </button>
@@ -208,7 +253,7 @@ export function StudioTitlebar(p: StudioTitlebarProps) {
           type="button"
           aria-label="Cerrar Dory Studio"
           onClick={p.onClose}
-          className="w-7 h-7 rounded-[6px] flex items-center justify-center text-[var(--studio-text-secondary)] hover:bg-[var(--danger-fill)] hover:text-white transition-colors cursor-pointer"
+          className="w-8 h-8 lg:w-7 lg:h-7 rounded-[6px] flex items-center justify-center text-[var(--studio-text-secondary)] hover:bg-[var(--danger-fill)] hover:text-white transition-colors cursor-pointer"
         >
           <X className="w-3.5 h-3.5" />
         </button>

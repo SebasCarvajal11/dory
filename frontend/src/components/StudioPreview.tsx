@@ -1500,7 +1500,17 @@ export function StudioPreview(p: StudioPreviewProps) {
       if (r && r.width > 0 && r.height > 0) setFrameSize({ w: r.width, h: r.height });
     });
     ro.observe(el);
-    return () => ro.disconnect();
+    // Prevent browser page zoom during 2-finger pinch-to-scale on canvas
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && canvasPinchRef.current && e.cancelable) {
+        e.preventDefault();
+      }
+    };
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    return () => {
+      ro.disconnect();
+      el.removeEventListener("touchmove", onTouchMove);
+    };
   }, [hasAny]);
 
   const dragCleanupRef = useRef<(() => void) | null>(null);
