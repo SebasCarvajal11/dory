@@ -418,7 +418,7 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                         if ((e.target as HTMLElement).closest("button[data-bin-remove]")) return;
                         p.onBeginDrag(e, { type: "media-asset", src: fav.src, name: fav.name, kind: fav.kind });
                       }}
-                      className="group touch-none select-none px-2 py-1.5 rounded-[7px] bg-white/4 hover:bg-white/9 flex items-center justify-between gap-1.5 cursor-grab active:cursor-grabbing"
+                      className="group md:touch-none select-none px-2 py-2 md:py-1.5 rounded-[7px] bg-white/4 hover:bg-white/9 flex items-center justify-between gap-1.5 cursor-pointer md:cursor-grab md:active:cursor-grabbing"
                     >
                       <button
                         type="button"
@@ -620,7 +620,7 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                             fadeOut: tpl.fadeOut,
                           })}
                           onClick={() => p.onAddTextPreset(tpl)}
-                          className="touch-none select-none p-2 rounded-[8px] border border-white/10 bg-white/4 hover:bg-white/10 text-left cursor-grab active:cursor-grabbing transition flex items-center justify-between gap-2"
+                          className="md:touch-none select-none p-2.5 md:p-2 rounded-[8px] border border-white/10 bg-white/4 hover:bg-white/10 text-left cursor-pointer md:cursor-grab md:active:cursor-grabbing transition flex items-center justify-between gap-2"
                         >
                           <div className="min-w-0 flex items-center gap-2">
                             <span
@@ -1060,7 +1060,7 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                       onPointerDown={(e) => p.onBeginDrag(e, { type: "subtitle-style", label: sp.label, style: sp.style as Partial<StudioSubStyle> })}
                       onClick={() => p.onUpdateSubStyle(sp.style as Partial<StudioSubStyle>)}
                       title="Clic o arrastra al lienzo o pista Subs"
-                      className="touch-none select-none p-2 rounded-[7px] bg-white/5 hover:bg-white/10 border border-white/8 flex flex-col items-center gap-0.5 cursor-grab active:cursor-grabbing"
+                      className="md:touch-none select-none p-2.5 md:p-2 rounded-[7px] bg-white/5 hover:bg-white/10 border border-white/8 flex flex-col items-center gap-0.5 cursor-pointer md:cursor-grab md:active:cursor-grabbing"
                     >
                       <span
                         className="text-[11px] leading-tight truncate max-w-full px-1.5 py-0.5 rounded-[3px]"
@@ -1227,7 +1227,7 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                   }}
                   onClick={() => updateColor({ filterPreset: f.id })}
                   title={editingClipColor ? "Aplicar filtro solo a este clip" : "Clic o arrastra al lienzo"}
-                  className={`touch-none select-none p-1.5 rounded-[7px] flex items-center gap-2 border cursor-pointer ${cPreset === f.id ? "border-[var(--accent)] bg-[var(--accent-soft)]" : "border-[var(--studio-border)] bg-[var(--studio-elevated)] hover:bg-[var(--studio-hover)]"}`}
+                  className={`md:touch-none select-none p-2 md:p-1.5 rounded-[7px] flex items-center gap-2 border cursor-pointer ${cPreset === f.id ? "border-[var(--accent)] bg-[var(--accent-soft)]" : "border-[var(--studio-border)] bg-[var(--studio-elevated)] hover:bg-[var(--studio-hover)]"}`}
                 >
                   <span className="w-4 h-4 rounded-[4px] shrink-0" style={{ background: f.swatch }} />
                   <span className="text-[11px] text-white/90">{f.label}</span>

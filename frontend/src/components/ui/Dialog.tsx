@@ -77,8 +77,8 @@ export function Dialog({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1, transition: { duration: 0.14 } }}
           exit={{ opacity: 0, transition: EASE_EXIT }}
-          className={`fixed inset-0 z-50 flex justify-center overflow-hidden bg-black/70 px-4 ${
-            align === "top" ? "items-start pt-[13vh]" : "items-center py-4"
+          className={`fixed inset-0 z-50 flex justify-center overflow-hidden bg-black/70 px-0 sm:px-4 ${
+            align === "top" ? "items-start pt-[10vh] sm:pt-[13vh] px-3" : "items-end sm:items-center pt-4 sm:py-4"
           }`}
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) onClose();
@@ -91,10 +91,11 @@ export function Dialog({
             aria-labelledby={labelledBy}
             aria-label={labelledBy ? undefined : label}
             tabIndex={-1}
-            initial={{ opacity: 0, scale: 0.965, y: align === "top" ? -8 : 8 }}
+            initial={{ opacity: 0, scale: 0.965, y: align === "top" ? -8 : 16 }}
             animate={{ opacity: 1, scale: 1, y: 0, transition: SPRING_DIALOG }}
-            exit={{ opacity: 0, scale: 0.975, y: align === "top" ? -4 : 4, transition: EASE_EXIT }}
-            className={`outline-none ${panelClassName}`}
+            exit={{ opacity: 0, scale: 0.975, y: align === "top" ? -4 : 16, transition: EASE_EXIT }}
+            style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
+            className={`outline-none max-h-[92dvh] ${panelClassName}`}
           >
             {children}
           </motion.div>

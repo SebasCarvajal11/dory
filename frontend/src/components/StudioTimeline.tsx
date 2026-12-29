@@ -1802,6 +1802,7 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
           canDetach={!ctxTrackLocked && ctxClip.kind === "video" && ctxClip.hasEmbeddedAudio}
           canPaste={props.canPaste}
           canPasteStyle={props.canPasteStyle}
+          isMobile={props.isMobile}
           onClose={() => setCtxMenu(null)}
           onSplit={props.onSplit}
           onCopy={props.onCopy}

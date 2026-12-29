@@ -102,6 +102,7 @@ export function useStudioDrag(onDrop: (payload: StudioDragPayload, target: Studi
     startX: number;
     startY: number;
     started: boolean;
+    threshold: number;
     target: StudioDropTarget | null;
     pointerId: number;
   } | null>(null);
@@ -116,7 +117,7 @@ export function useStudioDrag(onDrop: (payload: StudioDragPayload, target: Studi
       const st = pendingRef.current;
       if (!st || e.pointerId !== st.pointerId) return;
       if (!st.started) {
-        if (Math.hypot(e.clientX - st.startX, e.clientY - st.startY) < 4) return;
+        if (Math.hypot(e.clientX - st.startX, e.clientY - st.startY) < st.threshold) return;
         st.started = true;
       }
       const target = resolveDropTarget(e.clientX, e.clientY, e.altKey);
@@ -188,6 +189,8 @@ export function useStudioDrag(onDrop: (payload: StudioDragPayload, target: Studi
 
   const beginDrag = useCallback((e: React.PointerEvent, payload: StudioDragPayload) => {
     if (e.button !== 0) return;
+    // On mobile phones (< 768px), use tap-to-add instead of cross-panel touch drag
+    if (e.pointerType === "touch" && window.innerWidth < 768) return;
     // Do NOT call setPointerCapture on the source item: WebView2 fires pointercancel
     // on unmount/re-render and routes drop/click events back onto the source button.
     // Window-level pointermove/pointerup listeners handle cross-panel drags cleanly.
@@ -196,6 +199,7 @@ export function useStudioDrag(onDrop: (payload: StudioDragPayload, target: Studi
       startX: e.clientX,
       startY: e.clientY,
       started: false,
+      threshold: e.pointerType === "touch" ? 14 : 4,
       target: null,
       pointerId: e.pointerId,
     };
