@@ -4766,6 +4766,7 @@ export function EditorStudioWindow() {
         canPaste={canPaste} canPasteStyle={canPasteStyle}
         busyAutoCut={busy === "autocut"} busyHook={busy === "hook"}
         heightPx={viewport.isMobile ? mobileTimelineHeight : layout.timelineHeight}
+        isMobile={viewport.isMobile}
         autoCutDb={autoCutDb} autoCutMinSec={autoCutMinSec} autoCutPunchIn={autoCutPunchIn}
         autoCutStyle={autoCutStyle} autoCutAutoDb={autoCutAutoDb}
         autoCutLeadPad={autoCutLeadPad} autoCutTailPad={autoCutTailPad}

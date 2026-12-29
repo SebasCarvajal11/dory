@@ -21,8 +21,11 @@ interface StudioTimelineClipProps {
   isOverlap: boolean;
   locked: boolean;
   linkedMode: boolean;
+  isMobile?: boolean;
   onStartDrag: (e: React.PointerEvent, clip: StudioClip, mode: "move" | "trim-l" | "trim-r") => void;
+  onTapSelect?: (clipId: string) => void;
   onContextMenu: (e: React.MouseEvent, clipId: string) => void;
+  onLongPress?: (clipId: string, x: number, y: number) => void;
   onSeekKeyframe?: (clipId: string, timeSec: number) => void;
   onMoveKeyframe?: (clipId: string, oldTime: number, newTime: number, done: boolean) => void;
   onRemoveKeyframe?: (clipId: string, time: number) => void;
@@ -36,20 +39,33 @@ export const StudioTimelineClip = memo(function StudioTimelineClip({
   isOverlap,
   locked,
   linkedMode,
+  isMobile = false,
   onStartDrag,
+  onTapSelect,
   onContextMenu,
+  onLongPress,
   onSeekKeyframe,
   onMoveKeyframe,
   onRemoveKeyframe,
 }: StudioTimelineClipProps) {
   const hasAudioFade = c.kind === "audio" || (c.kind === "video" && c.hasEmbeddedAudio);
-  const w = Math.max(18, c.duration * pxPerSec);
-  // Adaptive handle width so tiny clips remain easy to grab and drag
-  const handleW = w < 38 ? 4 : w < 68 ? 7 : 10;
+  const w = Math.max(isMobile ? 28 : 18, c.duration * pxPerSec);
+  // Adaptive handle width: big thumb-friendly 24px handles when selected on mobile
+  const handleW = isMobile ? (selected ? 24 : 0) : w < 38 ? 4 : w < 68 ? 7 : 10;
   const kfCleanupRef = useRef<(() => void) | null>(null);
+  const lpTimerRef = useRef<number | null>(null);
+  const lpStartRef = useRef<{ x: number; y: number; fired: boolean } | null>(null);
+
+  const clearLongPress = () => {
+    if (lpTimerRef.current !== null) {
+      window.clearTimeout(lpTimerRef.current);
+      lpTimerRef.current = null;
+    }
+  };
 
   useEffect(() => {
     return () => {
+      clearLongPress();
       kfCleanupRef.current?.();
       kfCleanupRef.current = null;
     };
@@ -60,14 +76,45 @@ export const StudioTimelineClip = memo(function StudioTimelineClip({
       data-clip-id={c.id}
       data-clip-kind={c.kind}
       style={{ left: c.timelineStart * pxPerSec, width: w }}
-      onPointerDown={(e) => onStartDrag(e, c, "move")}
+      onPointerDown={(e) => {
+        if (isMobile && e.pointerType === "touch") {
+          clearLongPress();
+          lpStartRef.current = { x: e.clientX, y: e.clientY, fired: false };
+          lpTimerRef.current = window.setTimeout(() => {
+            lpTimerRef.current = null;
+            if (lpStartRef.current) lpStartRef.current.fired = true;
+            onLongPress?.(c.id, e.clientX, e.clientY);
+          }, 480);
+          // Let unselected clips pan horizontally instead of blocking touch scroll
+          if (!selected) return;
+        }
+        onStartDrag(e, c, "move");
+      }}
+      onPointerMove={(e) => {
+        if (lpStartRef.current && lpTimerRef.current !== null) {
+          const dx = Math.abs(e.clientX - lpStartRef.current.x);
+          const dy = Math.abs(e.clientY - lpStartRef.current.y);
+          if (dx > 8 || dy > 8) clearLongPress();
+        }
+      }}
+      onPointerUp={() => clearLongPress()}
+      onPointerCancel={() => clearLongPress()}
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
         onContextMenu(e, c.id);
       }}
-      onClick={(e) => e.stopPropagation()}
-      className={`group touch-none absolute top-[2px] bottom-[2px] rounded-[6px] border flex items-center overflow-hidden ${
+      onClick={(e) => {
+        e.stopPropagation();
+        if (lpStartRef.current?.fired) {
+          lpStartRef.current.fired = false;
+          return;
+        }
+        if (isMobile && !selected) {
+          onTapSelect?.(c.id);
+        }
+      }}
+      className={`group ${isMobile && !selected ? "touch-pan-x" : "touch-none"} absolute top-[2px] bottom-[2px] rounded-[6px] border flex items-center overflow-hidden ${
         locked ? "cursor-not-allowed" : "cursor-grab active:cursor-grabbing"
       } ${
         isMissing ? "bg-[#3a1a1a] border-[#ff453a] text-[#ffc4c0]" : CLIP_STYLE[c.kind]
@@ -109,21 +156,24 @@ export const StudioTimelineClip = memo(function StudioTimelineClip({
         />
       )}
 
-      {!locked && (
+      {!locked && handleW > 0 && (
         <div
           style={{ width: handleW }}
           title="Arrastra para recortar inicio (Alt invierte auto-ajuste)"
-          onPointerDown={(e) => onStartDrag(e, c, "trim-l")}
+          onPointerDown={(e) => {
+            clearLongPress();
+            onStartDrag(e, c, "trim-l");
+          }}
           className={`touch-none relative z-10 h-full shrink-0 cursor-ew-resize flex items-center justify-center transition-colors ${
             selected
-              ? "bg-[var(--accent)]/45 hover:bg-[var(--accent)]/85"
+              ? "bg-[var(--accent)]/60 hover:bg-[var(--accent)]/90"
               : "hover:bg-[var(--accent)]/70"
           }`}
         >
           {handleW >= 7 && (
             <span
-              className={`w-[2px] h-3.5 rounded-full pointer-events-none transition-opacity ${
-                selected ? "bg-white/90 opacity-100" : "bg-white/75 opacity-0 group-hover:opacity-100"
+              className={`${isMobile ? "w-[3px] h-6" : "w-[2px] h-3.5"} rounded-full pointer-events-none transition-opacity ${
+                selected ? "bg-white opacity-100" : "bg-white/75 opacity-0 group-hover:opacity-100"
               }`}
             />
           )}
@@ -155,21 +205,24 @@ export const StudioTimelineClip = memo(function StudioTimelineClip({
         )}
         {c.linkedClipId && linkedMode && <Link2 className="w-2.5 h-2.5 shrink-0 opacity-80 ml-auto" />}
       </div>
-      {!locked && (
+      {!locked && handleW > 0 && (
         <div
           style={{ width: handleW }}
           title="Arrastra para recortar final (Alt invierte auto-ajuste)"
-          onPointerDown={(e) => onStartDrag(e, c, "trim-r")}
+          onPointerDown={(e) => {
+            clearLongPress();
+            onStartDrag(e, c, "trim-r");
+          }}
           className={`touch-none relative z-10 h-full shrink-0 cursor-ew-resize flex items-center justify-center transition-colors ${
             selected
-              ? "bg-[var(--accent)]/45 hover:bg-[var(--accent)]/85"
+              ? "bg-[var(--accent)]/60 hover:bg-[var(--accent)]/90"
               : "hover:bg-[var(--accent)]/70"
           }`}
         >
           {handleW >= 7 && (
             <span
-              className={`w-[2px] h-3.5 rounded-full pointer-events-none transition-opacity ${
-                selected ? "bg-white/90 opacity-100" : "bg-white/75 opacity-0 group-hover:opacity-100"
+              className={`${isMobile ? "w-[3px] h-6" : "w-[2px] h-3.5"} rounded-full pointer-events-none transition-opacity ${
+                selected ? "bg-white opacity-100" : "bg-white/75 opacity-0 group-hover:opacity-100"
               }`}
             />
           )}

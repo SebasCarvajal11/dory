@@ -38,6 +38,7 @@ import {
 import { sliceKeyframes } from "../lib/studioKeyframes";
 import { PrecisionSlider } from "./ui/PrecisionSlider";
 import { StudioClipContextMenu } from "./StudioClipContextMenu";
+import { MobileStudioSheet } from "./StudioMobileChrome";
 import { StudioTimelineClip } from "./StudioTimelineClip";
 import { StudioTimelineToolbar } from "./StudioTimelineToolbar";
 import type { AutoCutStyleId } from "../lib/studioAutoCut";
@@ -74,6 +75,7 @@ interface StudioTimelineProps {
   busyAutoCut: boolean;
   busyHook?: boolean;
   heightPx: number;
+  isMobile?: boolean;
   autoCutDb: number;
   autoCutMinSec: number;
   autoCutPunchIn: boolean;
@@ -194,7 +196,7 @@ function trackMeta(t: StudioTrack) {
   return { label, icon: Music, color: "var(--studio-audio)", height: 40 };
 }
 
-function TimelinePlayhead({ pxPerSec, onStartScrub }: { pxPerSec: number; onStartScrub: (e: React.PointerEvent) => void }) {
+function TimelinePlayhead({ pxPerSec, isMobile, onStartScrub }: { pxPerSec: number; isMobile?: boolean; onStartScrub: (e: React.PointerEvent) => void }) {
   const currentTime = usePlayhead();
   return (
     <div
@@ -204,8 +206,16 @@ function TimelinePlayhead({ pxPerSec, onStartScrub }: { pxPerSec: number; onStar
       <div
         onPointerDown={onStartScrub}
         title="Arrastra el cabezal"
-        className="pointer-events-auto touch-none w-[11px] h-[9px] -ml-[4.75px] bg-[var(--studio-playhead)] rounded-b-[3px] cursor-ew-resize shadow-md border border-white/30"
-      />
+        className={
+          isMobile
+            ? "pointer-events-auto touch-none relative w-8 h-7 -ml-[15.25px] flex items-start justify-center cursor-ew-resize"
+            : "pointer-events-auto touch-none w-[11px] h-[9px] -ml-[4.75px] bg-[var(--studio-playhead)] rounded-b-[3px] cursor-ew-resize shadow-md border border-white/30"
+        }
+      >
+        {isMobile && (
+          <span className="w-[14px] h-[12px] bg-[var(--studio-playhead)] rounded-b-[4px] shadow-md border border-white/40" />
+        )}
+      </div>
     </div>
   );
 }
@@ -219,6 +229,9 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
   const [marquee, setMarquee] = useState<MarqueeState | null>(null);
   const [addMenuPos, setAddMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ clipId: string; x: number; y: number } | null>(null);
+  const [tracksSheetOpen, setTracksSheetOpen] = useState(false);
+  const pinchRef = useRef<{ startDist: number; startPx: number } | null>(null);
+  const touchTapRef = useRef<{ x: number; y: number; sec: number } | null>(null);
   const [trMenu, setTrMenu] = useState<{ clipId: string; trackId: string; x: number; y: number } | null>(null);
   const [renamingTrackId, setRenamingTrackId] = useState<string | null>(null);
   const [trackNameDraft, setTrackNameDraft] = useState("");
@@ -1034,6 +1047,8 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
         rangeOut={props.rangeOut}
         beatCount={effectiveBeats.length}
         pxPerSec={pxPerSec}
+        isMobile={props.isMobile}
+        onOpenTracksSheet={() => setTracksSheetOpen(true)}
         autoCutDb={props.autoCutDb}
         autoCutMinSec={props.autoCutMinSec}
         autoCutPunchIn={props.autoCutPunchIn}
@@ -1086,7 +1101,8 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden bg-[var(--studio-bg)]">
-        {/* Track Headers */}
+        {/* Track Headers (hidden on mobile — managed via Pistas bottom sheet) */}
+        {!props.isMobile && (
         <div className="w-[164px] shrink-0 border-r border-[var(--studio-border)] bg-[var(--studio-panel)] flex flex-col">
           <div className="h-[28px] shrink-0 border-b border-[var(--studio-border)] px-2.5 flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--studio-text-muted)]">Pistas</span>
@@ -1267,10 +1283,33 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
             })}
           </div>
         </div>
+        )}
 
         {/* Scrollable Lanes */}
         <div
           ref={scrollRef}
+          onTouchStart={(e) => {
+            if (e.touches.length === 2) {
+              const dx = e.touches[0].clientX - e.touches[1].clientX;
+              const dy = e.touches[0].clientY - e.touches[1].clientY;
+              pinchRef.current = { startDist: Math.hypot(dx, dy), startPx: pxPerSec };
+            }
+          }}
+          onTouchMove={(e) => {
+            if (e.touches.length === 2 && pinchRef.current) {
+              const dx = e.touches[0].clientX - e.touches[1].clientX;
+              const dy = e.touches[0].clientY - e.touches[1].clientY;
+              const dist = Math.hypot(dx, dy);
+              if (pinchRef.current.startDist > 12) {
+                const ratio = dist / pinchRef.current.startDist;
+                const next = Math.max(12, Math.min(220, Math.round(pinchRef.current.startPx * ratio)));
+                setPxPerSec(next);
+              }
+            }
+          }}
+          onTouchEnd={(e) => {
+            if (e.touches.length < 2) pinchRef.current = null;
+          }}
           onScroll={(e) => {
             if (headerScrollRef.current) headerScrollRef.current.scrollTop = e.currentTarget.scrollTop;
             if (!scrollRafRef.current) {
@@ -1337,10 +1376,29 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
                     if (e.button !== 0) return;
                     const rect = e.currentTarget.getBoundingClientRect();
                     const x = Math.max(0, e.clientX - rect.left);
+                    const sec = Number((x / pxPerSec).toFixed(2));
+                    if (e.pointerType === "touch") {
+                      // Defer seek/deselect until pointerUp so horizontal scrolling stays clean
+                      touchTapRef.current = { x: e.clientX, y: e.clientY, sec };
+                      return;
+                    }
                     props.onSelectClips(new Set(), null);
-                    props.onSeek(Number((x / pxPerSec).toFixed(2)));
+                    props.onSeek(sec);
                     marqueeRef.current = { startX: e.clientX, startY: e.clientY, curX: e.clientX, curY: e.clientY };
                     setMarquee(marqueeRef.current);
+                  }}
+                  onPointerUp={(e) => {
+                    if (e.pointerType === "touch" && touchTapRef.current) {
+                      const moved = Math.hypot(e.clientX - touchTapRef.current.x, e.clientY - touchTapRef.current.y);
+                      if (moved < 8) {
+                        props.onSelectClips(new Set(), null);
+                        props.onSeek(touchTapRef.current.sec);
+                      }
+                      touchTapRef.current = null;
+                    }
+                  }}
+                  onPointerCancel={() => {
+                    touchTapRef.current = null;
                   }}
                   className={`relative border-b border-white/6 transition-colors ${track.hidden || track.muted ? "opacity-45" : ""} ${
                     isClipHover
@@ -1417,8 +1475,14 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
                         isOverlap={isOverlap}
                         locked={track.locked}
                         linkedMode={linkedMode}
+                        isMobile={props.isMobile}
                         onStartDrag={startDrag}
+                        onTapSelect={(cid) => props.onSelectClip(cid)}
                         onContextMenu={handleClipContextMenu}
+                        onLongPress={(cid, x, y) => {
+                          props.onSelectClip(cid);
+                          setCtxMenu({ clipId: cid, x, y });
+                        }}
                         onSeekKeyframe={(cid, tSec) => { props.onSelectClip(cid); props.onSeek(tSec); }}
                         onMoveKeyframe={(cid, oldT, newT, done) => {
                           if (done) {
@@ -1542,7 +1606,7 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
               )}
             </AnimatePresence>
 
-            <TimelinePlayhead pxPerSec={pxPerSec} onStartScrub={beginScrub} />
+            <TimelinePlayhead pxPerSec={pxPerSec} isMobile={props.isMobile} onStartScrub={beginScrub} />
           </div>
         </div>
       </div>
@@ -1760,6 +1824,123 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
           onDelete={props.onDelete}
           onRippleDelete={props.onRippleDelete}
         />
+      )}
+
+      {/* Mobile Tracks Bottom Sheet */}
+      {props.isMobile && (
+        <MobileStudioSheet
+          open={tracksSheetOpen}
+          title="Gestionar pistas"
+          onClose={() => setTracksSheetOpen(false)}
+        >
+          <div className="flex-1 overflow-y-auto studio-scroll p-3.5 space-y-2">
+            {tracks.map((t) => {
+              const meta = trackMeta(t);
+              const Icon = meta.icon;
+              const isAudio = t.kind === "audio";
+              const isActive = props.activeTrackId === t.id;
+              return (
+                <div
+                  key={t.id}
+                  onClick={() => props.onSelectTrack?.(t.id)}
+                  className={`flex items-center justify-between gap-2 rounded-xl border p-2.5 ${
+                    isActive
+                      ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                      : "border-white/10 bg-white/[0.04]"
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+                      style={{ backgroundColor: "rgba(255,255,255,0.08)", color: meta.color }}
+                    >
+                      <Icon className="h-4 w-4" />
+                    </span>
+                    <span className="truncate text-[13px] font-medium text-white">
+                      {meta.label}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onToggleTrack(t.id, "muted");
+                      }}
+                      aria-label={t.muted ? `Activar audio de ${meta.label}` : `Silenciar ${meta.label}`}
+                      className={`flex h-9 w-9 items-center justify-center rounded-lg ${
+                        t.muted ? "bg-[#ef4444]/20 text-[#fca5a5]" : "bg-white/8 text-white/80"
+                      }`}
+                    >
+                      {t.muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+                    </button>
+                    {!isAudio && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          props.onToggleTrack(t.id, "hidden");
+                        }}
+                        aria-label={t.hidden ? `Mostrar ${meta.label}` : `Ocultar ${meta.label}`}
+                        className={`flex h-9 w-9 items-center justify-center rounded-lg ${
+                          t.hidden ? "bg-amber-500/20 text-amber-200" : "bg-white/8 text-white/80"
+                        }`}
+                      >
+                        {t.hidden ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        props.onToggleTrack(t.id, "locked");
+                      }}
+                      aria-label={t.locked ? `Desbloquear ${meta.label}` : `Bloquear ${meta.label}`}
+                      className={`flex h-9 w-9 items-center justify-center rounded-lg ${
+                        t.locked ? "bg-amber-500/20 text-amber-200" : "bg-white/8 text-white/80"
+                      }`}
+                    >
+                      {t.locked ? <Lock className="h-4 w-4" /> : <Unlock className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+            <div className="pt-2 border-t border-white/10">
+              <div className="text-[11px] font-semibold text-white/55 mb-2">Añadir nueva pista</div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => { props.onAddTrack("video"); setTracksSheetOpen(false); }}
+                  className="flex h-10 items-center justify-center gap-2 rounded-xl bg-white/8 text-[12.5px] font-medium text-white active:bg-white/16"
+                >
+                  <Layers className="h-4 w-4 text-[var(--studio-overlay)]" /> Video
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { props.onAddTrack("audio"); setTracksSheetOpen(false); }}
+                  className="flex h-10 items-center justify-center gap-2 rounded-xl bg-white/8 text-[12.5px] font-medium text-white active:bg-white/16"
+                >
+                  <Music className="h-4 w-4 text-[var(--studio-audio)]" /> Audio
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { props.onAddTrack("text"); setTracksSheetOpen(false); }}
+                  className="flex h-10 items-center justify-center gap-2 rounded-xl bg-white/8 text-[12.5px] font-medium text-white active:bg-white/16"
+                >
+                  <Type className="h-4 w-4 text-[var(--studio-text-track)]" /> Texto
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { props.onAddTrack("subtitle"); setTracksSheetOpen(false); }}
+                  className="flex h-10 items-center justify-center gap-2 rounded-xl bg-white/8 text-[12.5px] font-medium text-white active:bg-white/16"
+                >
+                  <Captions className="h-4 w-4 text-[var(--studio-sub)]" /> Subs
+                </button>
+              </div>
+            </div>
+          </div>
+        </MobileStudioSheet>
       )}
     </section>
   );

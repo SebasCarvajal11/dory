@@ -59,6 +59,8 @@ interface StudioTimelineToolbarProps {
   rangeOut: number | null;
   beatCount: number;
   pxPerSec: number;
+  isMobile?: boolean;
+  onOpenTracksSheet?: () => void;
   autoCutDb: number;
   autoCutMinSec: number;
   autoCutPunchIn: boolean;
@@ -157,8 +159,18 @@ export function StudioTimelineToolbar(p: StudioTimelineToolbarProps) {
   const zoomPct = Math.round((p.pxPerSec / 64) * 100);
 
   return (
-    <div className="h-[42px] shrink-0 px-2.5 flex items-center justify-between gap-2 border-b border-[var(--studio-border)] bg-[var(--studio-panel)] relative z-20">
+    <div className="h-[42px] shrink-0 px-2 md:px-2.5 flex items-center justify-between gap-1.5 md:gap-2 border-b border-[var(--studio-border)] bg-[var(--studio-panel)] relative z-20">
       <div className="flex items-center gap-0.5 min-w-0 overflow-x-auto no-scrollbar">
+        {p.isMobile && p.onOpenTracksSheet && (
+          <button
+            type="button"
+            onClick={p.onOpenTracksSheet}
+            className="h-8 px-2.5 mr-1 rounded-[7px] bg-[var(--studio-elevated)] border border-[var(--studio-border-strong)] text-[11.5px] font-medium text-[var(--studio-text)] flex items-center gap-1.5 shrink-0 active:scale-95"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--accent-text)]" />
+            Pistas
+          </button>
+        )}
         <button type="button" onClick={p.onSplit} disabled={!p.hasSelected || p.selectedLocked} title="Dividir en cabezal (S)" className={BTN}>
           <Scissors className="w-3.5 h-3.5 text-[var(--studio-text-secondary)]" /> Dividir
         </button>
