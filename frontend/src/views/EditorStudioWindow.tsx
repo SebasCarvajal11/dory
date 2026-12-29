@@ -4467,7 +4467,6 @@ export function EditorStudioWindow() {
           widthPx={layout.leftWidth}
           onTabChange={(t) => { setTab(t); if (t !== "color") setCompareColor(false); }}
           onAddMedia={addMedia}
-          onOpenRecorder={() => void openRecorder()}
           onApplyRecipe={applyRecipe}
           onImportFavorite={(path, kind) => void importMediaPath(path, { forcedKind: kind })}
           onAddTextPreset={addTextPreset}
@@ -4755,7 +4754,6 @@ export function EditorStudioWindow() {
         onOpenSlideshow={() => setSlideshowModalOpen(true)}
         onGenerateProxies={() => void generateLightProxies()}
         onDetectScenes={() => void detectScenesForClip()}
-        onOpenRecorder={() => void openRecorder()}
         isRecordingVoice={isRecordingVoice} onToggleVoiceover={handleToggleVoiceover}
         onUndo={undo} onRedo={redo}
         onSetClipTransition={setClipTransition}

@@ -323,14 +323,14 @@ export function StudioExportModal(p: StudioExportModalProps) {
       open={p.open}
       onClose={p.onClose}
       labelledBy={titleId}
-      panelClassName="w-full max-w-[520px] max-h-[90vh] flex flex-col rounded-[14px] border border-[var(--studio-border-strong)] bg-[var(--studio-panel)] text-[var(--studio-text)] shadow-[var(--shadow-float)] overflow-hidden"
+      panelClassName="w-full min-w-0 max-w-[520px] max-h-[90dvh] flex flex-col rounded-[14px] border border-[var(--studio-border-strong)] bg-[var(--studio-panel)] text-[var(--studio-text)] shadow-[var(--shadow-float)] overflow-hidden"
     >
-      <div className="px-5 py-3.5 border-b border-[var(--studio-border)] flex items-center justify-between shrink-0">
-        <div>
+      <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--studio-border)] flex items-center justify-between gap-2 shrink-0 min-w-0">
+        <div className="min-w-0 flex-1">
           <h2 id={titleId} className="text-[15px] font-semibold tracking-[-0.015em]">
             Exportar proyecto
           </h2>
-          <p className="font-mono text-[11.5px] text-[var(--studio-text-secondary)] mt-0.5 truncate max-w-[390px]">
+          <p className="font-mono text-[11.5px] text-[var(--studio-text-secondary)] mt-0.5 truncate max-w-full">
             {p.project.name || "Proyecto sin título"} · {formatTimecode(exportDur)}
             {(kind === "video" || kind === "batch") && ` · ${targetDims.w}×${targetDims.h} · ${formatFps(targetFps)} fps`}
           </p>

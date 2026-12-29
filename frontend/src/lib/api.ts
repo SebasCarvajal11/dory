@@ -93,17 +93,15 @@ function pickLocalFile(accept: string): Promise<File | null> {
     const finish = (file: File | null) => {
       if (settled) return;
       settled = true;
-      window.removeEventListener("focus", onFocus);
-      document.body.removeChild(input);
+      input.removeEventListener("cancel", onCancel);
+      input.removeEventListener("change", onChange);
+      if (input.parentNode) input.parentNode.removeChild(input);
       resolve(file);
     };
-    const onFocus = () => {
-      setTimeout(() => {
-        if (!input.files || input.files.length === 0) finish(null);
-      }, 300);
-    };
-    input.onchange = () => finish(input.files?.[0] ?? null);
-    window.addEventListener("focus", onFocus);
+    const onCancel = () => finish(null);
+    const onChange = () => finish(input.files?.[0] ?? null);
+    input.addEventListener("cancel", onCancel);
+    input.addEventListener("change", onChange);
     document.body.appendChild(input);
     input.click();
   });
@@ -233,9 +231,15 @@ export const api = {
     if (path) triggerBrowserDownload(path);
   },
   openExportsFolder: async () => {
+    // Use cached URL synchronously when available to avoid iOS/Android popup blockers after await
+    const cached = lastExportsListCache[0];
+    if (cached) {
+      triggerBrowserDownload(cached.path, cached.name);
+      return;
+    }
     const list = await api.listExports();
     if (list[0]) {
-      window.open(list[0].url, "_blank", "noopener");
+      triggerBrowserDownload(list[0].path, list[0].name);
     }
   },
   exportStudioProject: async (project: StudioProject): Promise<StudioExportResult> => {
@@ -433,12 +437,22 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ path, timeSec }),
     }),
-  saveVoiceoverFile: async (bytes: Uint8Array): Promise<string> => {
+  saveVoiceoverFile: async (bytes: Uint8Array, mimeType?: string): Promise<string> => {
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
+    const ext = mimeType?.includes("mp4") || mimeType?.includes("aac")
+      ? "m4a"
+      : mimeType?.includes("ogg")
+        ? "ogg"
+        : mimeType?.includes("wav")
+          ? "wav"
+          : "webm";
     const res = await fetch(`${getApiBase()}/api/media/voiceover`, {
       method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
+      headers: {
+        "Content-Type": mimeType || "application/octet-stream",
+        "X-File-Ext": ext,
+      },
       body: copy,
     });
     if (!res.ok) throw new Error(await res.text());

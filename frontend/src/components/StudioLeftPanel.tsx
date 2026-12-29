@@ -481,8 +481,8 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                         hasAudio: a.hasAudio,
                       });
                     }}
-                    title={isMissing ? `Archivo no encontrado: ${a.src}` : `${a.name} · Arrastra a una pista (Alt sobre un clip para reemplazarlo)`}
-                    className={`group touch-none select-none px-2 py-2 rounded-[7px] flex items-center justify-between gap-1.5 text-left cursor-grab active:cursor-grabbing transition ${
+                    title={isMissing ? `Archivo no encontrado: ${a.src}` : `${a.name} · Toca + para añadir o arrastra a una pista`}
+                    className={`group select-none px-2 py-2 rounded-[7px] flex items-center justify-between gap-1.5 text-left transition ${
                       isMissing ? "bg-[#ff453a]/15 border border-[#ff453a]/40" : "bg-white/4 hover:bg-white/9"
                     }`}
                   >
@@ -492,11 +492,13 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                         if (a.firstId) {
                           p.onSelectClip(a.firstId);
                           p.onSeek(a.firstStart);
+                        } else if (!isMissing && p.onImportFavorite) {
+                          p.onImportFavorite(a.src, a.kind);
                         }
                       }}
-                      className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-grab active:cursor-grabbing"
+                      className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
                     >
-                      <GripVertical className="w-3 h-3 text-white/30 group-hover:text-white/60 shrink-0 -mr-0.5" />
+                      <GripVertical className="hidden md:block w-3 h-3 text-white/30 group-hover:text-white/60 shrink-0 -mr-0.5" />
                       <MediaAssetThumb
                         src={a.src}
                         kind={a.kind}
@@ -511,16 +513,28 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                         </div>
                       </div>
                     </button>
+                    {!isMissing && p.onImportFavorite && (
+                      <button
+                        type="button"
+                        data-bin-remove="true"
+                        onClick={() => p.onImportFavorite?.(a.src, a.kind)}
+                        title="Añadir al timeline"
+                        aria-label={`Añadir ${a.name} al timeline`}
+                        className="p-1.5 rounded-[6px] bg-white/8 hover:bg-[var(--accent)] text-white/80 hover:text-white cursor-pointer shrink-0 transition"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       data-bin-remove="true"
                       onClick={() => toggleFavorite({ src: a.src, name: a.name, kind: a.kind, duration: a.duration })}
                       title={favoriteSet.has(a.src) ? "Quitar de favoritos" : "Guardar en favoritos"}
                       aria-label={favoriteSet.has(a.src) ? `Quitar ${a.name} de favoritos` : `Guardar ${a.name} en favoritos`}
-                      className={`p-0.5 rounded hover:bg-white/10 cursor-pointer shrink-0 ${
+                      className={`p-1 rounded hover:bg-white/10 cursor-pointer shrink-0 ${
                         favoriteSet.has(a.src)
                           ? "text-[#fbbf24]"
-                          : "text-white/25 opacity-0 group-hover:opacity-100 hover:text-[#fbbf24]"
+                          : "text-white/45 md:text-white/25 md:opacity-0 md:group-hover:opacity-100 hover:text-[#fbbf24]"
                       }`}
                     >
                       <Star className={`w-3 h-3 ${favoriteSet.has(a.src) ? "fill-[#fbbf24]" : ""}`} />

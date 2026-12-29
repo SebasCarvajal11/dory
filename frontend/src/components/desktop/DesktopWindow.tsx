@@ -6,6 +6,7 @@ interface DesktopWindowProps {
   zIndex: number;
   isFocused: boolean;
   isMaximized: boolean;
+  isMobile?: boolean;
   defaultSize: { width: number; height: number };
   initialOffset: { x: number; y: number };
   hideHeader?: boolean;
@@ -21,6 +22,7 @@ export function DesktopWindow({
   zIndex,
   isFocused,
   isMaximized,
+  isMobile = false,
   defaultSize,
   initialOffset,
   hideHeader = false,
@@ -62,22 +64,23 @@ export function DesktopWindow({
     dragRef.current = null;
   };
 
+  const topOffset = isMobile && isMaximized ? 0 : 28;
   const frameStyle = isMaximized
     ? {
-        top: 28,
+        top: topOffset,
         left: 0,
         right: 0,
         bottom: 0,
         width: "100vw",
-        height: "calc(100vh - 28px)",
+        height: topOffset === 0 ? "100dvh" : "calc(100dvh - 28px)",
         borderRadius: 0,
         zIndex,
       }
     : {
         top: pos.y,
         left: pos.x,
-        width: `min(${defaultSize.width}px, calc(100vw - 32px))`,
-        height: `min(${defaultSize.height}px, calc(100vh - 116px))`,
+        width: `min(${defaultSize.width}px, calc(100vw - 16px))`,
+        height: `min(${defaultSize.height}px, calc(100dvh - 116px))`,
         borderRadius: 14,
         zIndex,
       };
@@ -103,25 +106,31 @@ export function DesktopWindow({
           onDoubleClick={onToggleMaximize}
           className="flex h-10 shrink-0 cursor-default touch-none items-center justify-between border-b border-white/10 bg-[#141925]/85 px-3.5"
         >
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-0.5">
             <button
               type="button"
               onClick={onClose}
               aria-label={`Cerrar ${title}`}
-              className="group flex h-3 w-3 items-center justify-center rounded-full bg-[#ff5f57] ring-1 ring-black/25 transition hover:brightness-95"
-            />
+              className="group flex h-7 w-7 items-center justify-center rounded-full"
+            >
+              <span className="h-3 w-3 rounded-full bg-[#ff5f57] ring-1 ring-black/25 transition group-hover:brightness-95" />
+            </button>
             <button
               type="button"
               onClick={onMinimize}
               aria-label={`Minimizar ${title}`}
-              className="group flex h-3 w-3 items-center justify-center rounded-full bg-[#febc2e] ring-1 ring-black/25 transition hover:brightness-95"
-            />
+              className="group flex h-7 w-7 items-center justify-center rounded-full"
+            >
+              <span className="h-3 w-3 rounded-full bg-[#febc2e] ring-1 ring-black/25 transition group-hover:brightness-95" />
+            </button>
             <button
               type="button"
               onClick={onToggleMaximize}
               aria-label={isMaximized ? `Restaurar ${title}` : `Maximizar ${title}`}
-              className="group flex h-3 w-3 items-center justify-center rounded-full bg-[#28c840] ring-1 ring-black/25 transition hover:brightness-95"
-            />
+              className="group flex h-7 w-7 items-center justify-center rounded-full"
+            >
+              <span className="h-3 w-3 rounded-full bg-[#28c840] ring-1 ring-black/25 transition group-hover:brightness-95" />
+            </button>
           </div>
           <span className="pointer-events-none text-[12.5px] font-semibold text-white/85">
             {title}

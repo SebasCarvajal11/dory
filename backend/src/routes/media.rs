@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::SeekFrom;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -9,7 +9,8 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio_util::io::ReaderStream;
 
 use crate::core::exec::{resolve_sandboxed_path, to_relative_key, uploads_dir};
 use crate::core::job_control::{sanitize_filename_stem, unique_output_path};
@@ -104,7 +105,7 @@ pub async fn upload_media(mut multipart: Multipart) -> Result<Json<UploadedMedia
     Err((StatusCode::BAD_REQUEST, "No se recibió ningún archivo.".to_string()))
 }
 
-fn encode_query(input: &str) -> String {
+pub fn encode_query(input: &str) -> String {
     let mut out = String::with_capacity(input.len() * 2);
     for b in input.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/') {
@@ -177,21 +178,37 @@ pub async fn serve_media_file(
     let range_header = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
     let (status, start, end) = if let Some(rh) = range_header {
         if let Some(spec) = rh.strip_prefix("bytes=") {
-            let mut parts = spec.split('-');
+            // Only parse the first byte range spec
+            let first_spec = spec.split(',').next().unwrap_or("").trim();
+            let mut parts = first_spec.split('-');
             let s_str = parts.next().unwrap_or("").trim();
             let e_str = parts.next().unwrap_or("").trim();
-            let start = s_str.parse::<u64>().unwrap_or(0);
             let max_chunk = 8 * 1024 * 1024u64; // 8 MB slice cap for responsive scrubbing
-            let end = if !e_str.is_empty() {
-                e_str.parse::<u64>().unwrap_or(total_len.saturating_sub(1))
+            if s_str.is_empty() && !e_str.is_empty() {
+                // Suffix byte range: bytes=-500 -> last 500 bytes of the file
+                let suffix_len = e_str.parse::<u64>().unwrap_or(0);
+                if suffix_len == 0 || total_len == 0 {
+                    return Err((StatusCode::RANGE_NOT_SATISFIABLE, "Rango inválido.".to_string()));
+                }
+                let start = total_len.saturating_sub(suffix_len);
+                let end = total_len.saturating_sub(1);
+                (StatusCode::PARTIAL_CONTENT, start, end)
             } else {
-                (start + max_chunk).min(total_len.saturating_sub(1))
+                let start = match s_str.parse::<u64>() {
+                    Ok(v) => v,
+                    Err(_) => return Err((StatusCode::RANGE_NOT_SATISFIABLE, "Rango inválido.".to_string())),
+                };
+                let end = if !e_str.is_empty() {
+                    e_str.parse::<u64>().unwrap_or(total_len.saturating_sub(1))
+                } else {
+                    (start + max_chunk).min(total_len.saturating_sub(1))
+                }
+                .min(total_len.saturating_sub(1));
+                if start >= total_len || start > end {
+                    return Err((StatusCode::RANGE_NOT_SATISFIABLE, "Rango inválido.".to_string()));
+                }
+                (StatusCode::PARTIAL_CONTENT, start, end)
             }
-            .min(total_len.saturating_sub(1));
-            if start >= total_len || start > end {
-                return Err((StatusCode::RANGE_NOT_SATISFIABLE, "Rango inválido.".to_string()));
-            }
-            (StatusCode::PARTIAL_CONTENT, start, end)
         } else {
             (StatusCode::OK, 0, total_len.saturating_sub(1))
         }
@@ -200,18 +217,16 @@ pub async fn serve_media_file(
     };
 
     let read_len = if total_len == 0 { 0 } else { end - start + 1 };
-    let bytes = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
-        let mut f = fs::File::open(&canon)?;
-        if start > 0 {
-            f.seek(SeekFrom::Start(start))?;
-        }
-        let mut buf = vec![0u8; read_len as usize];
-        f.read_exact(&mut buf)?;
-        Ok(buf)
-    })
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let mut file = tokio::fs::File::open(&canon)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error abriendo archivo: {e}")))?;
+    if start > 0 {
+        file.seek(SeekFrom::Start(start))
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error posicionando archivo: {e}")))?;
+    }
+    // Stream in 64 KB chunks instead of buffering the entire file/range in RAM
+    let stream = ReaderStream::with_capacity(file.take(read_len), 64 * 1024);
 
     let mut resp = Response::builder()
         .status(status)
@@ -234,7 +249,7 @@ pub async fn serve_media_file(
         }
     }
 
-    Ok(resp.body(Body::from(bytes)).unwrap().into_response())
+    Ok(resp.body(Body::from_stream(stream)).unwrap().into_response())
 }
 
 #[derive(Deserialize)]
@@ -290,8 +305,29 @@ pub async fn probe_media(Json(req): Json<PathReq>) -> Result<Json<crate::core::m
     Ok(Json(info))
 }
 
-pub async fn upload_voiceover(body: axum::body::Bytes) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let saved = crate::studio::studio_media::save_voiceover_file(body.to_vec())
+pub async fn upload_voiceover(
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let ext_hint = headers
+        .get("x-file-ext")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "m4a" | "mp4" | "ogg" | "wav" | "webm" | "aac"))
+        .or_else(|| {
+            let ct = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok())?;
+            if ct.contains("mp4") || ct.contains("aac") {
+                Some("m4a".to_string())
+            } else if ct.contains("ogg") {
+                Some("ogg".to_string())
+            } else if ct.contains("wav") {
+                Some("wav".to_string())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| "webm".to_string());
+    let saved = crate::studio::studio_media::save_voiceover_file(body.to_vec(), ext_hint)
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let rel = to_relative_key(Path::new(&saved));

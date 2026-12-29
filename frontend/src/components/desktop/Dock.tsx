@@ -53,7 +53,8 @@ export function Dock({
         }}
       >
         <nav
-          className="dory-dock pointer-events-auto flex items-end gap-1.5 rounded-[22px] px-2.5 pb-2 pt-2"
+          className="dory-dock no-scrollbar pointer-events-auto flex max-w-[calc(100vw-16px)] items-end gap-1.5 overflow-x-auto rounded-[22px] px-2.5 pb-2 pt-2"
+          style={{ marginBottom: "env(safe-area-inset-bottom, 0px)" }}
           aria-label="Dock de DORY"
         >
           {mainApps.map((app, idx) => {

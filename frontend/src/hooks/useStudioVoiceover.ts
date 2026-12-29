@@ -143,7 +143,7 @@ export function useStudioVoiceover({
       setBusyVoiceover(true);
       void blob.arrayBuffer().then(async (buf) => {
         try {
-          const path = await api.saveVoiceoverFile(new Uint8Array(buf));
+          const path = await api.saveVoiceoverFile(new Uint8Array(buf), actualMime);
           const info = await api.probeVideoInfo(path).catch(() => null);
           if (!mountedRef.current) return;
           const probedDur = info?.durationSeconds;
@@ -254,12 +254,8 @@ export function useStudioVoiceover({
       const errName = e instanceof DOMException ? e.name : "";
       if (errName === "NotAllowedError" || errName === "PermissionDeniedError") {
         notify(
-          "Permiso de micrófono denegado. Actívalo en Privacidad de Windows.",
-          "error",
-          {
-            label: "Abrir configuración",
-            onClick: () => void api.openWindowsPrivacySettings("microphone").catch(() => {}),
-          }
+          "Permiso de micrófono denegado. Habilítalo en los ajustes del navegador (requiere HTTPS en móvil).",
+          "error"
         );
       } else if (errName === "NotFoundError") {
         notify("No se detectó ningún micrófono conectado.", "error");

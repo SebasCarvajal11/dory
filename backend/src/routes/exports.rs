@@ -39,7 +39,7 @@ pub async fn list_exports() -> Json<Vec<ExportItem>> {
                     .unwrap_or("")
                     .to_string();
                 let rel = to_relative_key(&p);
-                let url = format!("/api/media/file?path={}&download=true", rel.replace(' ', "%20"));
+                let url = format!("/api/media/file?path={}&download=true", crate::routes::media::encode_query(&rel));
                 out.push(ExportItem {
                     name,
                     path: rel,

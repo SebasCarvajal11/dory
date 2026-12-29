@@ -34,6 +34,16 @@ export function App() {
   const [backendOnline, setBackendOnline] = useState(false);
   const [ffmpegAvailable, setFfmpegAvailable] = useState(false);
   const [uploadBanner, setUploadBanner] = useState<string | null>(null);
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia("(max-width: 767px)").matches : false
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 767px)");
+    const onChange = () => setIsMobile(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   useEffect(() => {
     setUploadStatusHandler(setUploadBanner);
@@ -155,7 +165,7 @@ export function App() {
   const desktopApps = DORY_APPS.filter((a) => a.showOnDesktop);
 
   return (
-    <div className={`relative h-screen w-screen overflow-hidden ${wallClass}`}>
+    <div className={`relative h-[100dvh] w-screen overflow-hidden ${wallClass}`}>
       {/* Subtle atmospheric sheen */}
       <div
         className="pointer-events-none absolute inset-0"
@@ -165,17 +175,19 @@ export function App() {
         }}
       />
 
-      {/* Top macOS Menu Bar */}
-      <MenuBar
-        activeAppId={activeAppId}
-        backendOnline={backendOnline}
-        ffmpegAvailable={ffmpegAvailable}
-        wallpaper={wallpaper}
-        onChangeWallpaper={handleChangeWallpaper}
-        onOpenSpotlight={() => setSpotlightOpen(true)}
-        onOpenApp={launchApp}
-        onMinimizeAll={minimizeAll}
-      />
+      {/* Top macOS Menu Bar (hidden on mobile when a maximized app owns the screen) */}
+      {!(isMobile && hasMaximizedVisible) && (
+        <MenuBar
+          activeAppId={activeAppId}
+          backendOnline={backendOnline}
+          ffmpegAvailable={ffmpegAvailable}
+          wallpaper={wallpaper}
+          onChangeWallpaper={handleChangeWallpaper}
+          onOpenSpotlight={() => setSpotlightOpen(true)}
+          onOpenApp={launchApp}
+          onMinimizeAll={minimizeAll}
+        />
+      )}
 
       {/* Desktop Icons Grid + Subtle Welcome Badge */}
       <main className="relative flex h-full w-full flex-col justify-between px-6 pb-24 pt-12">
@@ -241,6 +253,7 @@ export function App() {
               zIndex={win.zIndex}
               isFocused={activeAppId === win.id}
               isMaximized={win.maximized}
+              isMobile={isMobile}
               defaultSize={meta.defaultSize}
               initialOffset={win.offset}
               hideHeader={meta.hideInnerChrome}
@@ -269,11 +282,14 @@ export function App() {
         })}
       </AnimatePresence>
 
-      {/* Upload progress pill */}
+      {/* Upload progress pill (positioned away from titlebar Exportar & controls) */}
       {uploadBanner && (
-        <div className="dory-window fixed right-4 top-10 z-[1050] flex items-center gap-2 rounded-xl px-3.5 py-2 text-[12px] font-medium text-white">
-          <span className="h-2 w-2 animate-pulse rounded-full bg-sky-400" />
-          <span>{uploadBanner}</span>
+        <div
+          className="dory-window fixed bottom-20 left-1/2 z-[1050] flex max-w-[calc(100vw-32px)] -translate-x-1/2 items-center gap-2 rounded-xl px-3.5 py-2 text-[12px] font-medium text-white"
+          style={{ marginBottom: "env(safe-area-inset-bottom, 0px)" }}
+        >
+          <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-sky-400" />
+          <span className="truncate">{uploadBanner}</span>
         </div>
       )}
 

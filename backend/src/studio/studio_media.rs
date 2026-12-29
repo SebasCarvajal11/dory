@@ -567,15 +567,19 @@ pub async fn extract_freeze_frame(path: String, time_sec: f64) -> Result<String,
     .map_err(|e| e.to_string())?
 }
 
-pub async fn save_voiceover_file(bytes: Vec<u8>) -> Result<String, String> {
+pub async fn save_voiceover_file(bytes: Vec<u8>, ext: String) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
         if bytes.len() < 64 {
             return Err("La grabación de voz está vacía.".to_string());
         }
+        let safe_ext = match ext.as_str() {
+            "m4a" | "mp4" | "ogg" | "wav" | "aac" | "webm" => ext.as_str(),
+            _ => "webm",
+        };
         let cache_dir = studio_cache_root();
         let media_dir = studio_media_subdir("voiceovers");
         let stamp = unique_stamp();
-        let raw_path = cache_dir.join(format!("voice_{stamp}.webm"));
+        let raw_path = cache_dir.join(format!("voice_{stamp}.{safe_ext}"));
         let out_path = unique_output_path(&media_dir, &format!("voiceover_{stamp}"), "m4a");
         fs::write(&raw_path, &bytes).map_err(|e| format!("No se pudo guardar audio temporal: {e}"))?;
 
