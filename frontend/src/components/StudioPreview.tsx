@@ -1703,7 +1703,7 @@ export function StudioPreview(p: StudioPreviewProps) {
       onPointerDown={() => {
         if (!cropMode && !editingTextId) p.onDeselectAll?.();
       }}
-      className="relative flex-1 flex flex-col items-center justify-center p-4 min-w-0 min-h-0 bg-[var(--studio-recess)]"
+      className="relative flex-1 flex flex-col items-center justify-center p-1.5 md:p-4 min-w-0 min-h-0 bg-[var(--studio-recess)]"
     >
       {p.dragOver && (
         <div

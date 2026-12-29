@@ -62,6 +62,7 @@ interface StudioInspectorProps {
   busyAutoEnhance?: boolean;
   busyScenes?: boolean;
   widthPx: number;
+  mobileSheet?: boolean;
   missingCount: number;
   missingPaths: Set<string>;
   fonts?: string[];
@@ -287,8 +288,12 @@ export function StudioInspector(p: StudioInspectorProps) {
     return (
       <aside
         aria-label="Inspector de área oculta"
-        style={{ width: p.widthPx }}
-        className="shrink-0 border-l border-[var(--studio-border)] bg-[var(--studio-panel)] p-3.5 flex flex-col gap-3 overflow-y-auto studio-scroll min-w-[230px] max-w-[380px]"
+        style={p.mobileSheet ? undefined : { width: p.widthPx }}
+        className={
+          p.mobileSheet
+            ? "flex-1 min-h-0 w-full bg-[var(--studio-panel)] p-3.5 flex flex-col gap-3 overflow-y-auto studio-scroll"
+            : "shrink-0 border-l border-[var(--studio-border)] bg-[var(--studio-panel)] p-3.5 flex flex-col gap-3 overflow-y-auto studio-scroll min-w-[230px] max-w-[380px]"
+        }
       >
         <div className="flex items-center justify-between gap-2">
           <span className="font-mono text-[12px] font-medium text-[var(--accent-text)] flex items-center gap-1.5">
@@ -473,8 +478,12 @@ export function StudioInspector(p: StudioInspectorProps) {
     return (
       <aside
         aria-label="Inspector del lienzo"
-        style={{ width: p.widthPx }}
-        className="shrink-0 border-l border-[var(--studio-border)] bg-[var(--studio-panel)] p-3.5 flex flex-col gap-4 overflow-y-auto studio-scroll min-w-[230px] max-w-[380px]"
+        style={p.mobileSheet ? undefined : { width: p.widthPx }}
+        className={
+          p.mobileSheet
+            ? "flex-1 min-h-0 w-full bg-[var(--studio-panel)] p-3.5 flex flex-col gap-4 overflow-y-auto studio-scroll"
+            : "shrink-0 border-l border-[var(--studio-border)] bg-[var(--studio-panel)] p-3.5 flex flex-col gap-4 overflow-y-auto studio-scroll min-w-[230px] max-w-[380px]"
+        }
       >
         <div>
           <div className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--studio-text-muted)] mb-2">
@@ -705,8 +714,12 @@ export function StudioInspector(p: StudioInspectorProps) {
   return (
     <aside
       aria-label="Inspector del clip"
-      style={{ width: p.widthPx }}
-      className="shrink-0 border-l border-[var(--studio-border)] bg-[var(--studio-panel)] p-3.5 flex flex-col gap-3 overflow-y-auto studio-scroll min-w-[230px] max-w-[380px]"
+      style={p.mobileSheet ? undefined : { width: p.widthPx }}
+      className={
+        p.mobileSheet
+          ? "flex-1 min-h-0 w-full bg-[var(--studio-panel)] p-3.5 flex flex-col gap-3 overflow-y-auto studio-scroll"
+          : "shrink-0 border-l border-[var(--studio-border)] bg-[var(--studio-panel)] p-3.5 flex flex-col gap-3 overflow-y-auto studio-scroll min-w-[230px] max-w-[380px]"
+      }
     >
       <div>
         <div className="flex items-center justify-between gap-2">

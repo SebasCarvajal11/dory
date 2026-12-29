@@ -1,0 +1,310 @@
+import { type ReactNode, useEffect } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import {
+  ArrowLeft,
+  Captions,
+  ChevronLeft,
+  Copy,
+  Crop,
+  Download,
+  Film,
+  Gauge,
+  Music,
+  Palette,
+  Scissors,
+  SlidersHorizontal,
+  Trash2,
+  Type,
+  Volume2,
+  X,
+} from "lucide-react";
+import type { StudioLeftTab } from "./StudioLeftPanel";
+import type { StudioClip } from "../types/studio";
+
+export type MobileSheetKind = "left" | "inspector" | null;
+
+interface MobileStudioTopBarProps {
+  projectName: string;
+  resolutionLabel: string;
+  busy: string | null;
+  exportPct: number;
+  hasMedia: boolean;
+  onRenameProject: (name: string) => void;
+  onBack: () => void;
+  onExport: () => void;
+}
+
+export function MobileStudioTopBar(p: MobileStudioTopBarProps) {
+  return (
+    <header
+      className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--studio-border)] bg-[var(--studio-panel)] px-2"
+      style={{
+        paddingTop: "env(safe-area-inset-top, 0px)",
+        height: "calc(46px + env(safe-area-inset-top, 0px))",
+      }}
+    >
+      <button
+        type="button"
+        onClick={p.onBack}
+        aria-label="Volver al escritorio DORY"
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--studio-text-secondary)] active:bg-[var(--studio-hover)] active:text-[var(--studio-text)]"
+      >
+        <ArrowLeft className="h-5 w-5" />
+      </button>
+
+      <input
+        type="text"
+        value={p.projectName}
+        onChange={(e) => p.onRenameProject(e.target.value)}
+        placeholder="Sin título"
+        aria-label="Nombre del proyecto"
+        className="min-w-0 flex-1 rounded-lg bg-transparent px-2 py-1 text-center font-semibold text-[var(--studio-text)] outline-none placeholder:text-[var(--studio-text-muted)] focus:bg-[var(--studio-elevated)]"
+      />
+
+      <button
+        type="button"
+        onClick={p.onExport}
+        disabled={p.busy !== null && p.busy !== "export"}
+        className="aura-btn-accent flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[12px] font-semibold active:scale-95 disabled:opacity-50"
+      >
+        <Download className="h-3.5 w-3.5" />
+        <span>
+          {p.busy === "export"
+            ? `${p.exportPct}%`
+            : p.resolutionLabel || "Exportar"}
+        </span>
+      </button>
+    </header>
+  );
+}
+
+interface MobileStudioBottomBarProps {
+  selectedClip: StudioClip | null;
+  activeSheet: MobileSheetKind;
+  activeLeftTab: StudioLeftTab;
+  cropMode: boolean;
+  onOpenTool: (tab: StudioLeftTab) => void;
+  onOpenInspector: () => void;
+  onDeselectClip: () => void;
+  onSplit: () => void;
+  onDuplicate: () => void;
+  onDelete: () => void;
+  onToggleCrop: () => void;
+}
+
+function DockAction({
+  icon: Icon,
+  label,
+  active = false,
+  danger = false,
+  onClick,
+}: {
+  icon: typeof Film;
+  label: string;
+  active?: boolean;
+  danger?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex min-w-[58px] shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1.5 transition active:scale-95 ${
+        danger
+          ? "text-[#f87171] active:bg-[#ef4444]/15"
+          : active
+            ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
+            : "text-[var(--studio-text-secondary)] active:bg-[var(--studio-hover)] active:text-[var(--studio-text)]"
+      }`}
+    >
+      <Icon className="h-[18px] w-[18px]" strokeWidth={1.9} />
+      <span className="whitespace-nowrap text-[10.5px] font-medium leading-tight">
+        {label}
+      </span>
+    </button>
+  );
+}
+
+export function MobileStudioBottomBar(p: MobileStudioBottomBarProps) {
+  const isClip = Boolean(p.selectedClip);
+
+  return (
+    <nav
+      aria-label="Herramientas móviles del editor"
+      className="no-scrollbar flex shrink-0 items-center gap-1 overflow-x-auto border-t border-[var(--studio-border)] bg-[var(--studio-panel)] px-2 pt-1.5"
+      style={{
+        paddingBottom: "calc(6px + env(safe-area-inset-bottom, 0px))",
+        minHeight: "calc(58px + env(safe-area-inset-bottom, 0px))",
+      }}
+    >
+      {!isClip ? (
+        <>
+          <DockAction
+            icon={Film}
+            label="Medios"
+            active={p.activeSheet === "left" && p.activeLeftTab === "media"}
+            onClick={() => p.onOpenTool("media")}
+          />
+          <DockAction
+            icon={Music}
+            label="Audio"
+            active={p.activeSheet === "left" && p.activeLeftTab === "audio"}
+            onClick={() => p.onOpenTool("audio")}
+          />
+          <DockAction
+            icon={Type}
+            label="Texto"
+            active={p.activeSheet === "left" && p.activeLeftTab === "text"}
+            onClick={() => p.onOpenTool("text")}
+          />
+          <DockAction
+            icon={Captions}
+            label="Subs"
+            active={p.activeSheet === "left" && p.activeLeftTab === "subtitles"}
+            onClick={() => p.onOpenTool("subtitles")}
+          />
+          <DockAction
+            icon={Palette}
+            label="Color"
+            active={p.activeSheet === "left" && p.activeLeftTab === "color"}
+            onClick={() => p.onOpenTool("color")}
+          />
+          <DockAction
+            icon={SlidersHorizontal}
+            label="Formato"
+            active={p.activeSheet === "inspector"}
+            onClick={p.onOpenInspector}
+          />
+        </>
+      ) : (
+        <>
+          <DockAction
+            icon={ChevronLeft}
+            label="Volver"
+            onClick={p.onDeselectClip}
+          />
+          <DockAction
+            icon={Scissors}
+            label="Dividir"
+            onClick={p.onSplit}
+          />
+          <DockAction
+            icon={SlidersHorizontal}
+            label="Editar"
+            active={p.activeSheet === "inspector"}
+            onClick={p.onOpenInspector}
+          />
+          <DockAction
+            icon={Gauge}
+            label="Ajustes"
+            onClick={p.onOpenInspector}
+          />
+          <DockAction
+            icon={Volume2}
+            label="Audio"
+            onClick={p.onOpenInspector}
+          />
+          {(p.selectedClip?.kind === "video" || p.selectedClip?.kind === "image") && (
+            <DockAction
+              icon={Crop}
+              label="Recortar"
+              active={p.cropMode}
+              onClick={p.onToggleCrop}
+            />
+          )}
+          <DockAction
+            icon={Palette}
+            label="Color"
+            active={p.activeSheet === "left" && p.activeLeftTab === "color"}
+            onClick={() => p.onOpenTool("color")}
+          />
+          <DockAction
+            icon={Copy}
+            label="Duplicar"
+            onClick={p.onDuplicate}
+          />
+          <DockAction
+            icon={Trash2}
+            label="Eliminar"
+            danger
+            onClick={p.onDelete}
+          />
+        </>
+      )}
+    </nav>
+  );
+}
+
+interface MobileStudioSheetProps {
+  open: boolean;
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+}
+
+export function MobileStudioSheet({
+  open,
+  title,
+  onClose,
+  children,
+}: MobileStudioSheetProps) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <div className="fixed inset-0 z-[940] flex flex-col justify-end">
+          {/* Transparent tap-to-close backdrop keeping video preview visible above */}
+          <motion.button
+            type="button"
+            aria-label="Cerrar panel"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            onClick={onClose}
+            className="flex-1 bg-black/28"
+          />
+          <motion.div
+            initial={{ y: "100%" }}
+            animate={{ y: 0 }}
+            exit={{ y: "100%" }}
+            transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+            className="flex max-h-[58dvh] min-h-[38dvh] w-full flex-col overflow-hidden rounded-t-[18px] border-t border-[var(--studio-border-strong)] bg-[var(--studio-panel)] shadow-[0_-18px_48px_rgba(0,0,0,0.62)]"
+            style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
+          >
+            <div className="flex shrink-0 flex-col items-center border-b border-[var(--studio-border)] px-4 pb-2 pt-2">
+              <div className="mb-1.5 h-1 w-10 rounded-full bg-white/22" />
+              <div className="flex w-full items-center justify-between">
+                <h2 className="text-[13.5px] font-semibold text-[var(--studio-text)]">
+                  {title}
+                </h2>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label={`Cerrar ${title}`}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--studio-text-secondary)] active:bg-[var(--studio-hover)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              {children}
+            </div>
+          </motion.div>
+        </div>
+      )}
+    </AnimatePresence>
+  );
+}

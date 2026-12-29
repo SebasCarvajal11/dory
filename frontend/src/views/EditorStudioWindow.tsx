@@ -17,6 +17,13 @@ import { StudioThumbnailModal } from "../components/StudioThumbnailModal";
 import { StudioTimeline, type TimelineDropIndicator } from "../components/StudioTimeline";
 import { StudioTitlebar } from "../components/StudioTitlebar";
 import {
+  MobileStudioBottomBar,
+  MobileStudioSheet,
+  MobileStudioTopBar,
+  type MobileSheetKind,
+} from "../components/StudioMobileChrome";
+import { useViewportMode } from "../hooks/useViewportMode";
+import {
   isPayloadCompatibleWithTrack,
   resolveDropTarget,
   useStudioDrag,
@@ -145,6 +152,8 @@ export function EditorStudioWindow() {
   const [linkedMode, setLinkedMode] = useState(true);
   const [rippleMode, setRippleMode] = useState(true);
   const [tab, setTab] = useState<StudioLeftTab>("media");
+  const viewport = useViewportMode();
+  const [mobileSheet, setMobileSheet] = useState<MobileSheetKind>(null);
   const [fonts, setFonts] = useState<string[]>(["Segoe UI", "Arial", "Impact"]);
   const [hasWhisper, setHasWhisper] = useState(false);
   const [hasOpencv, setHasOpencv] = useState(false);
@@ -4396,75 +4405,13 @@ export function EditorStudioWindow() {
     [nudgePanel, resetPanel]
   );
 
-  return (
-    <div className={`studio-shell h-full w-full flex flex-col overflow-hidden bg-[var(--studio-recess)] text-[var(--studio-text)] ${dragging === "timeline" ? "cursor-row-resize select-none" : dragging ? "cursor-col-resize select-none" : ""}`}>
-      <StudioTitlebar
-        projectName={project.name ?? ""}
-        dirty={dirty}
-        draftOnly={!projectFilePath && project.clips.length > 0}
-        projectFilePath={projectFilePath}
-        busy={busy}
-        exportPct={exportPct}
-        hasRange={hasRange}
-        totalDur={totalDur}
-        onRenameProject={(name) => commitFn((c) => ({ ...c, name }), "project-name")}
-        onNew={() => (project.clips.length > 0 ? setConfirmNewOpen(true) : resetProjectConfirmed())}
-        onOpen={() => void openProjectFile()}
-        onOpenRecent={(path) => void openRecentProject(path)}
-        recentProjects={recentProjects}
-        onSave={() => void saveProjectFile(false)}
-        onSaveAs={() => void saveProjectFile(true)}
-        onOpenExportsFolder={() => void api.openExportsFolder()}
-        onOpenShortcuts={() => setShortcutsModalOpen(true)}
-        onOpenExportModal={() => setExportModalOpen(true)}
-        onMinimize={() => void win.minimize()}
-        onToggleMaximize={() => void win.toggleMaximize()}
-        onClose={requestCloseStudio}
-      />
-
-      <AnimatePresence initial={false}>
-        {busy && (
-          <motion.div
-            key="studio-busy-bar"
-            role="status"
-            aria-live="polite"
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto", transition: EASE_ENTER }}
-            exit={{ opacity: 0, height: 0, transition: EASE_EXIT }}
-            className="overflow-hidden bg-[var(--studio-panel)] border-b border-[var(--studio-border)] shrink-0"
-          >
-            <div className="px-4 py-1.5 flex items-center gap-3">
-              <span className="text-[11.5px] font-medium text-[var(--studio-text)] shrink-0">{busyLabel[busy] ?? "Procesando…"}</span>
-              {busy === "export" || busy === "batch" || busy === "gif" || busy === "audio" || busy === "ai-opencv" || busy === "ai-bgmodel" || busy === "ai-whisper" ? (
-                <>
-                  <ProgressBar label="Progreso de tarea" percent={exportPct} color="var(--accent)" height={4} />
-                  <span className="font-mono text-[11.5px] font-semibold tabular w-9 text-right">{exportPct}%</span>
-                </>
-              ) : (
-                <div className="flex-1 h-[4px] rounded-full overflow-hidden bg-[var(--studio-track)]">
-                  <div className="h-full w-2/5 rounded-full bg-[var(--accent)] animate-pulse" />
-                </div>
-              )}
-              {(busy === "export" || busy === "batch" || busy === "gif" || busy === "audio" || busy === "whisper" || busy === "autocut" || busy === "bgremove" || busy === "proxy" || busy === "scenes" || busy === "ai-whisper" || busy === "ai-opencv" || busy === "ai-bgmodel") && (
-                <button
-                  type="button"
-                  onClick={() => void cancelActiveTask()}
-                  className="px-2.5 py-0.5 rounded-[5px] border border-[var(--danger)]/45 bg-[var(--danger-soft)] hover:brightness-110 text-[11px] font-medium text-[var(--danger)] cursor-pointer shrink-0"
-                >
-                  Cancelar
-                </button>
-              )}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+  const leftPanelEl = (isSheet: boolean) => (
         <StudioLeftPanel
           tab={tab} project={project} selectedClip={selectedClip} selectedTrackLocked={selectedTrackLocked}
           activeTrackId={activeTrackId} fonts={fonts} busy={busy} busyAutoEnhance={busyAutoEnhance}
           subLang={subLang} subModel={subModel} maxWords={maxWords}
           widthPx={layout.leftWidth}
+          mobileSheet={isSheet}
           onTabChange={(t) => { setTab(t); if (t !== "color") setCompareColor(false); }}
           onAddMedia={addMedia}
           onApplyRecipe={applyRecipe}
@@ -4529,21 +4476,9 @@ export function EditorStudioWindow() {
             selectSingleClip(c.id);
           }}
         />
-        <div
-          role="separator"
-          tabIndex={0}
-          aria-label="Ajustar ancho del panel izquierdo"
-          aria-orientation="vertical"
-          aria-valuenow={layout.leftWidth}
-          aria-valuemin={230}
-          aria-valuemax={420}
-          title="Arrastra para ajustar ancho · Doble clic para restablecer"
-          data-dragging={dragging === "left"}
-          onPointerDown={(e) => startResize("left", e)}
-          onKeyDown={(e) => handleSplitterKey("left", e)}
-          onDoubleClick={() => resetPanel("left")}
-          className="studio-splitter w-[4px] -mx-[2px] z-20 cursor-col-resize"
-        />
+  );
+
+  const previewEl = (
         <StudioPreview
           project={project} selectedClipId={selectedClipId} selectedBlurId={selectedBlurId} cropMode={cropMode} playing={playing}
           looping={looping} playbackRate={playbackRate}
@@ -4604,21 +4539,9 @@ export function EditorStudioWindow() {
           onMasterVolumeChange={(v) => { setMasterVolume(v); if (v > 0 && masterMuted) setMasterMuted(false); }}
           onToggleMasterMute={() => setMasterMuted((v) => !v)}
         />
-        <div
-          role="separator"
-          tabIndex={0}
-          aria-label="Ajustar ancho del inspector derecho"
-          aria-orientation="vertical"
-          aria-valuenow={layout.rightWidth}
-          aria-valuemin={230}
-          aria-valuemax={400}
-          title="Arrastra para ajustar ancho · Doble clic para restablecer"
-          data-dragging={dragging === "right"}
-          onPointerDown={(e) => startResize("right", e)}
-          onKeyDown={(e) => handleSplitterKey("right", e)}
-          onDoubleClick={() => resetPanel("right")}
-          className="studio-splitter w-[4px] -mx-[2px] z-20 cursor-col-resize"
-        />
+  );
+
+  const inspectorEl = (isSheet: boolean) => (
         <StudioInspector
           project={project} selectedClip={selectedClip} selectedBlurId={selectedBlurId} trackLocked={selectedTrackLocked} cropMode={cropMode}
           busyReframe={busy === "reframe"}
@@ -4626,6 +4549,7 @@ export function EditorStudioWindow() {
           busyAutoEnhance={busyAutoEnhance}
           busyScenes={busyScenes}
           widthPx={layout.rightWidth}
+          mobileSheet={isSheet}
           missingCount={missingPaths.size}
           missingPaths={missingPaths}
           fonts={fonts}
@@ -4680,23 +4604,160 @@ export function EditorStudioWindow() {
           onCopyChapters={() => void copyChaptersToClipboard()}
           onCreateChapterTitles={createChapterTitleClips}
         />
-      </div>
+  );
 
-      <div
-        role="separator"
-        tabIndex={0}
-        aria-label="Ajustar altura de la línea de tiempo"
-        aria-orientation="horizontal"
-        aria-valuenow={layout.timelineHeight}
-        aria-valuemin={180}
-        aria-valuemax={440}
-        title="Arrastra para ajustar altura · Doble clic para restablecer"
-        data-dragging={dragging === "timeline"}
-        onPointerDown={(e) => startResize("timeline", e)}
-        onKeyDown={(e) => handleSplitterKey("timeline", e)}
-        onDoubleClick={() => resetPanel("timeline")}
-        className="studio-splitter h-[4px] -my-[2px] z-20 cursor-row-resize"
-      />
+  const mobileSheetTitle =
+    mobileSheet === "inspector"
+      ? selectedClip
+        ? `Editar ${selectedClip.name || "clip"}`
+        : "Formato y lienzo"
+      : tab === "media"
+        ? "Medios"
+        : tab === "text"
+          ? "Texto y títulos"
+          : tab === "subtitles"
+            ? "Subtítulos"
+            : tab === "color"
+              ? "Color y filtros"
+              : "Audio y SFX";
+
+  const mobileTimelineHeight = Math.max(185, Math.min(230, Math.round(window.innerHeight * 0.28)));
+
+  return (
+    <div className={`studio-shell h-full w-full flex flex-col overflow-hidden bg-[var(--studio-recess)] text-[var(--studio-text)] ${dragging === "timeline" ? "cursor-row-resize select-none" : dragging ? "cursor-col-resize select-none" : ""}`}>
+      {viewport.isMobile ? (
+        <MobileStudioTopBar
+          projectName={project.name ?? ""}
+          resolutionLabel={project.resolution ? project.resolution.toUpperCase() : "1080P"}
+          busy={busy}
+          exportPct={exportPct}
+          hasMedia={project.clips.length > 0}
+          onRenameProject={(name) => commitFn((c) => ({ ...c, name }), "project-name")}
+          onBack={requestCloseStudio}
+          onExport={() => setExportModalOpen(true)}
+        />
+      ) : (
+        <StudioTitlebar
+          projectName={project.name ?? ""}
+          dirty={dirty}
+          draftOnly={!projectFilePath && project.clips.length > 0}
+          projectFilePath={projectFilePath}
+          busy={busy}
+          exportPct={exportPct}
+          hasRange={hasRange}
+          totalDur={totalDur}
+          onRenameProject={(name) => commitFn((c) => ({ ...c, name }), "project-name")}
+          onNew={() => (project.clips.length > 0 ? setConfirmNewOpen(true) : resetProjectConfirmed())}
+          onOpen={() => void openProjectFile()}
+          onOpenRecent={(path) => void openRecentProject(path)}
+          recentProjects={recentProjects}
+          onSave={() => void saveProjectFile(false)}
+          onSaveAs={() => void saveProjectFile(true)}
+          onOpenExportsFolder={() => void api.openExportsFolder()}
+          onOpenShortcuts={() => setShortcutsModalOpen(true)}
+          onOpenExportModal={() => setExportModalOpen(true)}
+          onMinimize={() => void win.minimize()}
+          onToggleMaximize={() => void win.toggleMaximize()}
+          onClose={requestCloseStudio}
+        />
+      )}
+
+      <AnimatePresence initial={false}>
+        {busy && (
+          <motion.div
+            key="studio-busy-bar"
+            role="status"
+            aria-live="polite"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto", transition: EASE_ENTER }}
+            exit={{ opacity: 0, height: 0, transition: EASE_EXIT }}
+            className="overflow-hidden bg-[var(--studio-panel)] border-b border-[var(--studio-border)] shrink-0"
+          >
+            <div className="px-4 py-1.5 flex items-center gap-3">
+              <span className="text-[11.5px] font-medium text-[var(--studio-text)] shrink-0">{busyLabel[busy] ?? "Procesando…"}</span>
+              {busy === "export" || busy === "batch" || busy === "gif" || busy === "audio" || busy === "ai-opencv" || busy === "ai-bgmodel" || busy === "ai-whisper" ? (
+                <>
+                  <ProgressBar label="Progreso de tarea" percent={exportPct} color="var(--accent)" height={4} />
+                  <span className="font-mono text-[11.5px] font-semibold tabular w-9 text-right">{exportPct}%</span>
+                </>
+              ) : (
+                <div className="flex-1 h-[4px] rounded-full overflow-hidden bg-[var(--studio-track)]">
+                  <div className="h-full w-2/5 rounded-full bg-[var(--accent)] animate-pulse" />
+                </div>
+              )}
+              {(busy === "export" || busy === "batch" || busy === "gif" || busy === "audio" || busy === "whisper" || busy === "autocut" || busy === "bgremove" || busy === "proxy" || busy === "scenes" || busy === "ai-whisper" || busy === "ai-opencv" || busy === "ai-bgmodel") && (
+                <button
+                  type="button"
+                  onClick={() => void cancelActiveTask()}
+                  className="px-2.5 py-0.5 rounded-[5px] border border-[var(--danger)]/45 bg-[var(--danger-soft)] hover:brightness-110 text-[11px] font-medium text-[var(--danger)] cursor-pointer shrink-0"
+                >
+                  Cancelar
+                </button>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {viewport.isMobile ? (
+        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          {previewEl}
+        </div>
+      ) : (
+        <div className="flex-1 flex min-h-0 overflow-hidden">
+          {leftPanelEl(false)}
+          <div
+            role="separator"
+            tabIndex={0}
+            aria-label="Ajustar ancho del panel izquierdo"
+            aria-orientation="vertical"
+            aria-valuenow={layout.leftWidth}
+            aria-valuemin={230}
+            aria-valuemax={420}
+            title="Arrastra para ajustar ancho · Doble clic para restablecer"
+            data-dragging={dragging === "left"}
+            onPointerDown={(e) => startResize("left", e)}
+            onKeyDown={(e) => handleSplitterKey("left", e)}
+            onDoubleClick={() => resetPanel("left")}
+            className="studio-splitter w-[4px] -mx-[2px] z-20 cursor-col-resize"
+          />
+          {previewEl}
+          <div
+            role="separator"
+            tabIndex={0}
+            aria-label="Ajustar ancho del inspector derecho"
+            aria-orientation="vertical"
+            aria-valuenow={layout.rightWidth}
+            aria-valuemin={230}
+            aria-valuemax={400}
+            title="Arrastra para ajustar ancho · Doble clic para restablecer"
+            data-dragging={dragging === "right"}
+            onPointerDown={(e) => startResize("right", e)}
+            onKeyDown={(e) => handleSplitterKey("right", e)}
+            onDoubleClick={() => resetPanel("right")}
+            className="studio-splitter w-[4px] -mx-[2px] z-20 cursor-col-resize"
+          />
+          {inspectorEl(false)}
+        </div>
+      )}
+
+      {!viewport.isMobile && (
+        <div
+          role="separator"
+          tabIndex={0}
+          aria-label="Ajustar altura de la línea de tiempo"
+          aria-orientation="horizontal"
+          aria-valuenow={layout.timelineHeight}
+          aria-valuemin={180}
+          aria-valuemax={440}
+          title="Arrastra para ajustar altura · Doble clic para restablecer"
+          data-dragging={dragging === "timeline"}
+          onPointerDown={(e) => startResize("timeline", e)}
+          onKeyDown={(e) => handleSplitterKey("timeline", e)}
+          onDoubleClick={() => resetPanel("timeline")}
+          className="studio-splitter h-[4px] -my-[2px] z-20 cursor-row-resize"
+        />
+      )}
 
       <StudioTimeline
         tracks={project.tracks} clips={project.clips} selectedClipId={selectedClipId} selectedClipIds={selectedClipIds} activeTrackId={activeTrackId}
@@ -4704,7 +4765,7 @@ export function EditorStudioWindow() {
         canUndo={past.length > 0} canRedo={future.length > 0}
         canPaste={canPaste} canPasteStyle={canPasteStyle}
         busyAutoCut={busy === "autocut"} busyHook={busy === "hook"}
-        heightPx={layout.timelineHeight}
+        heightPx={viewport.isMobile ? mobileTimelineHeight : layout.timelineHeight}
         autoCutDb={autoCutDb} autoCutMinSec={autoCutMinSec} autoCutPunchIn={autoCutPunchIn}
         autoCutStyle={autoCutStyle} autoCutAutoDb={autoCutAutoDb}
         autoCutLeadPad={autoCutLeadPad} autoCutTailPad={autoCutTailPad}
@@ -4759,6 +4820,42 @@ export function EditorStudioWindow() {
         onSetClipTransition={setClipTransition}
         onApplyTransitionToAll={applyTransitionToAllCuts}
       />
+
+      {viewport.isMobile && (
+        <>
+          <MobileStudioBottomBar
+            selectedClip={selectedClip}
+            activeSheet={mobileSheet}
+            activeLeftTab={tab}
+            cropMode={cropMode}
+            onOpenTool={(t) => {
+              setTab(t);
+              if (t !== "color") setCompareColor(false);
+              setMobileSheet("left");
+            }}
+            onOpenInspector={() => setMobileSheet("inspector")}
+            onDeselectClip={() => {
+              selectSingleClip(null);
+              setCropMode(false);
+              setMobileSheet(null);
+            }}
+            onSplit={splitSelected}
+            onDuplicate={duplicateSelected}
+            onDelete={() => deleteSelected(false)}
+            onToggleCrop={() => {
+              setCropMode((v) => !v);
+              setMobileSheet(null);
+            }}
+          />
+          <MobileStudioSheet
+            open={mobileSheet !== null}
+            title={mobileSheetTitle}
+            onClose={() => setMobileSheet(null)}
+          >
+            {mobileSheet === "left" ? leftPanelEl(true) : inspectorEl(true)}
+          </MobileStudioSheet>
+        </>
+      )}
 
       <StudioExportModal
         open={exportModalOpen}

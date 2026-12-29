@@ -79,14 +79,14 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
   }, [aspectOpen]);
 
   return (
-    <div className="mt-2.5 w-full max-w-[780px] px-2.5 py-1.5 rounded-[10px] border border-[var(--studio-border)] bg-[var(--studio-panel)] flex flex-wrap items-center justify-between gap-y-1.5 gap-x-2 min-w-0">
-      <div className="flex items-center gap-1 min-w-0">
+    <div className="mt-1.5 md:mt-2.5 w-full max-w-[780px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-[10px] border border-[var(--studio-border)] bg-[var(--studio-panel)] flex flex-wrap items-center justify-between gap-y-1 gap-x-1.5 md:gap-x-2 min-w-0">
+      <div className="flex items-center gap-0.5 md:gap-1 min-w-0">
         <button
           type="button"
           onClick={() => p.onSeek(0)}
           title="Ir al inicio"
           aria-label="Ir al inicio"
-          className="w-6 h-6 rounded-[6px] flex items-center justify-center hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] cursor-pointer"
+          className="hidden sm:flex w-6 h-6 rounded-[6px] items-center justify-center hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] cursor-pointer"
         >
           <SkipBack className="w-3.5 h-3.5" />
         </button>
@@ -95,34 +95,34 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
           onClick={() => p.onSeek(Math.max(0, getPlayhead() - frameStep))}
           title="Cuadro anterior"
           aria-label="Cuadro anterior"
-          className="w-6 h-6 rounded-[6px] flex items-center justify-center hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] cursor-pointer"
+          className="w-8 h-8 md:w-6 md:h-6 rounded-[6px] flex items-center justify-center hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] cursor-pointer"
         >
-          <ChevronLeft className="w-3.5 h-3.5" />
+          <ChevronLeft className="w-4 h-4 md:w-3.5 md:h-3.5" />
         </button>
         <button
           type="button"
           onClick={p.onTogglePlay}
           title="Reproducir / Pausar (Espacio)"
           aria-label={p.playing ? "Pausar" : "Reproducir"}
-          className="w-7 h-7 rounded-[7px] bg-[var(--studio-text)] text-[var(--studio-recess)] flex items-center justify-center hover:opacity-90 active:scale-[0.96] transition-[opacity,transform] cursor-pointer mx-0.5"
+          className="w-9 h-9 md:w-7 md:h-7 rounded-full md:rounded-[7px] bg-[var(--studio-text)] text-[var(--studio-recess)] flex items-center justify-center hover:opacity-90 active:scale-[0.96] transition-[opacity,transform] cursor-pointer mx-0.5"
         >
-          {p.playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
+          {p.playing ? <Pause className="w-4 h-4 md:w-3.5 md:h-3.5" /> : <Play className="w-4 h-4 md:w-3.5 md:h-3.5 ml-0.5" />}
         </button>
         <button
           type="button"
           onClick={() => p.onSeek(Math.min(p.totalDur, getPlayhead() + frameStep))}
           title="Cuadro siguiente"
           aria-label="Cuadro siguiente"
-          className="w-6 h-6 rounded-[6px] flex items-center justify-center hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] cursor-pointer"
+          className="w-8 h-8 md:w-6 md:h-6 rounded-[6px] flex items-center justify-center hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] cursor-pointer"
         >
-          <ChevronRight className="w-3.5 h-3.5" />
+          <ChevronRight className="w-4 h-4 md:w-3.5 md:h-3.5" />
         </button>
         <button
           type="button"
           onClick={() => p.onSeek(p.totalDur)}
           title="Ir al final"
           aria-label="Ir al final"
-          className="w-6 h-6 rounded-[6px] flex items-center justify-center hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] cursor-pointer"
+          className="hidden sm:flex w-6 h-6 rounded-[6px] items-center justify-center hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] cursor-pointer"
         >
           <SkipForward className="w-3.5 h-3.5" />
         </button>

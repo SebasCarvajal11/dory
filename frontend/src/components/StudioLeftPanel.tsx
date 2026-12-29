@@ -66,6 +66,7 @@ interface StudioLeftPanelProps {
   subModel: string;
   maxWords: number;
   widthPx: number;
+  mobileSheet?: boolean;
   onTabChange: (t: StudioLeftTab) => void;
   onAddMedia: (kind: "video" | "overlay" | "image" | "audio" | "text") => void;
   onOpenRecorder?: () => void;
@@ -291,8 +292,12 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
   return (
     <aside
       aria-label="Herramientas de Dory Studio"
-      style={{ width: p.widthPx }}
-      className="shrink-0 border-r border-[var(--studio-border)] bg-[var(--studio-panel)] flex flex-col min-w-[230px] max-w-[420px]"
+      style={p.mobileSheet ? undefined : { width: p.widthPx }}
+      className={
+        p.mobileSheet
+          ? "flex-1 min-h-0 w-full bg-[var(--studio-panel)] flex flex-col"
+          : "shrink-0 border-r border-[var(--studio-border)] bg-[var(--studio-panel)] flex flex-col min-w-[230px] max-w-[420px]"
+      }
     >
       <LayoutGroup id="studio-left-tabs">
         <div
