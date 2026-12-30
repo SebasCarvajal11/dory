@@ -1,21 +1,70 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::http::StatusCode;
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use crate::core::exec::{
-    autosave_path, projects_dir, recents_path, resolve_sandboxed_path, to_relative_key,
+    autosave_path, map_job_error_to_http, projects_dir, recents_path, resolve_sandboxed_path,
+    to_relative_key,
 };
 use crate::core::job_control::{sanitize_filename_stem, unique_output_path};
 use crate::core::models::SubtitleCue;
 use crate::core::studio_models::{ExportEncoderInfo, StudioExportResult, StudioProject};
 use crate::studio::editor_extras::{detect_silence_smart_sync, format_srt, parse_srt_text};
 
+fn recents_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
 fn err_400(msg: impl Into<String>) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, msg.into())
+}
+
+pub struct JobHttpError {
+    status: StatusCode,
+    message: String,
+    retry_after_secs: Option<u32>,
+}
+
+impl IntoResponse for JobHttpError {
+    fn into_response(self) -> Response {
+        let mut resp = (self.status, self.message).into_response();
+        if let Some(secs) = self.retry_after_secs {
+            if let Ok(hv) = HeaderValue::from_str(&secs.to_string()) {
+                resp.headers_mut().insert(header::RETRY_AFTER, hv);
+            }
+        }
+        resp
+    }
+}
+
+impl From<(StatusCode, String)> for JobHttpError {
+    fn from((status, message): (StatusCode, String)) -> Self {
+        let retry_after_secs = match status {
+            StatusCode::SERVICE_UNAVAILABLE | StatusCode::TOO_MANY_REQUESTS => Some(5),
+            _ => None,
+        };
+        Self { status, message, retry_after_secs }
+    }
+}
+
+fn job_err(msg: String) -> JobHttpError {
+    let (status, clean) = map_job_error_to_http(msg);
+    let retry_after_secs = match status {
+        StatusCode::SERVICE_UNAVAILABLE | StatusCode::TOO_MANY_REQUESTS => Some(5),
+        _ => None,
+    };
+    JobHttpError {
+        status,
+        message: clean,
+        retry_after_secs,
+    }
 }
 
 fn sandbox_err(msg: String) -> (StatusCode, String) {
@@ -187,11 +236,11 @@ pub struct PathReq {
     pub path: String,
 }
 
-pub async fn generate_proxy(Json(req): Json<PathReq>) -> Result<Json<String>, (StatusCode, String)> {
+pub async fn generate_proxy(Json(req): Json<PathReq>) -> Result<Json<String>, JobHttpError> {
     let canon = resolve_sandboxed_path(&req.path).map_err(err_400)?;
     let out = crate::studio::studio_media::generate_preview_proxy(canon.to_string_lossy().to_string())
         .await
-        .map_err(err_400)?;
+        .map_err(job_err)?;
     Ok(Json(to_relative_key(Path::new(&out))))
 }
 
@@ -228,7 +277,7 @@ pub struct SceneCutsReq {
     pub threshold: Option<f64>,
 }
 
-pub async fn detect_scene_cuts(Json(req): Json<SceneCutsReq>) -> Result<Json<Vec<f64>>, (StatusCode, String)> {
+pub async fn detect_scene_cuts(Json(req): Json<SceneCutsReq>) -> Result<Json<Vec<f64>>, JobHttpError> {
     let canon = resolve_sandboxed_path(&req.path).map_err(err_400)?;
     let cuts = crate::studio::studio_media::detect_scene_cuts(
         canon.to_string_lossy().to_string(),
@@ -237,7 +286,7 @@ pub async fn detect_scene_cuts(Json(req): Json<SceneCutsReq>) -> Result<Json<Vec
         req.threshold,
     )
     .await
-    .map_err(err_400)?;
+    .map_err(job_err)?;
     Ok(Json(cuts))
 }
 
@@ -332,7 +381,7 @@ pub struct BeatsReq {
     pub source_duration: Option<f64>,
 }
 
-pub async fn detect_beats(Json(req): Json<BeatsReq>) -> Result<Json<Vec<f64>>, (StatusCode, String)> {
+pub async fn detect_beats(Json(req): Json<BeatsReq>) -> Result<Json<Vec<f64>>, JobHttpError> {
     let canon = resolve_sandboxed_path(&req.path).map_err(err_400)?;
     let beats = crate::studio::studio_media::detect_beats(
         canon.to_string_lossy().to_string(),
@@ -340,7 +389,7 @@ pub async fn detect_beats(Json(req): Json<BeatsReq>) -> Result<Json<Vec<f64>>, (
         req.source_duration,
     )
     .await
-    .map_err(err_400)?;
+    .map_err(job_err)?;
     Ok(Json(beats))
 }
 
@@ -411,7 +460,7 @@ fn default_true() -> bool {
     true
 }
 
-pub async fn detect_silence_smart(Json(req): Json<SilenceReq>) -> Result<Json<crate::studio::editor_extras::SmartSilenceResult>, (StatusCode, String)> {
+pub async fn detect_silence_smart(Json(req): Json<SilenceReq>) -> Result<Json<crate::studio::editor_extras::SmartSilenceResult>, JobHttpError> {
     let canon = resolve_sandboxed_path(&req.path).map_err(err_400)?;
     let res = crate::core::session::spawn_blocking_in_session(move || {
         detect_silence_smart_sync(
@@ -429,15 +478,21 @@ pub async fn detect_silence_smart(Json(req): Json<SilenceReq>) -> Result<Json<cr
     })
     .await
     .map_err(|e| err_400(e.to_string()))?
-    .map_err(err_400)?;
+    .map_err(job_err)?;
     Ok(Json(res))
 }
 
 pub async fn import_srt(Json(req): Json<PathReq>) -> Result<Json<Vec<SubtitleCue>>, (StatusCode, String)> {
-    let canon = resolve_with_exts(&req.path, &[".srt", ".vtt"], "el archivo de subtítulos")?;
-    let bytes = fs::read(&canon).map_err(|e| err_400(format!("Error leyendo SRT: {e}")))?;
-    let content = decode_text_utf8_or_latin1(&bytes);
-    Ok(Json(parse_srt_text(&content)))
+    let path_str = req.path;
+    let cues = crate::core::session::spawn_blocking_in_session(move || -> Result<Vec<SubtitleCue>, (StatusCode, String)> {
+        let canon = resolve_with_exts(&path_str, &[".srt", ".vtt"], "el archivo de subtítulos")?;
+        let bytes = fs::read(&canon).map_err(|e| err_400(format!("Error leyendo SRT: {e}")))?;
+        let content = decode_text_utf8_or_latin1(&bytes);
+        Ok(parse_srt_text(&content))
+    })
+    .await
+    .map_err(|e| err_400(e.to_string()))??;
+    Ok(Json(cues))
 }
 
 #[derive(Deserialize)]
@@ -448,11 +503,16 @@ pub struct ExportSrtReq {
 }
 
 pub async fn export_srt(Json(req): Json<ExportSrtReq>) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let content = format_srt(&req.cues);
-    let stem = sanitize_filename_stem(req.suggested_name.as_deref().unwrap_or("Dory_Subtitulos"), "Dory_Subtitulos");
-    let out = unique_output_path(&crate::core::exec::exports_dir(), &stem, "srt");
-    fs::write(&out, &content).map_err(|e| err_400(format!("Error guardando SRT: {e}")))?;
-    let rel = to_relative_key(&out);
+    let (rel, content) = crate::core::session::spawn_blocking_in_session(move || -> Result<(String, String), (StatusCode, String)> {
+        let content = format_srt(&req.cues);
+        let stem = sanitize_filename_stem(req.suggested_name.as_deref().unwrap_or("Dory_Subtitulos"), "Dory_Subtitulos");
+        let out = unique_output_path(&crate::core::exec::exports_dir(), &stem, "srt");
+        fs::write(&out, &content).map_err(|e| err_400(format!("Error guardando SRT: {e}")))?;
+        let rel = to_relative_key(&out);
+        Ok((rel, content))
+    })
+    .await
+    .map_err(|e| err_400(e.to_string()))??;
     Ok(Json(serde_json::json!({
         "ok": true,
         "message": format!("SRT guardado: {rel}"),
@@ -467,19 +527,19 @@ pub struct ExportVideoReq {
     pub project: StudioProject,
 }
 
-pub async fn export_video(Json(req): Json<ExportVideoReq>) -> Result<Json<StudioExportResult>, (StatusCode, String)> {
+pub async fn export_video(Json(req): Json<ExportVideoReq>) -> Result<Json<StudioExportResult>, JobHttpError> {
     let project = remap_project_paths(req.project)?;
     let res = crate::studio::studio_export::export_studio_project(project)
         .await
-        .map_err(err_400)?;
+        .map_err(job_err)?;
     Ok(Json(relativize_export_result(res)))
 }
 
-pub async fn export_gif(Json(req): Json<ExportVideoReq>) -> Result<Json<StudioExportResult>, (StatusCode, String)> {
+pub async fn export_gif(Json(req): Json<ExportVideoReq>) -> Result<Json<StudioExportResult>, JobHttpError> {
     let project = remap_project_paths(req.project)?;
     let res = crate::studio::studio_export::export_studio_gif(project)
         .await
-        .map_err(err_400)?;
+        .map_err(job_err)?;
     Ok(Json(relativize_export_result(res)))
 }
 
@@ -490,11 +550,11 @@ pub struct ExportAudioReq {
     pub format: String,
 }
 
-pub async fn export_audio(Json(req): Json<ExportAudioReq>) -> Result<Json<StudioExportResult>, (StatusCode, String)> {
+pub async fn export_audio(Json(req): Json<ExportAudioReq>) -> Result<Json<StudioExportResult>, JobHttpError> {
     let project = remap_project_paths(req.project)?;
     let res = crate::studio::studio_export::export_studio_audio(project, req.format)
         .await
-        .map_err(err_400)?;
+        .map_err(job_err)?;
     Ok(Json(relativize_export_result(res)))
 }
 
@@ -505,11 +565,11 @@ pub struct ExportThumbReq {
     pub time_sec: f64,
 }
 
-pub async fn export_thumbnail(Json(req): Json<ExportThumbReq>) -> Result<Json<StudioExportResult>, (StatusCode, String)> {
+pub async fn export_thumbnail(Json(req): Json<ExportThumbReq>) -> Result<Json<StudioExportResult>, JobHttpError> {
     let project = remap_project_paths(req.project)?;
     let res = crate::studio::studio_export::export_studio_thumbnail(project, req.time_sec)
         .await
-        .map_err(err_400)?;
+        .map_err(job_err)?;
     Ok(Json(relativize_export_result(res)))
 }
 
@@ -524,12 +584,17 @@ pub struct RecentProject {
 }
 
 pub async fn read_autosave() -> Json<Option<String>> {
-    let p = autosave_path();
-    if p.is_file() {
-        Json(fs::read_to_string(&p).ok())
-    } else {
-        Json(None)
-    }
+    let txt = crate::core::session::spawn_blocking_in_session(|| {
+        let p = autosave_path();
+        if p.is_file() {
+            fs::read_to_string(&p).ok()
+        } else {
+            None
+        }
+    })
+    .await
+    .unwrap_or(None);
+    Json(txt)
 }
 
 #[derive(Deserialize)]
@@ -556,7 +621,10 @@ pub async fn write_autosave(Json(req): Json<JsonBody>) -> Result<Json<serde_json
 }
 
 pub async fn clear_autosave() -> Json<serde_json::Value> {
-    let _ = fs::remove_file(autosave_path());
+    let _ = crate::core::session::spawn_blocking_in_session(|| {
+        let _ = fs::remove_file(autosave_path());
+    })
+    .await;
     Json(serde_json::json!({ "ok": true }))
 }
 
@@ -574,15 +642,30 @@ fn save_recents_list(list: &[RecentProject]) {
     }
 }
 
+fn upsert_recent_locked(rel: String, name: String, updated_at: u64) -> Vec<RecentProject> {
+    let _guard = recents_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut list = load_recents_list();
+    list.retain(|r| r.path != rel);
+    list.insert(0, RecentProject { path: rel, name, updated_at });
+    list.truncate(12);
+    save_recents_list(&list);
+    list
+}
+
 pub async fn list_recents() -> Json<Vec<RecentProject>> {
-    let list: Vec<RecentProject> = load_recents_list()
-        .into_iter()
-        .filter(|r| {
-            resolve_in_subdir_with_exts(&r.path, &projects_dir(), &[".dory.json", ".json"], "el proyecto")
-                .map(|c| c.is_file())
-                .unwrap_or(false)
-        })
-        .collect();
+    let list = crate::core::session::spawn_blocking_in_session(|| {
+        let _guard = recents_lock().lock().unwrap_or_else(|e| e.into_inner());
+        load_recents_list()
+            .into_iter()
+            .filter(|r| {
+                resolve_in_subdir_with_exts(&r.path, &projects_dir(), &[".dory.json", ".json"], "el proyecto")
+                    .map(|c| c.is_file())
+                    .unwrap_or(false)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
     Json(list)
 }
 
@@ -640,11 +723,7 @@ pub async fn save_project(Json(req): Json<SaveProjectReq>) -> Result<Json<String
             .strip_suffix(".dory.json")
             .unwrap_or(raw_name)
             .to_string();
-        let mut list = load_recents_list();
-        list.retain(|r| r.path != rel);
-        list.insert(0, RecentProject { path: rel.clone(), name, updated_at: now });
-        list.truncate(12);
-        save_recents_list(&list);
+        upsert_recent_locked(rel.clone(), name, now);
         Ok(rel)
     })
     .await
@@ -654,18 +733,23 @@ pub async fn save_project(Json(req): Json<SaveProjectReq>) -> Result<Json<String
 }
 
 pub async fn open_project(Json(req): Json<PathReq>) -> Result<Json<String>, (StatusCode, String)> {
-    let canon = resolve_in_subdir_with_exts(&req.path, &projects_dir(), &[".dory.json", ".json"], "el proyecto")?;
-    if canon
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("_recents.json"))
-    {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "No se puede abrir un archivo interno de sesión.".to_string(),
-        ));
-    }
-    let txt = fs::read_to_string(&canon).map_err(|e| err_400(format!("Error abriendo proyecto: {e}")))?;
+    let path_str = req.path;
+    let txt = crate::core::session::spawn_blocking_in_session(move || -> Result<String, (StatusCode, String)> {
+        let canon = resolve_in_subdir_with_exts(&path_str, &projects_dir(), &[".dory.json", ".json"], "el proyecto")?;
+        if canon
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("_recents.json"))
+        {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "No se puede abrir un archivo interno de sesión.".to_string(),
+            ));
+        }
+        fs::read_to_string(&canon).map_err(|e| err_400(format!("Error abriendo proyecto: {e}")))
+    })
+    .await
+    .map_err(|e| err_400(e.to_string()))??;
     Ok(Json(txt))
 }
 
@@ -676,24 +760,46 @@ pub struct RecordRecentReq {
 }
 
 pub async fn record_recent(Json(req): Json<RecordRecentReq>) -> Json<Vec<RecentProject>> {
-    let Ok(canon) = resolve_in_subdir_with_exts(&req.path, &projects_dir(), &[".dory.json", ".json"], "el proyecto") else {
-        return Json(load_recents_list());
-    };
-    if is_internal_project_file(&canon) {
-        return Json(load_recents_list());
-    }
-    let rel = to_relative_key(&canon);
-    let safe_name = sanitize_filename_stem(&req.name, "Proyecto");
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let mut list = load_recents_list();
-    list.retain(|r| r.path != rel);
-    list.insert(0, RecentProject { path: rel, name: safe_name, updated_at: now });
-    list.truncate(12);
-    save_recents_list(&list);
+    let list = crate::core::session::spawn_blocking_in_session(move || {
+        let Ok(canon) = resolve_in_subdir_with_exts(&req.path, &projects_dir(), &[".dory.json", ".json"], "el proyecto") else {
+            let _guard = recents_lock().lock().unwrap_or_else(|e| e.into_inner());
+            return load_recents_list();
+        };
+        if is_internal_project_file(&canon) {
+            let _guard = recents_lock().lock().unwrap_or_else(|e| e.into_inner());
+            return load_recents_list();
+        }
+        let rel = to_relative_key(&canon);
+        let safe_name = sanitize_filename_stem(&req.name, "Proyecto");
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        upsert_recent_locked(rel, safe_name, now)
+    })
+    .await
+    .unwrap_or_default();
     Json(list)
+}
+
+pub async fn delete_project(Json(req): Json<PathReq>) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let path_str = req.path;
+    crate::core::session::spawn_blocking_in_session(move || -> Result<(), (StatusCode, String)> {
+        let canon = resolve_in_subdir_with_exts(&path_str, &projects_dir(), &[".dory.json", ".json"], "el proyecto")?;
+        if is_internal_project_file(&canon) {
+            return Err((StatusCode::FORBIDDEN, "No se puede borrar un archivo interno de sesión.".to_string()));
+        }
+        let rel = to_relative_key(&canon);
+        fs::remove_file(&canon).map_err(|e| err_400(format!("Error eliminando proyecto: {e}")))?;
+        let _guard = recents_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let mut list = load_recents_list();
+        list.retain(|r| r.path != rel);
+        save_recents_list(&list);
+        Ok(())
+    })
+    .await
+    .map_err(|e| err_400(e.to_string()))??;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 // ── AI Engines (Whisper, OpenCV Auto-Reframe, ONNX U2Net Bg Remove) ─────────
@@ -745,7 +851,7 @@ fn default_es() -> String { "es".to_string() }
 
 pub async fn auto_subtitles_batch(
     Json(req): Json<AutoSubsReq>,
-) -> Result<Json<Vec<crate::studio::studio_whisper::WhisperClipResult>>, (StatusCode, String)> {
+) -> Result<Json<Vec<crate::studio::studio_whisper::WhisperClipResult>>, JobHttpError> {
     let mut clips = Vec::with_capacity(req.clips.len());
     for mut c in req.clips {
         let canon = resolve_sandboxed_path(&c.path).map_err(err_400)?;
@@ -758,7 +864,7 @@ pub async fn auto_subtitles_batch(
         req.max_words,
     )
     .await
-    .map_err(err_400)?;
+    .map_err(job_err)?;
     Ok(Json(res))
 }
 
@@ -782,7 +888,7 @@ fn default_one_f64() -> f64 { 1.0 }
 
 pub async fn reframe_faces(
     Json(req): Json<ReframeReq>,
-) -> Result<Json<Vec<crate::studio::studio_reframe::ReframePoint>>, (StatusCode, String)> {
+) -> Result<Json<Vec<crate::studio::studio_reframe::ReframePoint>>, JobHttpError> {
     let canon = resolve_sandboxed_path(&req.path).map_err(err_400)?;
     let res = crate::studio::studio_reframe::auto_reframe_faces(
         canon.to_string_lossy().to_string(),
@@ -797,7 +903,7 @@ pub async fn reframe_faces(
         req.flip_h,
     )
     .await
-    .map_err(err_400)?;
+    .map_err(job_err)?;
     Ok(Json(res))
 }
 
@@ -814,7 +920,7 @@ pub struct BgRemoveReq {
 
 pub async fn bg_remove(
     Json(req): Json<BgRemoveReq>,
-) -> Result<Json<crate::studio::studio_bgremove::BgRemoveResult>, (StatusCode, String)> {
+) -> Result<Json<crate::studio::studio_bgremove::BgRemoveResult>, JobHttpError> {
     let canon = resolve_sandboxed_path(&req.path).map_err(err_400)?;
     let mut res = crate::studio::studio_bgremove::remove_clip_background(
         canon.to_string_lossy().to_string(),
@@ -823,7 +929,24 @@ pub async fn bg_remove(
         req.source_duration,
     )
     .await
-    .map_err(err_400)?;
+    .map_err(job_err)?;
     res.mask_path = to_relative_key(Path::new(&res.mask_path));
     Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BgCleanupReq {
+    pub keep_paths: Vec<String>,
+}
+
+pub async fn bg_cleanup(
+    Json(req): Json<BgCleanupReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let removed = crate::core::session::spawn_blocking_in_session(move || {
+        crate::studio::studio_bgremove::cleanup_orphan_bg_masks(&req.keep_paths)
+    })
+    .await
+    .map_err(|e| err_400(e.to_string()))?;
+    Ok(Json(serde_json::json!({ "removed": removed })))
 }

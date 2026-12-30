@@ -246,6 +246,10 @@ pub struct StudioClip {
     pub has_embedded_audio: bool,
     #[serde(default)]
     pub is_voice: bool,
+    #[serde(default)]
+    pub is_sfx: bool,
+    #[serde(default)]
+    pub audio_role: Option<String>,
     #[serde(default = "default_one")]
     pub scale: f64,
     #[serde(default = "default_half")]
@@ -339,6 +343,21 @@ fn default_fps_mode() -> String { "original".to_string() }
 fn default_green() -> String { "#00FF00".to_string() }
 fn default_sim() -> f64 { 0.22 }
 fn default_blend() -> f64 { 0.08 }
+
+impl StudioClip {
+    /// Classifies SFX audio clips using explicit metadata first, with legacy `"SFX ·"` name fallback.
+    pub fn is_sfx_clip(&self) -> bool {
+        if self.kind != "audio" {
+            return false;
+        }
+        self.is_sfx
+            || self
+                .audio_role
+                .as_deref()
+                .is_some_and(|r| r.eq_ignore_ascii_case("sfx"))
+            || self.name.starts_with("SFX ·")
+    }
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]

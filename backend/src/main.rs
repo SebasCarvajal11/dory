@@ -47,7 +47,14 @@ async fn main() {
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::list(allowed_origins))
         .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
-        .allow_headers([header::CONTENT_TYPE, header::RANGE, header::HeaderName::from_static("x-file-ext")])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::RANGE,
+            header::HeaderName::from_static("x-file-ext"),
+            header::HeaderName::from_static("x-upload-id"),
+            header::HeaderName::from_static("x-chunk-index"),
+            header::HeaderName::from_static("x-chunk-total"),
+        ])
         .allow_credentials(true);
 
     let max_upload = core::session::max_upload_bytes() as usize;
@@ -67,6 +74,12 @@ async fn main() {
             "/media/upload",
             post(routes::media::upload_media).layer(DefaultBodyLimit::max(max_upload + 4 * 1024 * 1024)),
         )
+        .route(
+            "/media/upload/chunk",
+            post(routes::media::upload_media_chunk).layer(DefaultBodyLimit::max(24 * 1024 * 1024)),
+        )
+        .route("/media/upload/complete", post(routes::media::complete_media_chunk_upload))
+        .route("/media/precheck", post(routes::media::precheck_media))
         .route(
             "/media/voiceover",
             post(routes::media::upload_voiceover).layer(DefaultBodyLimit::max(max_voice)),
@@ -105,17 +118,20 @@ async fn main() {
         .route("/studio/projects/recents", get(routes::studio::list_recents).post(routes::studio::record_recent))
         .route("/studio/projects/save", post(routes::studio::save_project))
         .route("/studio/projects/open", post(routes::studio::open_project))
+        .route("/studio/projects/delete", post(routes::studio::delete_project))
         // Studio AI engines (Whisper + MDX-Net Vocals, OpenCV Auto-Reframe, ONNX U2Net Bg Remove)
         .route("/studio/ai/status", get(routes::studio::ai_status))
         .route("/studio/subtitles/auto", post(routes::studio::auto_subtitles_batch))
         .route("/studio/reframe/faces", post(routes::studio::reframe_faces))
         .route("/studio/bg/remove", post(routes::studio::bg_remove))
+        .route("/studio/bg/cleanup", post(routes::studio::bg_cleanup))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .layer(middleware::from_fn(core::session::session_middleware));
 
     let app = Router::new()
         .nest("/api", api)
         .fallback_service(ServeDir::new(&static_dir).not_found_service(ServeFile::new(index_file)))
+        .layer(middleware::from_fn(core::session::security_headers_middleware))
         .layer(cors)
         .layer(TraceLayer::new_for_http());
 

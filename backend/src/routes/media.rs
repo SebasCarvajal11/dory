@@ -11,16 +11,18 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Extension;
 use axum::Json;
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 
-use crate::core::exec::{resolve_sandboxed_path, to_relative_key, uploads_dir};
+use crate::core::exec::{cache_dir, resolve_sandboxed_path, to_relative_key, uploads_dir};
 use crate::core::job_control::{sanitize_filename_stem, unique_output_path, unique_stamp};
 use crate::core::session::{
     check_storage_budget_async, current_sid, max_upload_bytes, max_voiceover_bytes,
     spawn_blocking_in_session, try_acquire_probe_permit, try_acquire_upload_slot, ClientIp,
 };
+use crate::core::sha256::sha256_file_head_hex;
 use crate::studio::editor_extras::probe_video_info_sync;
 
 #[derive(Serialize)]
@@ -135,6 +137,405 @@ fn detect_kind(ext: &str) -> &'static str {
     }
 }
 
+/// Validates leading magic bytes so clearly spoofed files (HTML, scripts, executables)
+/// renamed with a media extension are rejected before reaching FFmpeg or Python.
+fn check_magic_bytes(head: &[u8], kind: &str) -> Result<(), &'static str> {
+    if head.is_empty() {
+        return Err("El archivo está vacío.");
+    }
+    // Reject obvious executables / scripts regardless of claimed extension
+    if head.starts_with(b"\x7fELF")
+        || head.starts_with(b"MZ")
+        || head.starts_with(b"#!")
+        || head.starts_with(b"<!DOCTYPE")
+        || head.starts_with(b"<!doctype")
+        || head.starts_with(b"<html")
+        || head.starts_with(b"<HTML")
+        || head.starts_with(b"<script")
+        || head.starts_with(b"<?php")
+    {
+        return Err("El contenido del archivo no coincide con un archivo multimedia válido.");
+    }
+    match kind {
+        "image" => {
+            let is_png = head.starts_with(b"\x89PNG\r\n\x1a\n");
+            let is_jpg = head.len() >= 3 && head[0] == 0xff && head[1] == 0xd8 && head[2] == 0xff;
+            let is_gif = head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a");
+            let is_webp = head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP";
+            let is_bmp = head.starts_with(b"BM");
+            let is_heif = head.len() >= 12 && &head[4..8] == b"ftyp";
+            if is_png || is_jpg || is_gif || is_webp || is_bmp || is_heif {
+                Ok(())
+            } else {
+                Err("La imagen está dañada o su formato no coincide con la extensión.")
+            }
+        }
+        "video" => {
+            let is_isobmff = head.len() >= 8 && (&head[4..8] == b"ftyp" || &head[4..8] == b"moov" || &head[4..8] == b"mdat" || &head[4..8] == b"wide");
+            let is_ebml = head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]);
+            let is_avi = head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"AVI ";
+            let is_ts = head[0] == 0x47;
+            if is_isobmff || is_ebml || is_avi || is_ts || head.len() < 12 {
+                Ok(())
+            } else {
+                Err("El archivo de video está dañado o su formato no es válido.")
+            }
+        }
+        "audio" => {
+            let is_id3 = head.starts_with(b"ID3");
+            let is_mp3_sync = head.len() >= 2 && head[0] == 0xff && (head[1] & 0xe0) == 0xe0;
+            let is_wav = head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WAVE";
+            let is_flac = head.starts_with(b"fLaC");
+            let is_ogg = head.starts_with(b"OggS");
+            let is_m4a = head.len() >= 8 && &head[4..8] == b"ftyp";
+            let is_webm = head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]);
+            if is_id3 || is_mp3_sync || is_wav || is_flac || is_ogg || is_m4a || is_webm || head.len() < 12 {
+                Ok(())
+            } else {
+                Err("El archivo de audio está dañado o su formato no es válido.")
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_file_magic_and_probe(path: &Path, kind: &str) -> Result<(), (StatusCode, String)> {
+    use std::io::Read;
+    let mut f = fs::File::open(path)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error leyendo archivo: {e}")))?;
+    let mut head = [0u8; 64];
+    let n = f.read(&mut head).unwrap_or(0);
+    check_magic_bytes(&head[..n], kind)
+        .map_err(|msg| (StatusCode::UNSUPPORTED_MEDIA_TYPE, msg.to_string()))?;
+    // Verify container integrity with ffprobe when available for video/audio
+    if matches!(kind, "video" | "audio") && crate::core::ffmpeg_bin::find_ffprobe().is_some() {
+        let path_str = path.to_string_lossy().to_string();
+        if let Err(err) = probe_video_info_sync(&path_str) {
+            return Err((
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                format!("No se pudo validar el archivo multimedia: {err}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Fast pre-upload duplicate check: matches by sanitized stem + extension + exact sizeBytes,
+/// and optionally verifies partial SHA-256 of the first 2 MiB.
+pub const PRECHECK_HEAD_BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrecheckReq {
+    pub name: String,
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub head_sha256: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrecheckResp {
+    pub exists: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub existing: Option<UploadedMedia>,
+}
+
+pub async fn precheck_media(
+    Json(req): Json<PrecheckReq>,
+) -> Result<Json<PrecheckResp>, (StatusCode, String)> {
+    let raw_name = req
+        .name
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("")
+        .to_string();
+    let p = Path::new(&raw_name);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("media");
+    let ext = p
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !is_allowed_extension(&ext) || req.size_bytes == 0 {
+        return Ok(Json(PrecheckResp {
+            exists: false,
+            existing: None,
+        }));
+    }
+    let safe_stem = sanitize_filename_stem(stem, "media");
+    let size_bytes = req.size_bytes;
+    let head_sha = req.head_sha256.map(|s| s.trim().to_ascii_lowercase());
+    let dir = uploads_dir();
+
+    let found = spawn_blocking_in_session(move || {
+        let clean_ext = ext.trim_start_matches('.');
+        let mut candidates = vec![dir.join(format!("{safe_stem}.{clean_ext}"))];
+        let prefix = format!("{safe_stem}_");
+        let suffix = format!(".{clean_ext}");
+        if let Ok(entries) = fs::read_dir(&dir) {
+            let mut numbered = Vec::new();
+            for e in entries.filter_map(Result::ok) {
+                let ep = e.path();
+                if !ep.is_file() {
+                    continue;
+                }
+                let Some(fname) = ep.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if let Some(mid) = fname.strip_prefix(&prefix).and_then(|s| s.strip_suffix(&suffix)) {
+                    if !mid.is_empty() && mid.bytes().all(|b| b.is_ascii_digit()) {
+                        numbered.push(ep);
+                    }
+                }
+            }
+            numbered.sort();
+            candidates.extend(numbered);
+        }
+        for cand in candidates {
+            let Ok(meta) = fs::metadata(&cand) else {
+                continue;
+            };
+            if !meta.is_file() || meta.len() != size_bytes {
+                continue;
+            }
+            if let Some(ref want_hash) = head_sha {
+                if want_hash.len() == 64 {
+                    let Ok(got) = sha256_file_head_hex(&cand, PRECHECK_HEAD_BYTES) else {
+                        continue;
+                    };
+                    if &got != want_hash {
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
+            } else {
+                // Without a content hash, never falsely deduplicate a file that could have different bytes
+                continue;
+            }
+            let rel = to_relative_key(&cand);
+            let name = cand
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&raw_name)
+                .to_string();
+            let url = format!("/api/media/file?path={}", encode_query(&rel));
+            return Some(UploadedMedia {
+                path: rel,
+                url,
+                name,
+                original_name: Some(raw_name),
+                size_bytes,
+                kind: detect_kind(&ext).to_string(),
+                deduplicated: true,
+            });
+        }
+        None
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok(Json(PrecheckResp {
+        exists: found.is_some(),
+        existing: found,
+    }))
+}
+
+fn is_valid_upload_id(id: &str) -> bool {
+    (8..=64).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Accepts a raw binary chunk for resumable large uploads (50-500 MB over flaky Wi-Fi).
+pub async fn upload_media_chunk(
+    Extension(ClientIp(ip)): Extension<ClientIp>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let _slot = try_acquire_upload_slot(&ip)?;
+    let sid = current_sid().ok_or_else(|| (StatusCode::BAD_REQUEST, "Sesión no inicializada.".to_string()))?;
+    let upload_id = headers
+        .get("x-upload-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| is_valid_upload_id(s))
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "Identificador de subida inválido.".to_string()))?
+        .to_string();
+    let index: u32 = headers
+        .get("x-chunk-index")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse().ok())
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "Índice de fragmento inválido.".to_string()))?;
+    let total_chunks: u32 = headers
+        .get("x-chunk-total")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse().ok())
+        .filter(|&n: &u32| n >= 1 && n <= 2000)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "Total de fragmentos inválido.".to_string()))?;
+    if index >= total_chunks {
+        return Err((StatusCode::BAD_REQUEST, "Índice fuera de rango.".to_string()));
+    }
+
+    let chunk_dir = uploads_dir().join(".chunks").join(&upload_id);
+    tokio::fs::create_dir_all(&chunk_dir)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error preparando subida: {e}")))?;
+    let part_path = chunk_dir.join(format!("{index:06}.part"));
+    let mut guard = PartialFileGuard {
+        path: part_path.clone(),
+        committed: false,
+    };
+
+    check_storage_budget_async(sid, 0).await?;
+
+    let mut file = tokio::fs::File::create(&part_path)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error creando fragmento: {e}")))?;
+    let mut stream = body.into_data_stream();
+    let mut written = 0u64;
+    let max_chunk_bytes = 24 * 1024 * 1024u64;
+    while let Some(item) = stream.next().await {
+        let bytes = item.map_err(|e| (StatusCode::BAD_REQUEST, format!("Error leyendo fragmento: {e}")))?;
+        written = written.saturating_add(bytes.len() as u64);
+        if written > max_chunk_bytes {
+            return Err((StatusCode::PAYLOAD_TOO_LARGE, "Fragmento demasiado grande.".to_string()));
+        }
+        file.write_all(&bytes)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error escribiendo fragmento: {e}")))?;
+    }
+    file.flush()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error finalizando fragmento: {e}")))?;
+    guard.committed = true;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "uploadId": upload_id,
+        "index": index,
+        "bytes": written,
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompleteChunkUploadReq {
+    pub upload_id: String,
+    pub file_name: String,
+    pub total_chunks: u32,
+}
+
+pub async fn complete_media_chunk_upload(
+    Json(req): Json<CompleteChunkUploadReq>,
+) -> Result<Json<UploadedMedia>, (StatusCode, String)> {
+    if !is_valid_upload_id(&req.upload_id) || req.total_chunks == 0 || req.total_chunks > 2000 {
+        return Err((StatusCode::BAD_REQUEST, "Parámetros de subida inválidos.".to_string()));
+    }
+    let sid = current_sid().ok_or_else(|| (StatusCode::BAD_REQUEST, "Sesión no inicializada.".to_string()))?;
+    let orig_name = req
+        .file_name
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("archivo.mp4")
+        .to_string();
+    let p = Path::new(&orig_name);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("media");
+    let ext = p
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !is_allowed_extension(&ext) {
+        return Err((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            format!("Tipo de archivo no permitido (.{ext})."),
+        ));
+    }
+    let kind = detect_kind(&ext).to_string();
+    let kind_ret = kind.clone();
+    let safe_stem = sanitize_filename_stem(stem, "media");
+    let dir = uploads_dir();
+    let chunk_dir = dir.join(".chunks").join(&req.upload_id);
+    let max_file = max_upload_bytes();
+
+    check_storage_budget_async(sid, 0).await?;
+
+    let (final_dest, total_bytes, deduplicated) = spawn_blocking_in_session(move || -> Result<(std::path::PathBuf, u64, bool), (StatusCode, String)> {
+        use std::io::{Read, Write};
+        let tmp_dest = dir.join(format!(".upload_{}.{}.part", unique_stamp(), ext));
+        let mut out = fs::File::create(&tmp_dest)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error creando archivo final: {e}")))?;
+        let mut total = 0u64;
+        let mut buf = [0u8; 64 * 1024];
+        for i in 0..req.total_chunks {
+            let part = chunk_dir.join(format!("{i:06}.part"));
+            if !part.is_file() {
+                drop(out);
+                let _ = fs::remove_file(&tmp_dest);
+                return Err((StatusCode::BAD_REQUEST, format!("Falta el fragmento {i}.")));
+            }
+            let mut pf = fs::File::open(&part)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error abriendo fragmento {i}: {e}")))?;
+            loop {
+                let n = pf.read(&mut buf).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                if n == 0 {
+                    break;
+                }
+                total = total.saturating_add(n as u64);
+                if total > max_file {
+                    drop(out);
+                    let _ = fs::remove_file(&tmp_dest);
+                    let _ = fs::remove_dir_all(&chunk_dir);
+                    return Err((
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        format!("El archivo supera el límite máximo de {} MB.", max_file / (1024 * 1024)),
+                    ));
+                }
+                out.write_all(&buf[..n])
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            }
+        }
+        out.flush().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        drop(out);
+        let _ = fs::remove_dir_all(&chunk_dir);
+
+        if let Err(err) = validate_file_magic_and_probe(&tmp_dest, &kind) {
+            let _ = fs::remove_file(&tmp_dest);
+            return Err(err);
+        }
+        if let Some(existing) = find_identical_upload(&dir, &safe_stem, &ext, total, &tmp_dest) {
+            let _ = fs::remove_file(&tmp_dest);
+            return Ok((existing, total, true));
+        }
+        let target = unique_output_path(&dir, &safe_stem, &ext);
+        fs::rename(&tmp_dest, &target)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error guardando archivo: {e}")))?;
+        Ok((target, total, false))
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+
+    let rel = to_relative_key(&final_dest);
+    let name = final_dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&orig_name)
+        .to_string();
+    let url = format!("/api/media/file?path={}", encode_query(&rel));
+    Ok(Json(UploadedMedia {
+        path: rel,
+        url,
+        name,
+        original_name: Some(orig_name),
+        size_bytes: total_bytes,
+        kind: kind_ret,
+        deduplicated,
+    }))
+}
+
 struct PartialFileGuard {
     path: std::path::PathBuf,
     committed: bool,
@@ -238,13 +639,14 @@ pub async fn upload_media(
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error finalizando archivo: {e}")))?;
         drop(file);
 
-        // Deduplicate byte-identical uploads with the same sanitized stem & extension
-        // so re-uploading never creates redundant `_1.mp4` copies on disk.
+        // Validate magic bytes & container integrity before committing to uploads/
+        let kind_for_check = detect_kind(&ext).to_string();
         let dir_clone = dir.clone();
         let stem_clone = safe_stem.clone();
         let ext_clone = ext.clone();
         let tmp_clone = tmp_dest.clone();
-        let (final_dest, deduplicated) = spawn_blocking_in_session(move || -> Result<(std::path::PathBuf, bool), String> {
+        let (final_dest, deduplicated) = spawn_blocking_in_session(move || -> Result<(std::path::PathBuf, bool), (StatusCode, String)> {
+            validate_file_magic_and_probe(&tmp_clone, &kind_for_check)?;
             // Serialize dedup + unique path allocation + rename per upload directory
             // so concurrent uploads in the same session never overwrite or duplicate each other
             // without blocking unrelated sessions during byte comparison.
@@ -265,12 +667,11 @@ pub async fn upload_media(
                 return Ok((existing, true));
             }
             let target = unique_output_path(&dir_clone, &stem_clone, &ext_clone);
-            fs::rename(&tmp_clone, &target).map_err(|e| format!("Error guardando archivo: {e}"))?;
+            fs::rename(&tmp_clone, &target).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error guardando archivo: {e}")))?;
             Ok((target, false))
         })
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
         guard.committed = true;
 
         let rel = to_relative_key(&final_dest);
@@ -655,11 +1056,14 @@ pub struct ExistsReq {
 }
 
 pub async fn check_files_exist(Json(req): Json<ExistsReq>) -> Json<Vec<String>> {
-    let existing = req
-        .paths
-        .into_iter()
-        .filter(|p| resolve_sandboxed_path(p).map(|c| c.is_file()).unwrap_or(false))
-        .collect::<Vec<_>>();
+    let existing = spawn_blocking_in_session(move || {
+        req.paths
+            .into_iter()
+            .filter(|p| resolve_sandboxed_path(p).map(|c| c.is_file()).unwrap_or(false))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
     Json(existing)
 }
 
@@ -669,13 +1073,19 @@ pub struct PathReq {
 }
 
 pub async fn get_file_mtime(Json(req): Json<PathReq>) -> Result<Json<u64>, (StatusCode, String)> {
-    let canon = resolve_sandboxed_path(&req.path).map_err(|e| (StatusCode::NOT_FOUND, e))?;
-    let mtime = fs::metadata(&canon)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let path_str = req.path;
+    let mtime = spawn_blocking_in_session(move || -> Result<u64, (StatusCode, String)> {
+        let canon = resolve_sandboxed_path(&path_str).map_err(|e| (StatusCode::NOT_FOUND, e))?;
+        let mtime = fs::metadata(&canon)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        Ok(mtime)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     Ok(Json(mtime))
 }
 
@@ -699,13 +1109,19 @@ pub async fn delete_media(Json(req): Json<PathReq>) -> Result<Json<serde_json::V
             format!("Hay un trabajo activo ({job}). Espera a que termine o cancélalo antes de eliminar archivos."),
         ));
     }
-    let canon = resolve_sandboxed_path(&req.path).map_err(|e| (StatusCode::NOT_FOUND, e))?;
-    let up = fs::canonicalize(uploads_dir()).unwrap_or_else(|_| uploads_dir());
-    if !canon.starts_with(&up) {
-        return Err((StatusCode::FORBIDDEN, "Solo se pueden borrar archivos subidos.".to_string()));
-    }
-    fs::remove_file(&canon)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("No se pudo eliminar: {e}")))?;
+    let path_str = req.path;
+    spawn_blocking_in_session(move || -> Result<(), (StatusCode, String)> {
+        let canon = resolve_sandboxed_path(&path_str).map_err(|e| (StatusCode::NOT_FOUND, e))?;
+        let up = fs::canonicalize(uploads_dir()).unwrap_or_else(|_| uploads_dir());
+        if !canon.starts_with(&up) {
+            return Err((StatusCode::FORBIDDEN, "Solo se pueden borrar archivos subidos.".to_string()));
+        }
+        fs::remove_file(&canon)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("No se pudo eliminar: {e}")))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -725,21 +1141,13 @@ pub async fn probe_media(Json(req): Json<PathReq>) -> Result<Json<crate::core::m
 pub async fn upload_voiceover(
     Extension(ClientIp(ip)): Extension<ClientIp>,
     headers: HeaderMap,
-    body: axum::body::Bytes,
+    body: Body,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let _slot = try_acquire_upload_slot(&ip)?;
     let sid = current_sid().ok_or_else(|| (StatusCode::BAD_REQUEST, "Sesión no inicializada.".to_string()))?;
     let max_voice = max_voiceover_bytes();
-    if body.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "Audio vacío.".to_string()));
-    }
-    if body.len() as u64 > max_voice {
-        return Err((
-            StatusCode::PAYLOAD_TOO_LARGE,
-            format!("La grabación supera el límite de {} MB.", max_voice / (1024 * 1024)),
-        ));
-    }
-    check_storage_budget_async(sid, body.len() as u64).await?;
+    check_storage_budget_async(sid.clone(), 0).await?;
+
     let ext_hint = headers
         .get("x-file-ext")
         .and_then(|v| v.to_str().ok())
@@ -758,7 +1166,42 @@ pub async fn upload_voiceover(
             }
         })
         .unwrap_or_else(|| "webm".to_string());
-    let saved = crate::studio::studio_media::save_voiceover_file(body.to_vec(), ext_hint)
+
+    let raw_path = cache_dir().join(format!("voice_{}.{ext_hint}", unique_stamp()));
+    let mut guard = PartialFileGuard {
+        path: raw_path.clone(),
+        committed: false,
+    };
+    let mut file = tokio::fs::File::create(&raw_path)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error creando audio temporal: {e}")))?;
+
+    let mut stream = body.into_data_stream();
+    let mut total = 0u64;
+    while let Some(item) = stream.next().await {
+        let chunk = item.map_err(|e| (StatusCode::BAD_REQUEST, format!("Error leyendo audio: {e}")))?;
+        total = total.saturating_add(chunk.len() as u64);
+        if total > max_voice {
+            return Err((
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("La grabación supera el límite de {} MB.", max_voice / (1024 * 1024)),
+            ));
+        }
+        file.write_all(&chunk)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error escribiendo audio: {e}")))?;
+    }
+    if total == 0 {
+        return Err((StatusCode::BAD_REQUEST, "Audio vacío.".to_string()));
+    }
+    file.flush()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error finalizando audio: {e}")))?;
+    drop(file);
+
+    check_storage_budget_async(sid, total).await?;
+    guard.committed = true;
+    let saved = crate::studio::studio_media::save_voiceover_from_path(raw_path)
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let rel = to_relative_key(Path::new(&saved));
@@ -884,5 +1327,22 @@ mod tests {
         assert_eq!(find_identical_upload(&dir, "other", "mp4", 13, &tmp_match_base), None);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn magic_bytes_reject_spoofed_media_and_accept_valid_headers() {
+        assert!(check_magic_bytes(b"\x89PNG\r\n\x1a\n0000", "image").is_ok());
+        assert!(check_magic_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF", "image").is_ok());
+        assert!(check_magic_bytes(b"RIFF\x10\x00\x00\x00WEBP", "image").is_ok());
+        assert!(check_magic_bytes(b"\x00\x00\x00\x18ftypmp42", "video").is_ok());
+        assert!(check_magic_bytes(&[0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0, 0, 0, 0, 0], "video").is_ok());
+        assert!(check_magic_bytes(b"ID3\x04\x00\x00\x00\x00\x00\x00\x00\x00", "audio").is_ok());
+        assert!(check_magic_bytes(b"fLaC\x00\x00\x00\x22\x00\x00\x00\x00", "audio").is_ok());
+
+        // Spoofed scripts/executables must be rejected
+        assert!(check_magic_bytes(b"<!DOCTYPE html><html>", "video").is_err());
+        assert!(check_magic_bytes(b"\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00", "video").is_err());
+        assert!(check_magic_bytes(b"#!/bin/sh\nrm -rf /", "audio").is_err());
+        assert!(check_magic_bytes(b"not-a-real-image-data", "image").is_err());
     }
 }

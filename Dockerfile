@@ -38,14 +38,16 @@ RUN python3 -m venv /opt/venv \
 
 # Pre-download lightweight U2Netp ONNX model (~4.5 MB) for instant background removal
 # and Kim_Vocal_2.onnx (~64 MB) for CapCut-grade vocal separation before Whisper subtitles.
-# Fail the build explicitly if downloads fail or are truncated instead of masking with `|| true`.
+# Verify exact SHA-256 digests so tampered or truncated downloads fail the build immediately.
 RUN mkdir -p /opt/models \
   && curl -fsSL --retry 3 --retry-delay 2 -o /opt/models/u2netp.onnx \
      "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx" \
-  && test -s /opt/models/u2netp.onnx \
   && curl -fsSL -L --retry 3 --retry-delay 2 -o /opt/models/Kim_Vocal_2.onnx \
      "https://huggingface.co/Blane187/all_public_uvr_models/resolve/main/Kim_Vocal_2.onnx" \
-  && test -s /opt/models/Kim_Vocal_2.onnx
+  && printf '%s  %s\n' \
+     "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8" "/opt/models/u2netp.onnx" \
+     "ce74ef3b6a6024ce44211a07be9cf8bc6d87728cc852a68ab34eb8e58cde9c8b" "/opt/models/Kim_Vocal_2.onnx" \
+     | sha256sum -c -
 
 RUN useradd -r -u 10001 -m -d /home/dory -s /usr/sbin/nologin dory
 
@@ -54,7 +56,7 @@ COPY --from=backend-builder /app/backend/target/release/dory-backend /usr/local/
 COPY --from=frontend-builder /app/frontend/dist /app/static
 
 RUN mkdir -p /data/sessions /data/cache/whisper \
-  && chown -R dory:dory /data /app /opt/models /opt/venv
+  && chown -R dory:dory /data
 
 ENV DORY_PORT=8088 \
     DORY_DATA_DIR=/data \

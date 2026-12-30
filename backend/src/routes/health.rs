@@ -17,9 +17,9 @@ use crate::core::exec::{
 use crate::core::ffmpeg_bin::{ffmpeg_version, find_ffmpeg, find_ffprobe};
 use crate::core::job_control::cancel_active_job;
 use crate::core::session::{
-    current_sid, free_disk_bytes, global_sessions_used_bytes, max_global_bytes, max_session_bytes,
-    max_upload_bytes, session_ttl_secs, session_used_bytes, spawn_blocking_in_session,
-    try_acquire_sse_slot, ClientIp,
+    current_sid, free_disk_bytes, max_session_bytes, max_upload_bytes, min_free_disk_bytes,
+    session_ttl_secs, session_used_bytes, spawn_blocking_in_session, try_acquire_sse_slot,
+    ClientIp,
 };
 
 #[derive(Serialize)]
@@ -31,20 +31,46 @@ pub struct HealthResponse {
     pub ffmpeg_available: bool,
     pub ffprobe_available: bool,
     pub ffmpeg_version: Option<String>,
+    pub writable: bool,
+    pub disk_low: bool,
     pub active_job: Option<String>,
+}
+
+fn check_data_dir_writable() -> bool {
+    let probe = crate::core::exec::data_dir().join(".health_write_check");
+    match fs::write(&probe, b"ok") {
+        Ok(()) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 pub async fn health_check() -> Json<HealthResponse> {
     let ff = find_ffmpeg().is_some();
     let fp = find_ffprobe().is_some();
+    let ff_ver = if ff { ffmpeg_version() } else { None };
     let sid = current_sid();
+    let (writable, disk_low) = tokio::task::spawn_blocking(|| {
+        let w = check_data_dir_writable();
+        let low = free_disk_bytes()
+            .map(|free| free < min_free_disk_bytes())
+            .unwrap_or(false);
+        (w, low)
+    })
+    .await
+    .unwrap_or((false, false));
+    let status = if ff && writable && !disk_low { "ok" } else { "degraded" };
     Json(HealthResponse {
-        status: "ok",
+        status,
         service: "DORY Rust Backend",
         version: env!("CARGO_PKG_VERSION"),
         ffmpeg_available: ff,
         ffprobe_available: fp,
-        ffmpeg_version: if ff { ffmpeg_version() } else { None },
+        ffmpeg_version: ff_ver,
+        writable,
+        disk_low,
         active_job: current_heavy_job_for_session(&sid),
     })
 }
@@ -55,8 +81,6 @@ pub struct SessionInfoResponse {
     pub session_id: String,
     pub used_bytes: u64,
     pub max_session_bytes: u64,
-    pub global_used_bytes: u64,
-    pub max_global_bytes: u64,
     pub free_disk_bytes: Option<u64>,
     pub max_upload_bytes: u64,
     pub ttl_days: u64,
@@ -67,14 +91,11 @@ pub async fn session_info() -> Json<SessionInfoResponse> {
     let short = sid.chars().take(8).collect::<String>();
     let info = spawn_blocking_in_session(move || {
         let used_bytes = if sid.is_empty() { 0 } else { session_used_bytes(&sid) };
-        let global_used_bytes = global_sessions_used_bytes();
         let free = free_disk_bytes();
         SessionInfoResponse {
             session_id: short,
             used_bytes,
             max_session_bytes: max_session_bytes(),
-            global_used_bytes,
-            max_global_bytes: max_global_bytes(),
             free_disk_bytes: free,
             max_upload_bytes: max_upload_bytes(),
             ttl_days: session_ttl_secs() / 86_400,
@@ -85,8 +106,6 @@ pub async fn session_info() -> Json<SessionInfoResponse> {
         session_id: String::new(),
         used_bytes: 0,
         max_session_bytes: max_session_bytes(),
-        global_used_bytes: 0,
-        max_global_bytes: max_global_bytes(),
         free_disk_bytes: None,
         max_upload_bytes: max_upload_bytes(),
         ttl_days: session_ttl_secs() / 86_400,

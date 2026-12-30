@@ -16,9 +16,17 @@ pub struct CachedHardware {
 static HW_CACHE: OnceLock<CachedHardware> = OnceLock::new();
 
 pub fn cpu_thread_count() -> usize {
-    std::thread::available_parallelism()
+    let available = std::thread::available_parallelism()
         .map(|n| n.get())
-        .unwrap_or(2)
+        .unwrap_or(2);
+    if let Ok(raw) = std::env::var("DORY_MAX_THREADS") {
+        if let Ok(parsed) = raw.trim().parse::<usize>() {
+            if parsed >= 1 {
+                return parsed.min(available.max(1));
+            }
+        }
+    }
+    available
 }
 
 pub fn hw_caps(ffmpeg: &str) -> CachedHardware {

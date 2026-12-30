@@ -5,4 +5,5 @@ pub mod job_control;
 pub mod models;
 pub mod python_runtime;
 pub mod session;
+pub mod sha256;
 pub mod studio_models;

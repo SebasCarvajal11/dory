@@ -8,7 +8,8 @@ services:
     mem_limit: 8g
     memswap_limit: 8g
     cpus: 3.0
-    pids_limit: 256
+    pids_limit: 384
+    stop_grace_period: 30s
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -25,6 +26,8 @@ services:
       - DORY_DATA_DIR=/data
       - DORY_STATIC_DIR=/app/static
       - DORY_TRUST_PROXY=true
+      - DORY_MAX_THREADS=3
+      - DORY_ALLOWED_ORIGINS=http://155.248.207.47,http://localhost:5173,http://127.0.0.1:5173
       - DORY_MAX_UPLOAD_MB=500
       - DORY_MAX_VOICEOVER_MB=50
       - DORY_MAX_PROJECT_MB=10

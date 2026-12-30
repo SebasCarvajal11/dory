@@ -14,7 +14,7 @@ static EVENT_BUS: OnceLock<broadcast::Sender<SseEvent>> = OnceLock::new();
 
 pub fn event_tx() -> &'static broadcast::Sender<SseEvent> {
     EVENT_BUS.get_or_init(|| {
-        let (tx, _) = broadcast::channel(128);
+        let (tx, _) = broadcast::channel(1024);
         tx
     })
 }

@@ -14,6 +14,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 
 /// Creates a Command that hides console windows on Windows and behaves cleanly on Unix.
+#[cfg_attr(not(windows), allow(unused_mut))]
 pub fn silent_command(program: &str) -> Command {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
@@ -21,7 +22,7 @@ pub fn silent_command(program: &str) -> Command {
     cmd
 }
 
-/// Creates a Command for heavy FFmpeg jobs so the web server stays responsive.
+/// Creates a Command for heavy FFmpeg/Python jobs so the web server stays responsive.
 pub fn low_priority_command(program: &str) -> Command {
     #[cfg(windows)]
     {
@@ -31,8 +32,15 @@ pub fn low_priority_command(program: &str) -> Command {
     }
     #[cfg(not(windows))]
     {
-        let mut cmd = Command::new(program);
-        cmd.env("OMP_NUM_THREADS", "2");
+        let threads = crate::core::hw_caps::cpu_thread_count().max(1);
+        let mut cmd = if Path::new("/usr/bin/nice").is_file() {
+            let mut c = Command::new("/usr/bin/nice");
+            c.args(["-n", "10", program]);
+            c
+        } else {
+            Command::new(program)
+        };
+        cmd.env("OMP_NUM_THREADS", threads.to_string());
         cmd.process_group(0);
         cmd
     }
@@ -167,16 +175,19 @@ impl Drop for HeavyJobGuard {
     }
 }
 
+pub const BUSY_OWN_PREFIX: &str = "DORY_BUSY_OWN:";
+pub const BUSY_GLOBAL_PREFIX: &str = "DORY_BUSY_GLOBAL:";
+
 pub fn try_acquire_heavy_job(label: &str) -> Result<HeavyJobGuard, String> {
     let caller_sid = crate::core::session::current_sid();
     let mut g = HEAVY_JOB
         .lock()
-        .map_err(|_| "Estado interno de trabajos ocupado.".to_string())?;
+        .map_err(|_| format!("{BUSY_GLOBAL_PREFIX}Estado interno de trabajos ocupado."))?;
     if let Some(current) = g.as_ref() {
         if current.owner_sid == caller_sid {
-            return Err(format!("Ya tienes un proceso activo: {}. Espera o cancélalo.", current.label));
+            return Err(format!("{BUSY_OWN_PREFIX}Ya tienes un proceso activo: {}. Espera o cancélalo.", current.label));
         }
-        return Err("El servidor está procesando un trabajo pesado de otro usuario. Intenta en unos momentos.".to_string());
+        return Err(format!("{BUSY_GLOBAL_PREFIX}El servidor está procesando un trabajo pesado ({}). Intenta en unos momentos.", current.label));
     }
     crate::core::job_control::reset_cancelled();
     *g = Some(HeavyJobInfo {
@@ -186,6 +197,50 @@ pub fn try_acquire_heavy_job(label: &str) -> Result<HeavyJobGuard, String> {
     Ok(HeavyJobGuard {
         _label: label.to_string(),
     })
+}
+
+/// Lightweight proxy worker pool separate from `HEAVY_JOB` so creating preview proxies
+/// never blocks exports, Whisper subtitles, or other heavy jobs.
+static PROXY_ACTIVE_SIDS: Mutex<Vec<Option<String>>> = Mutex::new(Vec::new());
+const MAX_PARALLEL_PROXIES: usize = 2;
+
+pub struct ProxyJobGuard {
+    owner_sid: Option<String>,
+}
+
+impl Drop for ProxyJobGuard {
+    fn drop(&mut self) {
+        if let Ok(mut list) = PROXY_ACTIVE_SIDS.lock() {
+            if let Some(pos) = list.iter().position(|s| s == &self.owner_sid) {
+                list.remove(pos);
+            }
+        }
+    }
+}
+
+pub fn try_acquire_proxy_slot() -> Result<ProxyJobGuard, String> {
+    let caller_sid = crate::core::session::current_sid();
+    let mut list = PROXY_ACTIVE_SIDS
+        .lock()
+        .map_err(|_| format!("{BUSY_GLOBAL_PREFIX}Cola de copias ligeras ocupada."))?;
+    if list.iter().any(|s| s == &caller_sid) && caller_sid.is_some() {
+        return Err(format!("{BUSY_OWN_PREFIX}Ya se está creando una copia ligera en tu sesión. Espera un momento."));
+    }
+    if list.len() >= MAX_PARALLEL_PROXIES {
+        return Err(format!("{BUSY_GLOBAL_PREFIX}Cola de copias ligeras llena ({}/{} en curso). Intenta en unos segundos.", list.len(), MAX_PARALLEL_PROXIES));
+    }
+    list.push(caller_sid.clone());
+    Ok(ProxyJobGuard { owner_sid: caller_sid })
+}
+
+pub fn map_job_error_to_http(msg: String) -> (axum::http::StatusCode, String) {
+    if let Some(rest) = msg.strip_prefix(BUSY_OWN_PREFIX) {
+        return (axum::http::StatusCode::CONFLICT, rest.to_string());
+    }
+    if let Some(rest) = msg.strip_prefix(BUSY_GLOBAL_PREFIX) {
+        return (axum::http::StatusCode::SERVICE_UNAVAILABLE, rest.to_string());
+    }
+    (axum::http::StatusCode::BAD_REQUEST, msg)
 }
 
 pub fn current_heavy_job_for_session(sid: &Option<String>) -> Option<String> {

@@ -76,15 +76,21 @@ pub async fn delete_export(
             format!("Hay un trabajo activo ({job}). Espera a que termine o cancélalo antes de eliminar exportaciones."),
         ));
     }
-    let canon = resolve_sandboxed_path(&req.path).map_err(|e| (StatusCode::NOT_FOUND, e))?;
-    let exp = fs::canonicalize(exports_dir()).unwrap_or_else(|_| exports_dir());
-    if !canon.starts_with(&exp) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            "Solo se pueden borrar archivos de la carpeta de exportaciones.".to_string(),
-        ));
-    }
-    fs::remove_file(&canon)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("No se pudo eliminar: {e}")))?;
+    let path_str = req.path;
+    crate::core::session::spawn_blocking_in_session(move || -> Result<(), (StatusCode, String)> {
+        let canon = resolve_sandboxed_path(&path_str).map_err(|e| (StatusCode::NOT_FOUND, e))?;
+        let exp = fs::canonicalize(exports_dir()).unwrap_or_else(|_| exports_dir());
+        if !canon.starts_with(&exp) {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "Solo se pueden borrar archivos de la carpeta de exportaciones.".to_string(),
+            ));
+        }
+        fs::remove_file(&canon)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("No se pudo eliminar: {e}")))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     Ok(Json(serde_json::json!({ "ok": true })))
 }

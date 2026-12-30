@@ -57,18 +57,25 @@ fn find_media_binary(base: &str) -> Option<String> {
 }
 
 pub fn find_ffmpeg() -> Option<String> {
-    find_media_binary("ffmpeg")
+    static FFMPEG_BIN: OnceLock<Option<String>> = OnceLock::new();
+    FFMPEG_BIN.get_or_init(|| find_media_binary("ffmpeg")).clone()
 }
 
 pub fn find_ffprobe() -> Option<String> {
-    find_media_binary("ffprobe")
+    static FFPROBE_BIN: OnceLock<Option<String>> = OnceLock::new();
+    FFPROBE_BIN.get_or_init(|| find_media_binary("ffprobe")).clone()
 }
 
 pub fn ffmpeg_version() -> Option<String> {
-    let ff = find_ffmpeg()?;
-    let out = silent_command(&ff).arg("-version").output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    text.lines().next().map(|s| s.trim().to_string())
+    static FFMPEG_VER: OnceLock<Option<String>> = OnceLock::new();
+    FFMPEG_VER
+        .get_or_init(|| {
+            let ff = find_ffmpeg()?;
+            let out = silent_command(&ff).arg("-version").output().ok()?;
+            let text = String::from_utf8_lossy(&out.stdout);
+            text.lines().next().map(|s| s.trim().to_string())
+        })
+        .clone()
 }
 
 /// FFmpeg 7.1+ supports 2-input `scale=w=rw:h=rh`; older versions (6.x / 7.0) require `scale2ref`.

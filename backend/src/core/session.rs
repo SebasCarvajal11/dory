@@ -245,7 +245,20 @@ pub fn session_used_bytes(sid: &str) -> u64 {
 }
 
 pub fn global_sessions_used_bytes() -> u64 {
-    dir_size_bytes(&sessions_root_dir())
+    static CACHE: OnceLock<Mutex<Option<(Instant, u64)>>> = OnceLock::new();
+    let cell = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(g) = cell.lock() {
+        if let Some((at, bytes)) = *g {
+            if at.elapsed() < Duration::from_secs(10) {
+                return bytes;
+            }
+        }
+    }
+    let fresh = dir_size_bytes(&sessions_root_dir());
+    if let Ok(mut g) = cell.lock() {
+        *g = Some((Instant::now(), fresh));
+    }
+    fresh
 }
 
 /// Returns free disk space (bytes) on the filesystem backing `data_dir()`.
@@ -313,6 +326,8 @@ pub async fn check_storage_budget_async(
 
 // ── Rate Limiter & Concurrency Guards ───────────────────────────────────────
 
+const MAX_RATE_LIMIT_BUCKETS: usize = 10_000;
+
 struct RateLimiter {
     buckets: HashMap<String, VecDeque<Instant>>,
 }
@@ -325,16 +340,30 @@ impl RateLimiter {
     }
 
     fn allow(&mut self, key: &str, limit: usize, window: Duration) -> bool {
-        let now = Instant::now();
-        if self.buckets.len() > 10_000 {
+        self.allow_at(key, limit, window, Instant::now())
+    }
+
+    fn allow_at(&mut self, key: &str, limit: usize, window: Duration, now: Instant) -> bool {
+        if self.buckets.len() >= MAX_RATE_LIMIT_BUCKETS && !self.buckets.contains_key(key) {
             self.buckets.retain(|_, q| {
                 while q.front().map(|t| now.duration_since(*t) > window).unwrap_or(false) {
                     q.pop_front();
                 }
                 !q.is_empty()
             });
-            if self.buckets.len() > 10_000 {
-                self.buckets.clear();
+            // If still at capacity after pruning expired buckets, evict the oldest active entries
+            // instead of wiping the entire table (which would let attackers reset all limits).
+            if self.buckets.len() >= MAX_RATE_LIMIT_BUCKETS {
+                let to_evict = (self.buckets.len() - MAX_RATE_LIMIT_BUCKETS) + 512;
+                let mut by_age: Vec<(String, Instant)> = self
+                    .buckets
+                    .iter()
+                    .map(|(k, q)| (k.clone(), q.back().copied().unwrap_or(now)))
+                    .collect();
+                by_age.sort_by_key(|(_, ts)| *ts);
+                for (k, _) in by_age.into_iter().take(to_evict) {
+                    self.buckets.remove(&k);
+                }
             }
         }
         let q = self.buckets.entry(key.to_string()).or_default();
@@ -354,14 +383,16 @@ static UPLOAD_SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
 static PROBE_SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
 static SSE_GLOBAL_SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
 static UPLOAD_PER_IP: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+static UPLOAD_PER_SID: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
 static SSE_PER_IP: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+static SSE_PER_SID: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
 
 fn limiter() -> &'static Mutex<RateLimiter> {
     RATE_LIMITER.get_or_init(|| Mutex::new(RateLimiter::new()))
 }
 
-pub fn check_rate_limit(bucket: &str, ip: &str, limit: usize, window: Duration) -> bool {
-    let key = format!("{bucket}:{ip}");
+pub fn check_rate_limit(bucket: &str, scope_key: &str, limit: usize, window: Duration) -> bool {
+    let key = format!("{bucket}:{scope_key}");
     limiter()
         .lock()
         .map(|mut rl| rl.allow(&key, limit, window))
@@ -371,6 +402,8 @@ pub fn check_rate_limit(bucket: &str, ip: &str, limit: usize, window: Duration) 
 pub struct IpSlotGuard {
     map: &'static Mutex<HashMap<String, usize>>,
     ip: String,
+    sid_map: Option<&'static Mutex<HashMap<String, usize>>>,
+    sid: Option<String>,
     _global: Option<OwnedSemaphorePermit>,
 }
 
@@ -384,24 +417,57 @@ impl Drop for IpSlotGuard {
                 }
             }
         }
+        if let (Some(sm), Some(sid)) = (self.sid_map, self.sid.as_deref()) {
+            if let Ok(mut g) = sm.lock() {
+                if let Some(c) = g.get_mut(sid) {
+                    *c = c.saturating_sub(1);
+                    if *c == 0 {
+                        g.remove(sid);
+                    }
+                }
+            }
+        }
     }
 }
 
 pub fn try_acquire_upload_slot(ip: &str) -> Result<IpSlotGuard, (StatusCode, String)> {
-    let sem = UPLOAD_SEM.get_or_init(|| Arc::new(Semaphore::new(4)));
+    let sem = UPLOAD_SEM.get_or_init(|| Arc::new(Semaphore::new(6)));
     let permit = sem.clone().try_acquire_owned().map_err(|_| {
         (
             StatusCode::TOO_MANY_REQUESTS,
             "Hay varias subidas en curso en el servidor. Espera unos segundos.".to_string(),
         )
     })?;
+    let sid = current_sid();
+    let sid_map = UPLOAD_PER_SID.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(ref s) = sid {
+        if let Ok(mut g) = sid_map.lock() {
+            let count = g.entry(s.clone()).or_insert(0);
+            if *count >= 2 {
+                return Err((
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Ya tienes 2 subidas activas simultáneamente.".to_string(),
+                ));
+            }
+            *count += 1;
+        }
+    }
     let map = UPLOAD_PER_IP.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(mut g) = map.lock() {
         let count = g.entry(ip.to_string()).or_insert(0);
-        if *count >= 2 {
+        // Generous per-IP cap so multiple students on shared campus Wi-Fi/NAT can upload together
+        if *count >= 6 {
+            if let Some(ref s) = sid {
+                if let Ok(mut sg) = sid_map.lock() {
+                    if let Some(c) = sg.get_mut(s) {
+                        *c = c.saturating_sub(1);
+                        if *c == 0 { sg.remove(s); }
+                    }
+                }
+            }
             return Err((
                 StatusCode::TOO_MANY_REQUESTS,
-                "Ya tienes 2 subidas activas simultáneamente.".to_string(),
+                "Demasiadas subidas simultáneas desde tu red. Espera unos segundos.".to_string(),
             ));
         }
         *count += 1;
@@ -409,25 +475,50 @@ pub fn try_acquire_upload_slot(ip: &str) -> Result<IpSlotGuard, (StatusCode, Str
     Ok(IpSlotGuard {
         map,
         ip: ip.to_string(),
+        sid_map: Some(sid_map),
+        sid,
         _global: Some(permit),
     })
 }
 
 pub fn try_acquire_sse_slot(ip: &str) -> Result<IpSlotGuard, (StatusCode, String)> {
-    let sem = SSE_GLOBAL_SEM.get_or_init(|| Arc::new(Semaphore::new(64)));
+    let sem = SSE_GLOBAL_SEM.get_or_init(|| Arc::new(Semaphore::new(128)));
     let permit = sem.clone().try_acquire_owned().map_err(|_| {
         (
             StatusCode::TOO_MANY_REQUESTS,
             "Demasiadas conexiones de progreso abiertas.".to_string(),
         )
     })?;
+    let sid = current_sid();
+    let sid_map = SSE_PER_SID.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(ref s) = sid {
+        if let Ok(mut g) = sid_map.lock() {
+            let count = g.entry(s.clone()).or_insert(0);
+            if *count >= 8 {
+                return Err((
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Demasiadas pestañas conectadas en tu sesión.".to_string(),
+                ));
+            }
+            *count += 1;
+        }
+    }
     let map = SSE_PER_IP.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(mut g) = map.lock() {
         let count = g.entry(ip.to_string()).or_insert(0);
-        if *count >= 8 {
+        // Generous per-IP cap for campus Wi-Fi / shared NAT
+        if *count >= 48 {
+            if let Some(ref s) = sid {
+                if let Ok(mut sg) = sid_map.lock() {
+                    if let Some(c) = sg.get_mut(s) {
+                        *c = c.saturating_sub(1);
+                        if *c == 0 { sg.remove(s); }
+                    }
+                }
+            }
             return Err((
                 StatusCode::TOO_MANY_REQUESTS,
-                "Demasiadas pestañas conectadas desde tu IP.".to_string(),
+                "Demasiadas pestañas conectadas desde tu red.".to_string(),
             ));
         }
         *count += 1;
@@ -435,6 +526,8 @@ pub fn try_acquire_sse_slot(ip: &str) -> Result<IpSlotGuard, (StatusCode, String
     Ok(IpSlotGuard {
         map,
         ip: ip.to_string(),
+        sid_map: Some(sid_map),
+        sid,
         _global: Some(permit),
     })
 }
@@ -465,6 +558,17 @@ fn is_valid_ip_str(s: &str) -> bool {
 pub fn extract_client_ip(headers: &axum::http::HeaderMap, peer_ip: Option<std::net::IpAddr>) -> String {
     let from_loopback = peer_ip.map(|ip| ip.is_loopback()).unwrap_or(false);
     if trust_proxy_headers() || from_loopback {
+        // Prefer the rightmost valid IP appended by the reverse proxy in X-Forwarded-For,
+        // never the client-spoofable leftmost entry.
+        if let Some(fwd) = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').rev().map(str::trim).find(|p| is_valid_ip_str(p)))
+        {
+            return fwd.to_string();
+        }
+        // Only fall back to X-Real-IP when X-Forwarded-For is absent and the peer is trusted.
+        // Nginx proxy config should overwrite X-Real-IP with $remote_addr.
         if let Some(real) = headers
             .get("x-real-ip")
             .and_then(|v| v.to_str().ok())
@@ -472,15 +576,6 @@ pub fn extract_client_ip(headers: &axum::http::HeaderMap, peer_ip: Option<std::n
             .filter(|s| is_valid_ip_str(s))
         {
             return real.to_string();
-        }
-        // Use the rightmost valid IP appended by the reverse proxy rather than the
-        // client-spoofable leftmost entry in X-Forwarded-For.
-        if let Some(fwd) = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.split(',').rev().map(str::trim).find(|p| is_valid_ip_str(p)))
-        {
-            return fwd.to_string();
         }
     }
     peer_ip.map(|ip| ip.to_string()).unwrap_or_else(|| "unknown".to_string())
@@ -500,12 +595,34 @@ fn extract_sid_cookie(headers: &axum::http::HeaderMap) -> Option<String> {
     None
 }
 
-fn is_https_request(headers: &axum::http::HeaderMap) -> bool {
+pub fn is_https_request(headers: &axum::http::HeaderMap, peer_ip: Option<std::net::IpAddr>) -> bool {
+    let from_loopback = peer_ip.map(|ip| ip.is_loopback()).unwrap_or(false);
+    if !(trust_proxy_headers() || from_loopback) {
+        return false;
+    }
     headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next_back())
         .map(|s| s.trim().eq_ignore_ascii_case("https"))
         .unwrap_or(false)
+}
+
+/// Applies baseline security headers to every HTTP response (including static assets and index.html).
+pub async fn security_headers_middleware(req: Request<Body>, next: Next) -> Response {
+    let mut resp = next.run(req).await;
+    let h = resp.headers_mut();
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    h.insert(
+        header::HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static("camera=(self), microphone=(self), geolocation=()"),
+    );
+    resp
 }
 
 pub async fn session_middleware(mut req: Request<Body>, next: Next) -> Response {
@@ -516,19 +633,52 @@ pub async fn session_middleware(mut req: Request<Body>, next: Next) -> Response 
         .map(|ci| ci.0.ip());
     let ip = extract_client_ip(req.headers(), peer_ip);
 
-    // Rate limiting per route category
+    // Resolve or mint session cookie first (skip minting for /health probes)
+    let existing = extract_sid_cookie(req.headers());
+    let (sid, is_new) = if let Some(s) = existing {
+        (s, false)
+    } else if path.ends_with("/health") {
+        return next.run(req).await;
+    } else {
+        // Generous per-IP limit (120/hr) so a full classroom behind campus Wi-Fi NAT can onboard cleanly
+        if !check_rate_limit("new_session_ip", &ip, 120, Duration::from_secs(3600)) {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Se crearon demasiadas sesiones desde tu red. Intenta más tarde.",
+            )
+                .into_response();
+        }
+        (generate_sid(), true)
+    };
+
+    // Dual-layer rate limiting: per-session limit + generous per-IP ceiling for campus Wi-Fi / NAT
     if path.ends_with("/health") {
         // Health check stays unrestricted for Docker healthchecks
     } else if path.contains("/media/file") {
-        if !check_rate_limit("media_file", &ip, 600, Duration::from_secs(60)) {
+        if !check_rate_limit("media_file_sid", &sid, 600, Duration::from_secs(60))
+            || !check_rate_limit("media_file_ip", &ip, 2400, Duration::from_secs(60))
+        {
             return (
                 StatusCode::TOO_MANY_REQUESTS,
                 "Demasiadas solicitudes de archivo. Espera un momento.",
             )
                 .into_response();
         }
+    } else if path.contains("/media/upload/chunk") {
+        // Chunked uploads send multiple small parts for a single large file
+        if !check_rate_limit("upload_chunk_sid", &sid, 300, Duration::from_secs(60))
+            || !check_rate_limit("upload_chunk_ip", &ip, 1200, Duration::from_secs(60))
+        {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Límite de fragmentos por minuto alcanzado. Espera unos segundos.",
+            )
+                .into_response();
+        }
     } else if path.contains("/media/upload") || path.contains("/media/voiceover") {
-        if !check_rate_limit("upload", &ip, 20, Duration::from_secs(60)) {
+        if !check_rate_limit("upload_sid", &sid, 20, Duration::from_secs(60))
+            || !check_rate_limit("upload_ip", &ip, 80, Duration::from_secs(60))
+        {
             return (
                 StatusCode::TOO_MANY_REQUESTS,
                 "Límite de subidas por minuto alcanzado. Espera unos segundos.",
@@ -536,7 +686,9 @@ pub async fn session_middleware(mut req: Request<Body>, next: Next) -> Response 
                 .into_response();
         }
     } else if !path.ends_with("/events") {
-        if !check_rate_limit("api", &ip, 240, Duration::from_secs(60)) {
+        if !check_rate_limit("api_sid", &sid, 240, Duration::from_secs(60))
+            || !check_rate_limit("api_ip", &ip, 1200, Duration::from_secs(60))
+        {
             return (
                 StatusCode::TOO_MANY_REQUESTS,
                 "Demasiadas solicitudes. Espera un momento.",
@@ -545,27 +697,10 @@ pub async fn session_middleware(mut req: Request<Body>, next: Next) -> Response 
         }
     }
 
-    // Resolve or mint session cookie (skip minting for /health probes)
-    let existing = extract_sid_cookie(req.headers());
-    let (sid, is_new) = if let Some(s) = existing {
-        (s, false)
-    } else if path.ends_with("/health") {
-        return next.run(req).await;
-    } else {
-        if !check_rate_limit("new_session", &ip, 30, Duration::from_secs(3600)) {
-            return (
-                StatusCode::TOO_MANY_REQUESTS,
-                "Se crearon demasiadas sesiones desde tu IP. Intenta más tarde.",
-            )
-                .into_response();
-        }
-        (generate_sid(), true)
-    };
-
     ensure_session_dirs(&sid);
     touch_last_seen_throttled(&sid);
 
-    let is_https = is_https_request(req.headers());
+    let is_https = is_https_request(req.headers(), peer_ip);
     req.extensions_mut().insert(ClientIp(ip));
 
     let mut resp = TASK_SID.scope(sid.clone(), next.run(req)).await;
@@ -575,8 +710,6 @@ pub async fn session_middleware(mut req: Request<Body>, next: Next) -> Response 
             resp.headers_mut().append(header::SET_COOKIE, hv);
         }
     }
-    resp.headers_mut()
-        .insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     resp
 }
 
@@ -585,33 +718,96 @@ pub struct ClientIp(pub String);
 
 // ── Background TTL Janitor ──────────────────────────────────────────────────
 
-pub fn cleanup_orphan_temps() {
-    let sessions_dir = sessions_root_dir();
-    if let Ok(entries) = fs::read_dir(&sessions_dir) {
-        for e in entries.filter_map(Result::ok) {
-            let cache = e.path().join("cache");
-            if let Ok(files) = fs::read_dir(&cache) {
-                for f in files.filter_map(Result::ok) {
-                    let name = f.file_name().to_string_lossy().to_string();
-                    if name.starts_with("sub_tmp_")
-                        || name.starts_with("sub_batch_")
-                        || name.ends_with(".tmp")
-                    {
-                        let _ = fs::remove_file(f.path());
-                    }
+fn is_older_than(path: &Path, min_age_secs: u64) -> bool {
+    let Ok(mtime) = fs::metadata(path).and_then(|m| m.modified()) else {
+        return false;
+    };
+    mtime
+        .elapsed()
+        .map(|d| d.as_secs() >= min_age_secs)
+        .unwrap_or(false)
+}
+
+/// Removes orphaned temporary files across all sessions.
+/// When `min_age_secs == 0` (server boot), clears all temp leftovers immediately.
+/// During periodic janitor sweeps, passes `min_age_secs = 7200` so in-flight jobs are never interrupted.
+pub fn cleanup_orphan_temps_older_than(root_sessions: &Path, min_age_secs: u64) {
+    let Ok(entries) = fs::read_dir(root_sessions) else {
+        return;
+    };
+    let should_remove = |p: &Path| min_age_secs == 0 || is_older_than(p, min_age_secs);
+    for e in entries.filter_map(Result::ok) {
+        let ses = e.path();
+        let cache = ses.join("cache");
+        if let Ok(files) = fs::read_dir(&cache) {
+            for f in files.filter_map(Result::ok) {
+                let fp = f.path();
+                let name = f.file_name().to_string_lossy().to_string();
+                let is_temp = name.starts_with("sub_tmp_")
+                    || name.starts_with("sub_batch_")
+                    || (name.starts_with("sub_") && name.ends_with(".ass"))
+                    || (name.starts_with("chapters_") && name.ends_with(".ffmeta"))
+                    || name.starts_with("voice_")
+                    || name.starts_with("ffmpeg2pass-")
+                    || name.ends_with(".tmp");
+                if fp.is_file() && is_temp && should_remove(&fp) {
+                    let _ = fs::remove_file(fp);
                 }
             }
-            let uploads = e.path().join("uploads");
-            if let Ok(files) = fs::read_dir(&uploads) {
-                for f in files.filter_map(Result::ok) {
-                    let name = f.file_name().to_string_lossy().to_string();
-                    if name.ends_with(".part") || name.ends_with(".tmp") {
-                        let _ = fs::remove_file(f.path());
-                    }
+        }
+        let proxies = cache.join("proxies");
+        if let Ok(files) = fs::read_dir(&proxies) {
+            for f in files.filter_map(Result::ok) {
+                let fp = f.path();
+                let name = f.file_name().to_string_lossy().to_string();
+                if fp.is_file() && name.ends_with(".tmp") && should_remove(&fp) {
+                    let _ = fs::remove_file(fp);
+                }
+            }
+        }
+        let tmp_filters = ses.join("tmp_filters");
+        if let Ok(files) = fs::read_dir(&tmp_filters) {
+            for f in files.filter_map(Result::ok) {
+                let fp = f.path();
+                if fp.is_file() && should_remove(&fp) {
+                    let _ = fs::remove_file(fp);
+                }
+            }
+        }
+        let uploads = ses.join("uploads");
+        if let Ok(files) = fs::read_dir(&uploads) {
+            for f in files.filter_map(Result::ok) {
+                let fp = f.path();
+                let name = f.file_name().to_string_lossy().to_string();
+                if fp.is_file() && (name.ends_with(".part") || name.ends_with(".tmp")) && should_remove(&fp) {
+                    let _ = fs::remove_file(fp);
+                }
+            }
+        }
+        let chunks = ses.join("uploads").join(".chunks");
+        if let Ok(dirs) = fs::read_dir(&chunks) {
+            for d in dirs.filter_map(Result::ok) {
+                let dp = d.path();
+                if dp.is_dir() && (min_age_secs == 0 || is_older_than(&dp, min_age_secs.max(3600))) {
+                    let _ = fs::remove_dir_all(dp);
+                }
+            }
+        }
+        let projects = ses.join("projects");
+        if let Ok(files) = fs::read_dir(&projects) {
+            for f in files.filter_map(Result::ok) {
+                let fp = f.path();
+                let name = f.file_name().to_string_lossy().to_string();
+                if fp.is_file() && name.ends_with(".tmp") && should_remove(&fp) {
+                    let _ = fs::remove_file(fp);
                 }
             }
         }
     }
+}
+
+pub fn cleanup_orphan_temps() {
+    cleanup_orphan_temps_older_than(&sessions_root_dir(), 0);
 }
 
 fn prune_stale_proxies(proxies_dir: &Path, now: u64, proxy_ttl: u64) {
@@ -673,6 +869,12 @@ fn dir_has_saved_projects(dir: &Path) -> bool {
     })
 }
 
+/// Retention policy: after `DORY_SESSION_TTL_DAYS` (default 7d) without activity,
+/// heavy session folders (`uploads/`, `exports/`, `assets/`, `cache/`) are pruned to save disk.
+/// Project files (`projects/*.dory.json`) are kept up to `DORY_PROJECT_TTL_DAYS` (default 30d)
+/// so students can reopen timelines and relink local media; generated assets in `assets/`
+/// (voiceovers, bg masks, freeze frames, SFX) follow the 7d media window and should be backed up
+/// or regenerated if inactive for more than 7 days.
 fn clear_heavy_media_dirs(dir: &Path) -> bool {
     let mut removed_any = false;
     for sub in ["uploads", "exports", "assets", "cache"] {
@@ -796,7 +998,11 @@ pub fn spawn_janitor() {
         interval.tick().await; // skip immediate first tick
         loop {
             interval.tick().await;
-            let _ = tokio::task::spawn_blocking(sweep_stale_sessions).await;
+            let _ = tokio::task::spawn_blocking(|| {
+                cleanup_orphan_temps_older_than(&sessions_root_dir(), 7200);
+                sweep_stale_sessions();
+            })
+            .await;
         }
     });
 }
@@ -930,6 +1136,99 @@ mod tests {
         );
         assert!(!s_old.exists());
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rate_limiter_evicts_oldest_instead_of_clearing_all() {
+        let mut rl = RateLimiter::new();
+        let t0 = Instant::now();
+        let win = Duration::from_secs(60);
+        // Fill past MAX_RATE_LIMIT_BUCKETS with active keys
+        for i in 0..MAX_RATE_LIMIT_BUCKETS {
+            assert!(rl.allow_at(&format!("k_{i}"), 5, win, t0));
+        }
+        // Hit a recent key at t0 + 10s so it's strictly newer than oldest keys
+        let t1 = t0 + Duration::from_secs(10);
+        assert!(rl.allow_at("vip_recent", 2, win, t1));
+        assert!(rl.allow_at("vip_recent", 2, win, t1));
+        // Triggers eviction (not full clear)
+        assert!(rl.allow_at("newcomer", 2, win, t1));
+        assert!(rl.buckets.len() < MAX_RATE_LIMIT_BUCKETS);
+        assert!(rl.buckets.len() > 8_000, "must NOT blindly clear all buckets");
+        // Recent key must STILL be rate-limited!
+        assert!(!rl.allow_at("vip_recent", 2, win, t1));
+    }
+
+    #[test]
+    fn extract_ip_prefers_rightmost_xff_over_x_real_ip() {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert("x-real-ip", HeaderValue::from_static("1.2.3.4"));
+        h.insert("x-forwarded-for", HeaderValue::from_static("9.9.9.9, 203.0.113.7"));
+        let loopback = Some("127.0.0.1".parse().unwrap());
+        assert_eq!(extract_client_ip(&h, loopback), "203.0.113.7");
+
+        h.remove("x-forwarded-for");
+        assert_eq!(extract_client_ip(&h, loopback), "1.2.3.4");
+
+        // Untrusted remote peer without DORY_TRUST_PROXY ignores spoofed headers
+        let public_peer = Some("198.51.100.5".parse().unwrap());
+        if !trust_proxy_headers() {
+            assert_eq!(extract_client_ip(&h, public_peer), "198.51.100.5");
+        }
+    }
+
+    #[test]
+    fn is_https_respects_trusted_proxy_flag() {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        let loopback = Some("127.0.0.1".parse().unwrap());
+        let public_peer = Some("198.51.100.5".parse().unwrap());
+        assert!(is_https_request(&h, loopback));
+        if !trust_proxy_headers() {
+            assert!(!is_https_request(&h, public_peer));
+        }
+    }
+
+    #[test]
+    fn cleanup_orphan_temps_removes_all_expected_artifacts() {
+        let base = std::env::temp_dir().join(format!(
+            "dory_orphan_test_{}_{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let sid = "0123456789abcdef0123456789abcdef";
+        let ses = base.join(sid);
+        fs::create_dir_all(ses.join("cache/proxies")).unwrap();
+        fs::create_dir_all(ses.join("tmp_filters")).unwrap();
+        fs::create_dir_all(ses.join("uploads/.chunks/u1")).unwrap();
+        fs::create_dir_all(ses.join("projects")).unwrap();
+
+        let to_remove = [
+            ses.join("cache/sub_123.ass"),
+            ses.join("cache/chapters_123.ffmeta"),
+            ses.join("cache/voice_123.webm"),
+            ses.join("cache/ffmpeg2pass-0.log.mbtree"),
+            ses.join("cache/proxies/px_abc.mp4.tmp"),
+            ses.join("tmp_filters/dory_filter_1.ass"),
+            ses.join("uploads/.upload_1.mp4.part"),
+            ses.join("projects/_autosave.dory.json.1.tmp"),
+        ];
+        let to_keep = [
+            ses.join("cache/proxies/px_valid.mp4"),
+            ses.join("projects/myproj.dory.json"),
+            ses.join("uploads/real.mp4"),
+        ];
+        for p in to_remove.iter().chain(to_keep.iter()) {
+            fs::write(p, b"data").unwrap();
+        }
+        cleanup_orphan_temps_older_than(&base, 0);
+        for p in &to_remove {
+            assert!(!p.exists(), "should remove temp {}", p.display());
+        }
+        for p in &to_keep {
+            assert!(p.exists(), "should keep real file {}", p.display());
+        }
         let _ = fs::remove_dir_all(&base);
     }
 }
