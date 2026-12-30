@@ -131,16 +131,16 @@ export const StudioTimelineClip = memo(function StudioTimelineClip({
           onTapSelect?.(c.id);
         }
       }}
-      className={`group ${isMobile && !selected ? "touch-pan-x" : "touch-none"} absolute top-[2px] bottom-[2px] rounded-[7px] border flex items-center overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] ${
+      className={`group ${isMobile && !selected ? "touch-pan-x" : "touch-none"} absolute top-[2px] bottom-[2px] rounded-[9px] border flex items-center overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] ${
         locked ? "cursor-not-allowed" : "cursor-grab active:cursor-grabbing"
       } ${
-        isMissing ? "bg-[#241c1d] border-[var(--warning)]/65 text-[var(--studio-text)]" : CLIP_STYLE[c.kind]
+        isMissing ? "bg-[#1a151c] border-[var(--warning)]/70 text-white" : CLIP_STYLE[c.kind]
       } ${
         selected
-          ? "ring-[1.5px] ring-[var(--accent-hover)] border-[var(--accent-hover)] z-10 shadow-[0_2px_10px_rgba(0,0,0,0.45)]"
+          ? "ring-2 ring-white border-white z-10 shadow-[0_6px_18px_-4px_rgba(0,0,0,0.75)]"
           : isOverlap
-            ? "ring-1 ring-[var(--warning)]/75"
-            : "hover:brightness-112"
+            ? "ring-1 ring-[var(--warning)]/80"
+            : "hover:brightness-115"
       } ${c.id.startsWith("dup-preview-") ? "opacity-75 ring-1 ring-[var(--warning)]" : ""}`}
     >
       {(c.kind === "video" || c.kind === "image") && <FilmstripBackdrop clip={c} widthPx={w} localUrl={localUrl} localOnly={isLocalOnly} />}
@@ -183,14 +183,14 @@ export const StudioTimelineClip = memo(function StudioTimelineClip({
           }}
           className={`touch-none relative z-10 h-full shrink-0 cursor-ew-resize flex items-center justify-center transition-colors ${
             selected
-              ? "bg-[var(--accent)]/60 hover:bg-[var(--accent)]/90"
-              : "hover:bg-[var(--accent)]/70"
+              ? "bg-white text-[#0b0d12]"
+              : "hover:bg-white/75"
           }`}
         >
           {handleW >= 7 && (
             <span
               className={`${isMobile ? "w-[3px] h-6" : "w-[2px] h-3.5"} rounded-full pointer-events-none transition-opacity ${
-                selected ? "bg-white opacity-100" : "bg-white/75 opacity-0 group-hover:opacity-100"
+                selected ? "bg-[#0b0d12]/70 opacity-100" : "bg-white/80 opacity-0 group-hover:opacity-100"
               }`}
             />
           )}
@@ -240,14 +240,14 @@ export const StudioTimelineClip = memo(function StudioTimelineClip({
           }}
           className={`touch-none relative z-10 h-full shrink-0 cursor-ew-resize flex items-center justify-center transition-colors ${
             selected
-              ? "bg-[var(--accent)]/60 hover:bg-[var(--accent)]/90"
-              : "hover:bg-[var(--accent)]/70"
+              ? "bg-white text-[#0b0d12]"
+              : "hover:bg-white/75"
           }`}
         >
           {handleW >= 7 && (
             <span
               className={`${isMobile ? "w-[3px] h-6" : "w-[2px] h-3.5"} rounded-full pointer-events-none transition-opacity ${
-                selected ? "bg-white opacity-100" : "bg-white/75 opacity-0 group-hover:opacity-100"
+                selected ? "bg-[#0b0d12]/70 opacity-100" : "bg-white/80 opacity-0 group-hover:opacity-100"
               }`}
             />
           )}

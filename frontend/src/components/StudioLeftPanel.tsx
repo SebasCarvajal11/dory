@@ -364,22 +364,30 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
             className="flex flex-col gap-3 rounded-[9px] transition"
           >
             <div className="text-[11.5px] font-semibold text-[var(--studio-text-secondary)]">Importar</div>
-            <div className="grid grid-cols-2 gap-1.5">
-              <button type="button" onClick={() => p.onAddMedia("video")} className="p-2.5 rounded-[10px] border border-[var(--studio-border)] bg-[var(--studio-elevated)]/80 hover:border-[var(--accent-border)] hover:bg-[var(--studio-elevated)] text-left cursor-pointer transition-colors">
-                <Upload className="w-3.5 h-3.5 text-[var(--accent-text)] mb-1.5" />
-                <div className="text-[12px] font-medium text-[var(--studio-text)]">Video base</div>
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" onClick={() => p.onAddMedia("video")} className="p-3 rounded-[14px] border border-white/10 bg-[#141a28] hover:border-[var(--accent-border)] hover:bg-[#192134] text-left cursor-pointer transition-colors flex flex-col gap-2">
+                <span className="w-8 h-8 rounded-[10px] bg-blue-500/18 text-blue-300 flex items-center justify-center">
+                  <Upload className="w-4 h-4" />
+                </span>
+                <div className="text-[12.5px] font-semibold text-white">Video base</div>
               </button>
-              <button type="button" onClick={() => p.onAddMedia("overlay")} className="p-2.5 rounded-[10px] border border-[var(--studio-border)] bg-[var(--studio-elevated)]/80 hover:border-[var(--accent-border)] hover:bg-[var(--studio-elevated)] text-left cursor-pointer transition-colors">
-                <Layers className="w-3.5 h-3.5 text-[var(--accent-text)] mb-1.5" />
-                <div className="text-[12px] font-medium text-[var(--studio-text)]">Capa extra</div>
+              <button type="button" onClick={() => p.onAddMedia("overlay")} className="p-3 rounded-[14px] border border-white/10 bg-[#141a28] hover:border-indigo-400/40 hover:bg-[#192134] text-left cursor-pointer transition-colors flex flex-col gap-2">
+                <span className="w-8 h-8 rounded-[10px] bg-indigo-500/18 text-indigo-300 flex items-center justify-center">
+                  <Layers className="w-4 h-4" />
+                </span>
+                <div className="text-[12.5px] font-semibold text-white">Capa extra</div>
               </button>
-              <button type="button" onClick={() => p.onAddMedia("image")} className="p-2.5 rounded-[10px] border border-[var(--studio-border)] bg-[var(--studio-elevated)]/80 hover:border-[var(--accent-border)] hover:bg-[var(--studio-elevated)] text-left cursor-pointer transition-colors">
-                <ImagePlus className="w-3.5 h-3.5 text-[var(--accent-text)] mb-1.5" />
-                <div className="text-[12px] font-medium text-[var(--studio-text)]">Imagen</div>
+              <button type="button" onClick={() => p.onAddMedia("image")} className="p-3 rounded-[14px] border border-white/10 bg-[#141a28] hover:border-purple-400/40 hover:bg-[#192134] text-left cursor-pointer transition-colors flex flex-col gap-2">
+                <span className="w-8 h-8 rounded-[10px] bg-purple-500/18 text-purple-300 flex items-center justify-center">
+                  <ImagePlus className="w-4 h-4" />
+                </span>
+                <div className="text-[12.5px] font-semibold text-white">Imagen</div>
               </button>
-              <button type="button" onClick={() => p.onAddMedia("audio")} className="p-2.5 rounded-[10px] border border-[var(--studio-border)] bg-[var(--studio-elevated)]/80 hover:border-[var(--accent-border)] hover:bg-[var(--studio-elevated)] text-left cursor-pointer transition-colors">
-                <Music className="w-3.5 h-3.5 text-[var(--accent-text)] mb-1.5" />
-                <div className="text-[12px] font-medium text-[var(--studio-text)]">Audio / Música</div>
+              <button type="button" onClick={() => p.onAddMedia("audio")} className="p-3 rounded-[14px] border border-white/10 bg-[#141a28] hover:border-emerald-400/40 hover:bg-[#192134] text-left cursor-pointer transition-colors flex flex-col gap-2">
+                <span className="w-8 h-8 rounded-[10px] bg-emerald-500/18 text-emerald-300 flex items-center justify-center">
+                  <Music className="w-4 h-4" />
+                </span>
+                <div className="text-[12.5px] font-semibold text-white">Audio / Música</div>
               </button>
             </div>
 

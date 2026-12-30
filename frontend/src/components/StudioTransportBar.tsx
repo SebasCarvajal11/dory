@@ -98,7 +98,7 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
 
   return (
     <div
-      className="no-scrollbar mt-1.5 md:mt-2.5 w-full max-w-[780px] px-2 md:px-2.5 py-1.5 rounded-[12px] border border-[var(--studio-border-strong)] bg-[var(--studio-panel)] shadow-[var(--shadow-card)] flex flex-nowrap items-center justify-between gap-x-1.5 md:gap-x-2 overflow-x-auto min-w-0"
+      className="no-scrollbar mt-2 md:mt-2.5 w-full max-w-[780px] px-2.5 md:px-3 py-1.5 rounded-full border border-white/12 bg-[#0f141f]/94 shadow-[inset_0_1px_0_rgba(255,255,255,0.09),0_12px_30px_-10px_rgba(0,0,0,0.85)] backdrop-blur-xl flex flex-nowrap items-center justify-between gap-x-1.5 md:gap-x-2 overflow-x-auto min-w-0"
       style={{
         WebkitMaskImage: "linear-gradient(to right, black calc(100% - 12px), transparent 100%)",
         maskImage: "linear-gradient(to right, black calc(100% - 12px), transparent 100%)",
@@ -128,7 +128,7 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
           onClick={p.onTogglePlay}
           title="Reproducir / Pausar (Espacio)"
           aria-label={p.playing ? "Pausar" : "Reproducir"}
-          className="w-9 h-9 md:w-7 md:h-7 rounded-full md:rounded-[8px] bg-[var(--studio-text)] text-[var(--studio-recess)] shadow-[0_2px_8px_rgba(0,0,0,0.45)] flex items-center justify-center hover:opacity-92 active:scale-[0.95] transition-[opacity,transform] cursor-pointer mx-0.5"
+          className="w-10 h-10 md:w-8 md:h-8 rounded-full bg-white text-[#070a10] shadow-[0_6px_18px_-4px_rgba(255,255,255,0.28)] flex items-center justify-center hover:opacity-92 active:scale-[0.94] transition-[opacity,transform] cursor-pointer mx-0.5"
         >
           {p.playing ? <Pause className="w-4 h-4 md:w-3.5 md:h-3.5 fill-current" /> : <Play className="w-4 h-4 md:w-3.5 md:h-3.5 ml-0.5 fill-current" />}
         </button>

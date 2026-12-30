@@ -621,6 +621,7 @@ pub fn is_https_request(headers: &axum::http::HeaderMap, peer_ip: Option<std::ne
 
 /// Applies baseline security headers to every HTTP response (including static assets and index.html).
 pub async fn security_headers_middleware(req: Request<Body>, next: Next) -> Response {
+    let path = req.uri().path().to_string();
     let mut resp = next.run(req).await;
     let h = resp.headers_mut();
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
@@ -633,6 +634,24 @@ pub async fn security_headers_middleware(req: Request<Body>, next: Next) -> Resp
         header::HeaderName::from_static("permissions-policy"),
         HeaderValue::from_static("camera=(self), microphone=(self), geolocation=()"),
     );
+    if !h.contains_key(header::CACHE_CONTROL) {
+        let is_html = h
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.starts_with("text/html"))
+            .unwrap_or(false);
+        if is_html {
+            h.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-cache, must-revalidate"),
+            );
+        } else if path.starts_with("/assets/") {
+            h.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=31536000, immutable"),
+            );
+        }
+    }
     resp
 }
 

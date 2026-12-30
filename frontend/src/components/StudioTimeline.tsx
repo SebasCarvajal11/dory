@@ -204,22 +204,22 @@ function TimelinePlayhead({ pxPerSec, isMobile, onStartScrub }: { pxPerSec: numb
   return (
     <div
       style={{ transform: `translateX(${currentTime * pxPerSec}px)` }}
-      className="absolute top-0 bottom-0 left-0 w-[1.5px] bg-[var(--studio-playhead)] pointer-events-none z-20 will-change-transform"
+      className="absolute top-0 bottom-0 left-0 w-[2px] bg-[var(--studio-playhead)] shadow-[0_0_8px_rgba(255,81,51,0.55)] pointer-events-none z-20 will-change-transform"
     >
       <div
         onPointerDown={onStartScrub}
         title="Arrastra el cabezal"
         className={
           isMobile
-            ? "pointer-events-auto touch-none relative w-8 h-7 -ml-[15.25px] flex items-start justify-center cursor-ew-resize"
-            : "pointer-events-auto touch-none relative w-6 h-6 -ml-[11.25px] flex items-start justify-center cursor-ew-resize"
+            ? "pointer-events-auto touch-none relative w-9 h-7 -ml-[17px] flex items-start justify-center cursor-ew-resize"
+            : "pointer-events-auto touch-none relative w-6 h-6 -ml-[11px] flex items-start justify-center cursor-ew-resize"
         }
       >
         <span
           className={
             isMobile
-              ? "w-[14px] h-[12px] bg-[var(--studio-playhead)] rounded-b-[4px] shadow-md border border-white/40"
-              : "w-[11px] h-[9px] bg-[var(--studio-playhead)] rounded-b-[3px] shadow-md border border-white/30"
+              ? "w-[16px] h-[13px] bg-[var(--studio-playhead)] rounded-full shadow-[0_2px_8px_rgba(0,0,0,0.65)] border-2 border-white"
+              : "w-[12px] h-[10px] bg-[var(--studio-playhead)] rounded-b-[4px] shadow-md border border-white/60"
           }
         />
       </div>

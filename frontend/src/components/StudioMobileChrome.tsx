@@ -39,21 +39,21 @@ interface MobileStudioTopBarProps {
 export function MobileStudioTopBar(p: MobileStudioTopBarProps) {
   return (
     <header
-      className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--studio-border)] bg-[var(--studio-panel)]"
+      className="flex shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#090c12]/95 backdrop-blur-xl"
       style={{
         paddingTop: "env(safe-area-inset-top, 0px)",
-        paddingLeft: "max(8px, env(safe-area-inset-left, 0px))",
-        paddingRight: "max(8px, env(safe-area-inset-right, 0px))",
-        height: "calc(46px + env(safe-area-inset-top, 0px))",
+        paddingLeft: "max(10px, env(safe-area-inset-left, 0px))",
+        paddingRight: "max(10px, env(safe-area-inset-right, 0px))",
+        height: "calc(50px + env(safe-area-inset-top, 0px))",
       }}
     >
       <button
         type="button"
         onClick={p.onBack}
         aria-label="Volver al inicio"
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--studio-text-secondary)] active:bg-[var(--studio-hover)] active:text-[var(--studio-text)]"
+        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10 bg-[#121723] text-white/85 active:scale-95 active:bg-[#1b2233]"
       >
-        <ArrowLeft className="h-5 w-5" />
+        <ArrowLeft className="h-[18px] w-[18px]" />
       </button>
 
       <input
@@ -62,7 +62,7 @@ export function MobileStudioTopBar(p: MobileStudioTopBarProps) {
         onChange={(e) => p.onRenameProject(e.target.value)}
         placeholder="Sin título"
         aria-label="Nombre del proyecto"
-        className="min-w-0 flex-1 rounded-lg bg-transparent px-2 py-1 text-center text-[15px] font-semibold tracking-[-0.015em] text-[var(--studio-text)] outline-none placeholder:text-[var(--studio-text-muted)] focus:bg-[var(--studio-elevated)]"
+        className="min-w-0 flex-1 rounded-full bg-transparent px-3 py-1.5 text-center text-[15px] font-semibold tracking-[-0.015em] text-white outline-none placeholder:text-[var(--studio-text-muted)] focus:bg-[#141a28]"
       />
 
       <button
@@ -70,9 +70,9 @@ export function MobileStudioTopBar(p: MobileStudioTopBarProps) {
         onClick={p.onExport}
         disabled={!p.hasMedia || (p.busy !== null && p.busy !== "export")}
         aria-label={p.busy === "export" ? `Exportando ${p.exportPct}%` : `Exportar video (${p.resolutionLabel || "1080P"})`}
-        className="aura-btn-accent flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-semibold active:scale-95 disabled:opacity-45"
+        className="aura-btn-accent flex h-9 shrink-0 items-center gap-1.5 rounded-full px-4 text-[12.5px] font-semibold active:scale-95 disabled:opacity-40"
       >
-        <Download className="h-3.5 w-3.5" strokeWidth={2.2} />
+        <Download className="h-3.5 w-3.5" strokeWidth={2.4} />
         <span className="tabular">
           {p.busy === "export" ? `${p.exportPct}%` : "Exportar"}
         </span>
@@ -113,22 +113,16 @@ function DockAction({
     <button
       type="button"
       onClick={onClick}
-      className={`relative flex min-w-[60px] shrink-0 flex-col items-center justify-center gap-1 rounded-[12px] px-2.5 py-1.5 transition-colors active:scale-95 ${
+      className={`relative flex min-w-[60px] shrink-0 flex-col items-center justify-center gap-1 rounded-[15px] px-2.5 py-1.5 transition-all active:scale-94 ${
         danger
-          ? "text-[var(--danger)] active:bg-[var(--danger-soft)]"
+          ? "text-[#ff8585] active:bg-rose-500/18"
           : active
-            ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
-            : "text-[var(--studio-text-secondary)] active:bg-[var(--studio-hover)] active:text-[var(--studio-text)]"
+            ? "bg-[var(--accent)] text-white shadow-[0_6px_16px_-6px_rgba(47,110,255,0.85)]"
+            : "text-[var(--studio-text-secondary)] active:bg-white/10 active:text-white"
       }`}
     >
-      {active && !danger && (
-        <span
-          aria-hidden="true"
-          className="absolute top-0 h-[2px] w-6 rounded-b-full bg-[var(--accent-hover)]"
-        />
-      )}
-      <Icon className="h-[19px] w-[19px]" strokeWidth={active ? 2.2 : 1.9} />
-      <span className={`whitespace-nowrap text-[11px] leading-tight ${active ? "font-semibold" : "font-medium"}`}>
+      <Icon className="h-[18px] w-[18px]" strokeWidth={active ? 2.3 : 1.95} />
+      <span className={`whitespace-nowrap text-[10.5px] leading-tight ${active ? "font-semibold" : "font-medium"}`}>
         {label}
       </span>
     </button>
@@ -144,14 +138,14 @@ export function MobileStudioBottomBar(p: MobileStudioBottomBarProps) {
   return (
     <nav
       aria-label="Herramientas móviles del editor"
-      className="no-scrollbar flex shrink-0 items-center gap-1 overflow-x-auto border-t border-[var(--studio-border)] bg-[var(--studio-panel)] pt-1.5"
+      className="no-scrollbar flex shrink-0 items-center gap-1 overflow-x-auto border-t border-white/[0.09] bg-[#0b0f17]/96 pt-2 backdrop-blur-xl"
       style={{
-        paddingLeft: "max(8px, env(safe-area-inset-left, 0px))",
-        paddingRight: "max(8px, env(safe-area-inset-right, 0px))",
-        paddingBottom: "calc(6px + env(safe-area-inset-bottom, 0px))",
-        minHeight: "calc(58px + env(safe-area-inset-bottom, 0px))",
-        WebkitMaskImage: "linear-gradient(to right, transparent 0, black 10px, black calc(100% - 14px), transparent 100%)",
-        maskImage: "linear-gradient(to right, transparent 0, black 10px, black calc(100% - 14px), transparent 100%)",
+        paddingLeft: "max(10px, env(safe-area-inset-left, 0px))",
+        paddingRight: "max(10px, env(safe-area-inset-right, 0px))",
+        paddingBottom: "calc(8px + env(safe-area-inset-bottom, 0px))",
+        minHeight: "calc(62px + env(safe-area-inset-bottom, 0px))",
+        WebkitMaskImage: "linear-gradient(to right, transparent 0, black 8px, black calc(100% - 14px), transparent 100%)",
+        maskImage: "linear-gradient(to right, transparent 0, black 8px, black calc(100% - 14px), transparent 100%)",
       }}
     >
       {!isClip ? (
@@ -315,7 +309,7 @@ export function MobileStudioSheet({
             animate={{ y: 0 }}
             exit={{ y: "100%" }}
             transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-            className="flex max-h-[64dvh] landscape:max-h-[82dvh] min-h-[36dvh] w-full flex-col overflow-hidden rounded-t-[18px] border-t border-[var(--studio-border-strong)] bg-[var(--studio-panel)] shadow-[0_-18px_48px_rgba(0,0,0,0.62)]"
+            className="flex max-h-[65dvh] landscape:max-h-[82dvh] min-h-[36dvh] w-full flex-col overflow-hidden rounded-t-[26px] border-t border-white/14 bg-[#0d111a]/98 shadow-[0_-22px_56px_rgba(0,0,0,0.82)] backdrop-blur-2xl"
             style={{
               paddingBottom: "env(safe-area-inset-bottom, 0px)",
               paddingLeft: "env(safe-area-inset-left, 0px)",
@@ -335,18 +329,18 @@ export function MobileStudioSheet({
               onPointerCancel={() => {
                 dragStartYRef.current = null;
               }}
-              className="touch-none flex shrink-0 flex-col items-center border-b border-[var(--studio-border)] px-4 pb-1.5 pt-2"
+              className="touch-none flex shrink-0 flex-col items-center border-b border-white/[0.08] px-4 pb-2 pt-2.5"
             >
-              <div className="mb-1 h-1 w-9 rounded-full bg-white/24" />
+              <div className="mb-2 h-1 w-10 rounded-full bg-white/25" />
               <div className="flex w-full items-center justify-between">
-                <h2 className="truncate pr-2 text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--studio-text)]">
+                <h2 className="truncate pr-2 text-[15px] font-bold tracking-[-0.02em] text-white">
                   {title}
                 </h2>
                 <button
                   type="button"
                   onClick={onClose}
                   aria-label={`Cerrar ${title}`}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--studio-text-secondary)] active:bg-[var(--studio-hover)]"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-white/80 active:bg-white/14"
                 >
                   <X className="h-4 w-4" />
                 </button>
