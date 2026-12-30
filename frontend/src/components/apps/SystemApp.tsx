@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { api, type ExportListItem, type HealthInfo, type SessionInfo, type UploadedMediaItem } from "../../lib/api";
 import { formatBytes } from "../../lib/format";
+import { localMediaStore, type LocalMediaStats } from "../../lib/localMediaStore";
 import { DORY_WALLPAPERS, type WallpaperId } from "../desktop/apps";
 
 interface CacheStats {
@@ -33,6 +34,8 @@ export function SystemApp({
     hasOnnxruntime: boolean;
   } | null>(null);
   const [cache, setCache] = useState<CacheStats | null>(null);
+  const [localStats, setLocalStats] = useState<LocalMediaStats | null>(null);
+  const [confirmClearLocal, setConfirmClearLocal] = useState(false);
   const [uploads, setUploads] = useState<UploadedMediaItem[]>([]);
   const [exportsList, setExportsList] = useState<ExportListItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -40,17 +43,27 @@ export function SystemApp({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmClearId, setConfirmClearId] = useState<string | null>(null);
 
+  const refreshLocal = useCallback(async () => {
+    try {
+      const ls = await localMediaStore.getStats();
+      setLocalStats(ls);
+    } catch {
+      setLocalStats(null);
+    }
+  }, []);
+
   const refresh = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [h, s, ai, c, u, e] = await Promise.all([
+      const [h, s, ai, c, u, e, ls] = await Promise.all([
         api.getHealth(),
         api.getSessionInfo().catch(() => null),
         api.getPythonRuntimeInfo().catch(() => null),
         api.getAuraCacheStats(),
         api.listUploadedMedia(),
         api.listExports(),
+        localMediaStore.getStats().catch(() => null),
       ]);
       setHealth(h);
       setSession(s);
@@ -58,6 +71,7 @@ export function SystemApp({
       setCache(c);
       setUploads(u);
       setExportsList(e);
+      setLocalStats(ls);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -67,7 +81,37 @@ export function SystemApp({
 
   useEffect(() => {
     refresh();
-  }, [refresh]);
+    return localMediaStore.subscribe(() => {
+      void refreshLocal();
+    });
+  }, [refresh, refreshLocal]);
+
+  const handleClearLocal = async () => {
+    setBusy(true);
+    setErrorMsg(null);
+    setConfirmClearLocal(false);
+    try {
+      await localMediaStore.clearAll();
+      await refreshLocal();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveLocalItem = async (key: string) => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      await localMediaStore.removeMedia(key);
+      await refreshLocal();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleClearCache = async (id: string) => {
     setBusy(true);
@@ -322,6 +366,102 @@ export function SystemApp({
             </div>
           ))}
         </div>
+      </section>
+
+      {/* Caché Local en este dispositivo (OPFS / IndexedDB) */}
+      <section className="aura-card mb-4 p-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-[13px] font-semibold text-white/90">
+            <HardDrive size={15} className="text-sky-300" />
+            <span>Copias locales (este dispositivo)</span>
+          </div>
+          <div className="flex items-center gap-2">
+            {localStats && localStats.backend !== "none" && (
+              <span className="rounded bg-sky-500/20 border border-sky-400/35 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-200 uppercase">
+                {localStats.backend === "mixed" ? "OPFS + IDB" : localStats.backend === "opfs" ? "OPFS" : "IndexedDB"}
+              </span>
+            )}
+            <span className="font-mono text-[12px] text-white/70">
+              {formatBytes(localStats?.totalBytes ?? 0)}
+            </span>
+          </div>
+        </div>
+        <div className="mb-3 rounded-lg border border-white/8 bg-white/[0.03] px-3 py-2 text-[11.5px] text-white/65">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {localMediaStore.isSupported()
+                ? `${localStats?.count ?? 0} archivo(s) listos para reproducción instantánea sin red.`
+                : "Este navegador no permite almacenamiento local persistente (modo privado o sin soporte)."}
+            </span>
+            {localStats?.quotaBytes ? (
+              <span className="font-mono text-[11px] text-white/50">
+                Cuota navegador: {formatBytes(localStats.usageBytes ?? 0)} / {formatBytes(localStats.quotaBytes)}
+              </span>
+            ) : null}
+          </div>
+          <p className="mt-1.5 text-[11px] text-white/45">
+            Las copias locales aceleran el preview y mantienen tus videos accesibles si el servidor limpia archivos antiguos. Limpiar aquí no borra nada del servidor.
+          </p>
+        </div>
+        {localStats && localStats.count > 0 && (
+          <>
+            <div className="mb-2.5 flex justify-end">
+              {confirmClearLocal ? (
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-rose-200">¿Borrar copias locales?</span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleClearLocal()}
+                    className="rounded-lg bg-rose-500/80 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500"
+                  >
+                    Confirmar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearLocal(false)}
+                    className="rounded-lg border border-white/15 px-2 py-1 text-[11px] text-white/75 hover:bg-white/10"
+                  >
+                    No
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmClearLocal(true)}
+                  className="rounded-lg border border-rose-400/25 bg-rose-500/12 px-2.5 py-1 text-[11px] font-medium text-rose-200 transition hover:bg-rose-500/22"
+                >
+                  Limpiar copias locales
+                </button>
+              )}
+            </div>
+            <div className="space-y-1.5 max-h-[200px] overflow-y-auto">
+              {localStats.items.map((it) => (
+                <div
+                  key={it.key}
+                  className="flex items-center justify-between rounded-lg border border-white/8 bg-white/[0.03] px-3 py-1.5 text-[12px]"
+                >
+                  <div className="min-w-0 flex-1 pr-3">
+                    <div className="truncate font-medium text-white/90">{it.originalName}</div>
+                    <div className="text-[10.5px] text-white/50 font-mono">
+                      {it.kind.toUpperCase()} · {formatBytes(it.sizeBytes)} · {it.backend === "opfs" ? "OPFS" : "IDB"}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleRemoveLocalItem(it.key)}
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-white/55 transition hover:bg-rose-500/18 hover:text-rose-200"
+                    aria-label={`Eliminar copia local ${it.originalName}`}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
       </section>
 
       {/* Exportaciones recientes */}

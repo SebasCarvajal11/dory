@@ -67,6 +67,7 @@ interface StudioInspectorProps {
   onActiveTabChange?: (tab: InspectorTab) => void;
   missingCount: number;
   missingPaths: Set<string>;
+  localOnlyPaths?: Set<string>;
   fonts?: string[];
   selectedCount?: number;
   onNotify?: (text: string, tone?: "ok" | "error" | "info") => void;
@@ -749,6 +750,12 @@ export function StudioInspector(p: StudioInspectorProps) {
         {(p.selectedCount ?? 1) > 1 && (
           <div className="mt-1 px-2 py-1 rounded-[6px] bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[11px] text-[var(--studio-text)]">
             {p.selectedCount} clips seleccionados
+          </div>
+        )}
+        {c.src && !p.missingPaths.has(c.src) && p.localOnlyPaths?.has(c.src) && (
+          <div className="mt-1.5 px-2 py-1.5 rounded-[7px] bg-sky-500/12 border border-sky-400/35 flex items-center gap-1.5 text-[11px] text-sky-200">
+            <span className="w-1.5 h-1.5 rounded-full bg-sky-400 shrink-0" />
+            <span>Solo en este dispositivo · se subirá al exportar o usar IA</span>
           </div>
         )}
         {c.src && p.missingPaths.has(c.src) && (

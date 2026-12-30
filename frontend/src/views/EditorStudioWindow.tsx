@@ -38,7 +38,21 @@ import {
 } from "../hooks/useStudioDrag";
 import { useStudioLayout } from "../hooks/useStudioLayout";
 import { useStudioVoiceover } from "../hooks/useStudioVoiceover";
-import { api, pickLocalMediaFile, uploadFileToServer, type SubtitleProgressPayload, type UploadedMediaItem } from "../lib/api";
+import {
+  api,
+  cacheLocalMediaCopy,
+  pickLocalMediaFile,
+  syncLocalMediaPathsToServer,
+  uploadFileToServer,
+  type SubtitleProgressPayload,
+  type UploadedMediaItem,
+} from "../lib/api";
+import {
+  inferLocalMediaKind,
+  localMediaStore,
+  type LocalMediaFingerprint,
+  type LocalMediaKind,
+} from "../lib/localMediaStore";
 import {
   buildMissingMediaEntries,
   findMatchingMissingEntry,
@@ -127,6 +141,7 @@ import {
   PRESETS_KEY,
   readRecoverableLocalDraft,
   relinkMediaPath,
+  remapProjectMediaPaths,
   resolveProjectRelativePaths,
   sanitizeProject,
   suggestProjectFilename,
@@ -305,7 +320,177 @@ export function EditorStudioWindow({
   const [extDropInd, setExtDropInd] = useState<TimelineDropIndicator | null>(null);
   const [pendingDropProject, setPendingDropProject] = useState<{ raw: string; path: string } | null>(null);
   const [pendingOpenAction, setPendingOpenAction] = useState<{ kind: "dialog" } | { kind: "recent"; path: string } | null>(null);
-  const [missingPaths, setMissingPaths] = useState<Set<string>>(new Set());
+  const [serverMissingPaths, setServerMissingPaths] = useState<Set<string>>(new Set());
+  const [localUrlMap, setLocalUrlMap] = useState<Record<string, string>>({});
+  const localUrlMapRef = useRef<Record<string, string>>({});
+  localUrlMapRef.current = localUrlMap;
+  const localKeysRef = useRef<Map<string, string>>(new Map());
+  const failedLocalUrlsRef = useRef<Set<string>>(new Set());
+  const localLookupInFlightRef = useRef<Set<string>>(new Set());
+
+  const localOnlyPaths = useMemo(() => {
+    const next = new Set<string>();
+    for (const p of serverMissingPaths) {
+      if (localUrlMap[p]) next.add(p);
+    }
+    return next;
+  }, [serverMissingPaths, localUrlMap]);
+
+  const missingPaths = useMemo(() => {
+    const next = new Set<string>();
+    for (const p of serverMissingPaths) {
+      if (!localUrlMap[p]) next.add(p);
+    }
+    return next;
+  }, [serverMissingPaths, localUrlMap]);
+
+  const buildFingerprintMap = useCallback((proj: StudioProject): Map<string, LocalMediaFingerprint> => {
+    const map = new Map<string, LocalMediaFingerprint>();
+    for (const a of proj.mediaBin ?? []) {
+      if (!a.src) continue;
+      map.set(a.src, {
+        originalName: a.fingerprint?.originalName ?? a.name,
+        sizeBytes: a.fingerprint?.sizeBytes,
+        kind: a.kind,
+      });
+    }
+    for (const c of proj.clips) {
+      if (!c.src || (c.kind !== "video" && c.kind !== "image" && c.kind !== "audio")) continue;
+      const prev = map.get(c.src);
+      map.set(c.src, {
+        originalName: prev?.originalName ?? c.fingerprint?.originalName ?? c.name,
+        sizeBytes: prev?.sizeBytes ?? c.fingerprint?.sizeBytes,
+        kind: prev?.kind ?? c.kind,
+      });
+    }
+    if (proj.watermark?.path && !map.has(proj.watermark.path)) {
+      map.set(proj.watermark.path, {
+        originalName: fileBaseName(proj.watermark.path),
+        kind: "image",
+      });
+    }
+    if (proj.lutPath && !map.has(proj.lutPath)) {
+      map.set(proj.lutPath, {
+        originalName: fileBaseName(proj.lutPath),
+        kind: "lut",
+      });
+    }
+    return map;
+  }, []);
+
+  const cacheLocalFileAsync = useCallback((
+    relPath: string,
+    file: Blob,
+    meta: { originalName: string; kind?: LocalMediaKind; mimeType?: string; sizeBytes?: number }
+  ) => {
+    if (!relPath || relPath.startsWith("blob:")) return;
+    void cacheLocalMediaCopy(relPath, file, meta).then(async (saved) => {
+      if (!saved) return;
+      const acquired = await localMediaStore.acquireLocalUrl(relPath, {
+        originalName: meta.originalName,
+        sizeBytes: meta.sizeBytes || file.size,
+        kind: meta.kind,
+      }).catch(() => null);
+      if (!acquired || failedLocalUrlsRef.current.has(acquired.url)) return;
+      const prevKey = localKeysRef.current.get(relPath);
+      if (prevKey && prevKey !== acquired.key) {
+        localMediaStore.releaseLocalUrl(prevKey);
+      }
+      localKeysRef.current.set(relPath, acquired.key);
+      setLocalUrlMap((prev) => (prev[relPath] === acquired.url ? prev : { ...prev, [relPath]: acquired.url }));
+    });
+  }, []);
+
+  const handleLocalUrlError = useCallback((src: string, badUrl: string) => {
+    failedLocalUrlsRef.current.add(badUrl);
+    const key = localKeysRef.current.get(src);
+    if (key) {
+      localKeysRef.current.delete(src);
+      localMediaStore.releaseLocalUrl(key);
+      localMediaStore.invalidateLocalUrl(key, false);
+    }
+    setLocalUrlMap((prev) => {
+      if (!(src in prev) || prev[src] !== badUrl) return prev;
+      const next = { ...prev };
+      delete next[src];
+      return next;
+    });
+  }, []);
+
+  const hydrateLocalUrlsForProject = useCallback(async (proj: StudioProject): Promise<Set<string>> => {
+    const resolved = new Set<string>(Object.keys(localUrlMapRef.current));
+    if (!localMediaStore.isSupported()) return resolved;
+    const paths = collectProjectPaths(proj);
+    const fps = buildFingerprintMap(proj);
+    const updates: Record<string, string> = {};
+    for (const p of paths) {
+      if (localUrlMapRef.current[p] || localLookupInFlightRef.current.has(p)) continue;
+      // Skip bg masks (server-generated derivative masks)
+      if (proj.clips.some((c) => c.bgMaskPath === p)) continue;
+      localLookupInFlightRef.current.add(p);
+      try {
+        const hit = await localMediaStore.acquireLocalUrl(p, fps.get(p));
+        if (hit && !failedLocalUrlsRef.current.has(hit.url)) {
+          localKeysRef.current.set(p, hit.key);
+          updates[p] = hit.url;
+          resolved.add(p);
+        } else if (hit) {
+          localMediaStore.releaseLocalUrl(hit.key);
+        }
+      } catch {
+        // Ignore local read failure and fall back to server
+      } finally {
+        localLookupInFlightRef.current.delete(p);
+      }
+    }
+    if (Object.keys(updates).length > 0) {
+      setLocalUrlMap((prev) => ({ ...prev, ...updates }));
+    }
+    return resolved;
+  }, [buildFingerprintMap]);
+
+  // Keep object URLs alive only while mounted; safely release on unmount.
+  useEffect(() => {
+    return () => {
+      for (const key of localKeysRef.current.values()) {
+        localMediaStore.releaseLocalUrl(key);
+      }
+      localKeysRef.current.clear();
+      localMediaStore.revokeUnusedUrls();
+    };
+  }, []);
+
+  // Automatically resolve local copies when project media paths change.
+  const projectPathsSig = useMemo(() => collectProjectPaths(project).sort().join("|"), [project]);
+  useEffect(() => {
+    if (!projectPathsSig) return;
+    void hydrateLocalUrlsForProject(projectRef.current);
+  }, [projectPathsSig, hydrateLocalUrlsForProject]);
+
+  // Clear local URL map entries promptly if user clears local storage in SystemApp.
+  useEffect(() => {
+    return localMediaStore.subscribe(() => {
+      void localMediaStore.listMedia().then((items) => {
+        const liveKeys = new Set(items.map((it) => it.key));
+        let changed = false;
+        const removedPaths: string[] = [];
+        for (const [p, key] of Array.from(localKeysRef.current.entries())) {
+          if (!liveKeys.has(key)) {
+            localKeysRef.current.delete(p);
+            removedPaths.push(p);
+            changed = true;
+          }
+        }
+        if (changed) {
+          setLocalUrlMap((prev) => {
+            const next = { ...prev };
+            for (const p of removedPaths) delete next[p];
+            return next;
+          });
+        }
+      });
+    });
+  }, []);
   const [relinkModalOpen, setRelinkModalOpen] = useState(false);
   const [relinkFocusPath, setRelinkFocusPath] = useState<string | null>(null);
   const [pendingSessionRecovery, setPendingSessionRecovery] = useState<{
@@ -367,10 +552,12 @@ export function EditorStudioWindow({
   const verifyMediaPaths = useCallback(async (proj: StudioProject) => {
     const paths = collectProjectPaths(proj);
     if (paths.length === 0) {
-      setMissingPaths(new Set());
+      setServerMissingPaths(new Set());
       return;
     }
     const startEpoch = projectEpochRef.current;
+    // Hydrate OPFS / IndexedDB local copies in parallel with server existence check
+    const localPromise = hydrateLocalUrlsForProject(proj);
     // Non-blocking discovery of already-generated preview proxies on disk (survives reloads)
     const videoPaths = Array.from(
       new Set(proj.clips.filter((c) => c.kind === "video" && c.src).map((c) => c.src))
@@ -397,18 +584,28 @@ export function EditorStudioWindow({
         .catch(() => {});
     }
     // /api/media/exists returns the paths that DO exist; invert to find missing ones
-    const existing = await api.checkFilesExist(paths).catch(() => null);
+    const [existing, localAvailable] = await Promise.all([
+      api.checkFilesExist(paths).catch(() => null),
+      localPromise,
+    ]);
     if (!existing || projectEpochRef.current !== startEpoch) return;
     const existingSet = new Set(existing);
-    const missing = paths.filter((p) => !existingSet.has(p));
-    setMissingPaths(new Set(missing));
-    if (missing.length > 0) {
-      notify(`${missing.length} archivo(s) de medio no encontrados en esta sesión.`, "error", {
+    const missingOnServer = paths.filter((p) => !existingSet.has(p));
+    setServerMissingPaths(new Set(missingOnServer));
+    const trulyMissing = missingOnServer.filter((p) => !localAvailable.has(p));
+    const localOnlyCount = missingOnServer.length - trulyMissing.length;
+    if (trulyMissing.length > 0) {
+      notify(`${trulyMissing.length} archivo(s) de medio no encontrados en esta sesión.`, "error", {
         label: "Reconectar",
         onClick: () => openRelinkModal(),
       });
+    } else if (localOnlyCount > 0) {
+      notify(
+        `${localOnlyCount} archivo(s) disponibles solo en este dispositivo (reproducción local activa).`,
+        "info"
+      );
     }
-  }, [notify, openRelinkModal]);
+  }, [hydrateLocalUrlsForProject, notify, openRelinkModal]);
 
   const selectSingleClip = useCallback((id: string | null) => {
     setSelectedClipId(id);
@@ -717,6 +914,47 @@ export function EditorStudioWindow({
     commitFn(() => next);
   }, [commitFn]);
 
+  const ensurePathsOnServer = useCallback(async (
+    paths: string[],
+    opts?: { silent?: boolean }
+  ): Promise<{ ok: boolean; pathMap: Map<string, string>; missingOnBoth: string[] }> => {
+    const cur = projectRef.current;
+    const fps = buildFingerprintMap(cur);
+    const res = await syncLocalMediaPathsToServer(paths, fps);
+    if (res.uploadedCount > 0 && !opts?.silent) {
+      notify(`Sincronizado(s) ${res.uploadedCount} archivo(s) local(es) con el servidor.`, "info");
+    }
+    if (res.pathMap.size > 0) {
+      setLocalUrlMap((prev) => {
+        const next = { ...prev };
+        for (const [oldP, newP] of res.pathMap.entries()) {
+          if (next[oldP] && !next[newP]) next[newP] = next[oldP];
+          const oldKey = localKeysRef.current.get(oldP);
+          if (oldKey) localKeysRef.current.set(newP, oldKey);
+        }
+        return next;
+      });
+      const remapped = remapProjectMediaPaths(projectRef.current, res.pathMap);
+      if (remapped !== projectRef.current) {
+        commitFn(() => remapped);
+      }
+    }
+    setServerMissingPaths((prev) => {
+      if (prev.size === 0 && res.missingOnBoth.length === 0) return prev;
+      const next = new Set(prev);
+      for (const p of paths) {
+        if (!res.missingOnBoth.includes(p)) next.delete(p);
+      }
+      for (const m of res.missingOnBoth) next.add(m);
+      return next;
+    });
+    return {
+      ok: res.missingOnBoth.length === 0,
+      pathMap: res.pathMap,
+      missingOnBoth: res.missingOnBoth,
+    };
+  }, [buildFingerprintMap, commitFn, notify]);
+
   const addBlurRegion = useCallback(() => {
     const cur = projectRef.current;
     const sel = cur.clips.find((c) => c.id === selectedClipId);
@@ -979,11 +1217,17 @@ export function EditorStudioWindow({
     savedSnapshotRef.current = JSON.stringify(EMPTY_STUDIO_PROJECT);
     setPlaying(false); setPlayhead(0); selectSingleClip(null); setCropMode(false);
     setProxyMap({});
-    setPast([]); setFuture([]); setDirty(false); setMissingPaths(new Set());
+    setPast([]); setFuture([]); setDirty(false); setServerMissingPaths(new Set());
     setProjectFilePath(null);
     persistProjectPath(null);
     projectRef.current = EMPTY_STUDIO_PROJECT;
     setProject(EMPTY_STUDIO_PROJECT);
+    for (const key of localKeysRef.current.values()) {
+      localMediaStore.releaseLocalUrl(key);
+    }
+    localKeysRef.current.clear();
+    setLocalUrlMap({});
+    localMediaStore.revokeUnusedUrls();
     clearLocalAutosave();
     if (activeSidRef.current) {
       try { localStorage.setItem(AUTOSAVE_SID_KEY, activeSidRef.current); } catch {}
@@ -1687,6 +1931,12 @@ export function EditorStudioWindow({
         return notify("Desbloquea la pista destino antes de añadir clips.", "error");
       }
       const uploaded = await uploadFileToServer(file);
+      cacheLocalFileAsync(uploaded.path, file, {
+        originalName: uploaded.originalName || file.name,
+        kind: kind === "overlay" ? "video" : kind,
+        mimeType: file.type,
+        sizeBytes: uploaded.sizeBytes || file.size,
+      });
       await importMediaPath(uploaded.path, {
         forcedKind: kind,
         fingerprintMeta: {
@@ -1717,7 +1967,7 @@ export function EditorStudioWindow({
     const ext = path.slice(path.lastIndexOf(".")).toLowerCase();
     if (ext === ".cube") {
       commitFn((c) => ({ ...c, lutPath: path }));
-      setMissingPaths((prev) => {
+      setServerMissingPaths((prev) => {
         if (!prev.has(path)) return prev;
         const next = new Set(prev);
         next.delete(path);
@@ -2639,9 +2889,15 @@ export function EditorStudioWindow({
     const snapClip = { id: sel.id, src: sel.src, sourceStart: sel.sourceStart, duration: sel.duration, speed: sel.speed, trackId: sel.trackId };
     const stylePreset = getAutoCutPreset(autoCutStyle);
     try {
+      const syncRes = await ensurePathsOnServer([sel.src]);
+      if (!syncRes.ok) {
+        return notify("El archivo de este clip no está disponible en el servidor ni en este dispositivo.", "error");
+      }
+      const mappedSrc = syncRes.pathMap.get(sel.src) ?? sel.src;
+      snapClip.src = mappedSrc;
       const srcEnd = sel.sourceStart + sel.duration * sel.speed;
       const smart = await api.detectSilenceSmart({
-        path: sel.src,
+        path: mappedSrc,
         trimStart: sel.sourceStart,
         trimEnd: srcEnd,
         noiseDb: autoCutDb,
@@ -2751,8 +3007,13 @@ export function EditorStudioWindow({
     const token = beginBusy("hook");
     if (token === null) return;
     try {
+      const syncRes = await ensurePathsOnServer([sel.src]);
+      if (!syncRes.ok) {
+        return notify("El archivo de este clip no está disponible en el servidor ni en este dispositivo.", "error");
+      }
+      const mappedSrc = syncRes.pathMap.get(sel.src) ?? sel.src;
       const speed = Math.max(0.5, sel.speed || 1);
-      const h = await api.detectHookWindow(sel.src, sel.sourceStart, sel.duration * speed, 3.0);
+      const h = await api.detectHookWindow(mappedSrc, sel.sourceStart, sel.duration * speed, 3.0);
       const tlStart = sel.reversed
         ? Number(Math.max(sel.timelineStart, sel.timelineStart + sel.duration - h.endOffset / speed).toFixed(2))
         : Number((sel.timelineStart + h.startOffset / speed).toFixed(2));
@@ -2790,7 +3051,7 @@ export function EditorStudioWindow({
     setSubProgress(null);
     setSubElapsedSec(0);
     setExportPct(0);
-    const startEpoch = projectEpochRef.current;
+    let startEpoch = projectEpochRef.current;
     const snapMap = new Map(
       targets.map((t) => [
         t.id,
@@ -2798,12 +3059,26 @@ export function EditorStudioWindow({
       ])
     );
     try {
-      const batchInput = targets.map((t) => ({
-        id: t.id,
-        path: t.src,
-        sourceStart: t.sourceStart,
-        sourceDuration: t.duration * Math.max(0.5, t.speed || 1),
-      }));
+      const syncRes = await ensurePathsOnServer(targets.map((t) => t.src));
+      if (!syncRes.ok) {
+        return notify("Faltan archivos de audio/video en el servidor y en este dispositivo para transcribir.", "error");
+      }
+      if (syncRes.pathMap.size > 0) {
+        startEpoch = projectEpochRef.current;
+      }
+      const batchInput = targets.map((t) => {
+        const mappedSrc = syncRes.pathMap.get(t.src) ?? t.src;
+        if (mappedSrc !== t.src) {
+          const prevSnap = snapMap.get(t.id);
+          if (prevSnap) snapMap.set(t.id, { ...prevSnap, src: mappedSrc });
+        }
+        return {
+          id: t.id,
+          path: mappedSrc,
+          sourceStart: t.sourceStart,
+          sourceDuration: t.duration * Math.max(0.5, t.speed || 1),
+        };
+      });
       const batchResults = await api.generateAutoSubtitlesBatch(batchInput, subLang, maxWords);
       if (projectEpochRef.current !== startEpoch) {
         notify("Transcripción descartada porque cambiaste de proyecto.", "info");
@@ -3541,7 +3816,15 @@ export function EditorStudioWindow({
   );
 
   const handleVoiceClipReady = useCallback(
-    (clip: StudioClip) => {
+    (clip: StudioClip, blob?: Blob) => {
+      if (blob && clip.src) {
+        cacheLocalFileAsync(clip.src, blob, {
+          originalName: clip.fingerprint?.originalName || clip.name,
+          kind: "audio",
+          mimeType: blob.type || "audio/webm",
+          sizeBytes: blob.size,
+        });
+      }
       let insertedId = clip.id;
       commitFn((cur) => {
         const curTrack = cur.tracks.find((t) => t.id === clip.trackId);
@@ -3554,7 +3837,7 @@ export function EditorStudioWindow({
       });
       selectSingleClip(insertedId);
     },
-    [commitFn, ensureTrackForKind, selectSingleClip]
+    [cacheLocalFileAsync, commitFn, ensureTrackForKind, selectSingleClip]
   );
 
   const { isRecordingVoice, countdown: voiceCountdown, voiceElapsed, micLevel, micClipping, busyVoiceover, toggleVoiceover } = useStudioVoiceover({
@@ -3663,20 +3946,32 @@ export function EditorStudioWindow({
       const file = await pickLocalMediaFile(kind);
       if (!file) return;
       const uploaded = await uploadFileToServer(file);
+      cacheLocalFileAsync(uploaded.path, file, {
+        originalName: uploaded.originalName || file.name,
+        kind: kind === "lut" ? "lut" : inferLocalMediaKind(file.name, file.type),
+        mimeType: file.type,
+        sizeBytes: uploaded.sizeBytes || file.size,
+      });
       await relinkWithUploadedItem(oldSrc, uploaded, kind);
     } catch (e) {
       notify(String(e), "error");
     }
-  }, [relinkWithUploadedItem, notify]);
+  }, [cacheLocalFileAsync, relinkWithUploadedItem, notify]);
 
   const relinkFromFile = useCallback(async (oldSrc: string, file: File, kind: RelinkAssetKind) => {
     try {
       const uploaded = await uploadFileToServer(file);
+      cacheLocalFileAsync(uploaded.path, file, {
+        originalName: uploaded.originalName || file.name,
+        kind: kind === "lut" ? "lut" : inferLocalMediaKind(file.name, file.type),
+        mimeType: file.type,
+        sizeBytes: uploaded.sizeBytes || file.size,
+      });
       await relinkWithUploadedItem(oldSrc, uploaded, kind);
     } catch (e) {
       notify(String(e), "error");
     }
-  }, [relinkWithUploadedItem, notify]);
+  }, [cacheLocalFileAsync, relinkWithUploadedItem, notify]);
 
   const handleRecoverSessionDraft = useCallback(() => {
     const rec = pendingSessionRecovery;
@@ -3740,7 +4035,13 @@ export function EditorStudioWindow({
     setPast([]);
     setFuture([]);
     setDirty(false);
-    setMissingPaths(new Set());
+    setServerMissingPaths(new Set());
+    for (const key of localKeysRef.current.values()) {
+      localMediaStore.releaseLocalUrl(key);
+    }
+    localKeysRef.current.clear();
+    setLocalUrlMap({});
+    localMediaStore.revokeUnusedUrls();
     setProjectFilePath(null);
     persistProjectPath(null);
     autosaveHydratedRef.current = true;
@@ -3748,46 +4049,44 @@ export function EditorStudioWindow({
     notify("Nuevo proyecto iniciado.");
   }, [pendingSessionRecovery, notify]);
 
-  const validateExportAssets = useCallback(async (cur: StudioProject, opts?: { audioOnly?: boolean }): Promise<boolean> => {
+  const validateExportAssets = useCallback(async (
+    cur: StudioProject,
+    opts?: { audioOnly?: boolean }
+  ): Promise<{ ok: boolean; project: StudioProject }> => {
     const req = collectExportRequiredPaths(cur, opts);
     const allToCheck = [...req.mediaPaths, ...req.maskPaths, ...(req.lutPath ? [req.lutPath] : [])];
-    if (allToCheck.length === 0) return true;
-    // /api/media/exists returns the paths that DO exist; invert to find missing ones
-    const existing = await api.checkFilesExist(allToCheck).catch(() => null);
-    if (!existing) return true;
-    const existingSet = new Set(existing);
-    const missing = Array.from(new Set(allToCheck.filter((p) => !existingSet.has(p))));
-    if (missing.length === 0) return true;
-    const missingSet = new Set(missing);
-    setMissingPaths((prev) => {
-      const merged = new Set(prev);
-      for (const m of missing) merged.add(m);
-      return merged;
-    });
+    if (allToCheck.length === 0) return { ok: true, project: cur };
+    // Auto-upload any media missing on server that is available locally in OPFS/IndexedDB
+    const syncRes = await ensurePathsOnServer(allToCheck);
+    const nextProj = syncRes.pathMap.size > 0 ? remapProjectMediaPaths(cur, syncRes.pathMap) : cur;
+    if (syncRes.ok) return { ok: true, project: nextProj };
+    const missingSet = new Set(syncRes.missingOnBoth);
     const missingMasks = req.maskPaths.filter((p) => missingSet.has(p));
     const missingMedia = req.mediaPaths.filter((p) => missingSet.has(p));
     if (missingMedia.length > 0) {
       notify(`Faltan ${missingMedia.length} medio(s) usados en el rango de exportación. Revincúlalos antes de exportar.`, "error");
-      return false;
+      return { ok: false, project: nextProj };
     }
     if (missingMasks.length > 0) {
       notify(`Faltan ${missingMasks.length} recorte(s) de fondo en este tramo. Restaura el fondo o actualízalos antes de exportar.`, "error");
-      return false;
+      return { ok: false, project: nextProj };
     }
     if (req.lutPath && missingSet.has(req.lutPath)) {
       notify("No se encontró el filtro de color (.cube). Búscalo o quítalo en Color antes de exportar.", "error");
-      return false;
+      return { ok: false, project: nextProj };
     }
-    return true;
-  }, [notify]);
+    return { ok: true, project: nextProj };
+  }, [ensurePathsOnServer, notify]);
 
   const exportStudio = async (): Promise<boolean> => {
-    const cur = projectRef.current;
+    let cur = projectRef.current;
     if (getProjectDuration(cur.clips) < 0.2) {
       notify("Añade al menos un clip antes de exportar.", "error");
       return false;
     }
-    if (!(await validateExportAssets(cur))) return false;
+    const check = await validateExportAssets(cur);
+    if (!check.ok) return false;
+    cur = check.project;
     const token = beginBusy("export");
     if (token === null) return false;
     setExportModalOpen(false);
@@ -3815,13 +4114,15 @@ export function EditorStudioWindow({
   };
 
   const exportBatch = async (opts: BatchExportOptions): Promise<boolean> => {
-    const cur = projectRef.current;
+    let cur = projectRef.current;
     const dur = getProjectDuration(cur.clips);
     if (dur < 0.2) {
       notify("Añade al menos un clip antes de exportar.", "error");
       return false;
     }
-    if (!(await validateExportAssets(cur))) return false;
+    const check = await validateExportAssets(cur);
+    if (!check.ok) return false;
+    cur = check.project;
     const totalTasks = opts.aspects.length + (opts.includeThumbnail ? 1 : 0) + (opts.includeSrt ? 1 : 0);
     if (totalTasks === 0) return false;
     const token = beginBusy("batch");
@@ -3906,12 +4207,14 @@ export function EditorStudioWindow({
   };
 
   const exportGifClip = async (): Promise<boolean> => {
-    const cur = projectRef.current;
+    let cur = projectRef.current;
     if (getProjectDuration(cur.clips) < 0.2) {
       notify("Añade al menos un clip antes de exportar.", "error");
       return false;
     }
-    if (!(await validateExportAssets(cur))) return false;
+    const check = await validateExportAssets(cur);
+    if (!check.ok) return false;
+    cur = check.project;
     const token = beginBusy("gif");
     if (token === null) return false;
     setExportModalOpen(false);
@@ -3933,12 +4236,14 @@ export function EditorStudioWindow({
   };
 
   const exportAudioClip = async (format: "mp3" | "m4a" | "wav" | "flac"): Promise<boolean> => {
-    const cur = projectRef.current;
+    let cur = projectRef.current;
     if (getProjectDuration(cur.clips) < 0.2) {
       notify("Añade al menos un clip con audio antes de exportar.", "error");
       return false;
     }
-    if (!(await validateExportAssets(cur, { audioOnly: true }))) return false;
+    const check = await validateExportAssets(cur, { audioOnly: true });
+    if (!check.ok) return false;
+    cur = check.project;
     const token = beginBusy("audio");
     if (token === null) return false;
     setExportModalOpen(false);
@@ -3960,13 +4265,15 @@ export function EditorStudioWindow({
   };
 
   const captureThumb = async (atTimeSec?: number) => {
-    const cur = projectRef.current;
+    let cur = projectRef.current;
     if (getProjectDuration(cur.clips) < 0.2) return;
     if (atTimeSec === undefined) {
       setThumbnailModalOpen(true);
       return;
     }
-    if (!(await validateExportAssets(cur))) return;
+    const check = await validateExportAssets(cur);
+    if (!check.ok) return;
+    cur = check.project;
     const token = beginBusy("thumbnail");
     if (token === null) return;
     setThumbnailModalOpen(false);
@@ -4494,7 +4801,7 @@ export function EditorStudioWindow({
     if (lockedTrackIds.has(sel.trackId)) return notify("La pista está bloqueada.", "error");
     const token = beginBusy("reframe");
     if (token === null) return;
-    const startEpoch = projectEpochRef.current;
+    let startEpoch = projectEpochRef.current;
     const snap = {
       id: sel.id,
       src: sel.src,
@@ -4511,7 +4818,16 @@ export function EditorStudioWindow({
       aspect: cur.aspect,
     };
     try {
-      const pts = await api.autoReframeFaces(sel.src, sel.sourceStart, sel.duration * snap.speed, snap.speed, {
+      const syncRes = await ensurePathsOnServer([sel.src]);
+      if (!syncRes.ok) {
+        return notify("El archivo de este clip no está disponible en el servidor ni en este dispositivo.", "error");
+      }
+      if (syncRes.pathMap.size > 0) {
+        startEpoch = projectEpochRef.current;
+      }
+      const mappedSrc = syncRes.pathMap.get(sel.src) ?? sel.src;
+      snap.src = mappedSrc;
+      const pts = await api.autoReframeFaces(mappedSrc, sel.sourceStart, sel.duration * snap.speed, snap.speed, {
         cropX: sel.cropX,
         cropY: sel.cropY,
         cropW: sel.cropW,
@@ -4591,11 +4907,20 @@ export function EditorStudioWindow({
     }
     const token = beginBusy("bgremove");
     if (token === null) return;
-    const startEpoch = projectEpochRef.current;
+    let startEpoch = projectEpochRef.current;
     const snap = { id: sel.id, src: sel.src, sourceStart: sel.sourceStart, duration: sel.duration, speed };
     try {
+      const syncRes = await ensurePathsOnServer([sel.src]);
+      if (!syncRes.ok) {
+        return notify("El archivo de este clip no está disponible en el servidor ni en este dispositivo.", "error");
+      }
+      if (syncRes.pathMap.size > 0) {
+        startEpoch = projectEpochRef.current;
+      }
+      const mappedSrc = syncRes.pathMap.get(sel.src) ?? sel.src;
+      snap.src = mappedSrc;
       const res = await api.removeClipBackground(
-        sel.src,
+        mappedSrc,
         sel.kind === "image",
         sel.sourceStart,
         srcDur
@@ -4924,6 +5249,8 @@ export function EditorStudioWindow({
           onCancelSubtitles={() => void cancelActiveTask()}
           activeSid={activeSid}
           missingPaths={missingPaths}
+          localUrlMap={localUrlMap}
+          localOnlyPaths={localOnlyPaths}
           externalDropZone={extDropZone}
           onBeginDrag={beginDrag}
           onRemoveBinAsset={(src) => {
@@ -4962,6 +5289,9 @@ export function EditorStudioWindow({
           safeZones={safeZones} showGuides={showGuides}
           proxyMap={proxyMap}
           onProxyError={handleProxyError}
+          localUrlMap={localUrlMap}
+          onLocalUrlError={handleLocalUrlError}
+          localOnlyPaths={localOnlyPaths}
           missingPaths={missingPaths}
           onOpenRelink={(src) => openRelinkModal(src)}
           masterVolume={masterVolume} masterMuted={masterMuted}
@@ -5037,6 +5367,7 @@ export function EditorStudioWindow({
           onActiveTabChange={setActiveInspectorTab}
           missingCount={missingPaths.size}
           missingPaths={missingPaths}
+          localOnlyPaths={localOnlyPaths}
           fonts={fonts}
           selectedCount={selectedClipIds.size}
           onNotify={notify}
@@ -5209,6 +5540,38 @@ export function EditorStudioWindow({
       </AnimatePresence>
 
       <AnimatePresence initial={false}>
+        {localOnlyPaths.size > 0 && missingPaths.size === 0 && !pendingSessionRecovery && (
+          <motion.div
+            key="studio-local-only-banner"
+            role="status"
+            aria-live="polite"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto", transition: EASE_ENTER }}
+            exit={{ opacity: 0, height: 0, transition: EASE_EXIT }}
+            className="overflow-hidden bg-[#0e2236] border-b border-sky-400/35 shrink-0"
+          >
+            <div className="px-3 lg:px-4 py-1.5 flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 min-w-0 text-[11.5px] font-medium text-sky-100">
+                <span className="w-2 h-2 rounded-full bg-sky-400 shrink-0" />
+                <span className="truncate">
+                  {localOnlyPaths.size === 1
+                    ? "1 medio solo en este dispositivo · Reproducción local activa (se subirá al exportar o usar IA)."
+                    : `${localOnlyPaths.size} medios solo en este dispositivo · Reproducción local activa (se subirán al exportar o usar IA).`}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void ensurePathsOnServer(Array.from(localOnlyPaths))}
+                className="px-2.5 py-1 rounded-[6px] bg-sky-500/25 hover:bg-sky-500/35 border border-sky-400/40 text-sky-100 text-[11px] font-semibold shrink-0 cursor-pointer active:scale-95 transition"
+              >
+                Subir ahora
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence initial={false}>
         {missingPaths.size > 0 && !pendingSessionRecovery && (
           <motion.div
             key="studio-missing-banner"
@@ -5359,7 +5722,7 @@ export function EditorStudioWindow({
 
       <StudioTimeline
         tracks={project.tracks} clips={project.clips} selectedClipId={selectedClipId} selectedClipIds={selectedClipIds} activeTrackId={activeTrackId}
-        missingPaths={missingPaths} linkedMode={linkedMode} rippleMode={rippleMode}
+        missingPaths={missingPaths} localUrlMap={localUrlMap} localOnlyPaths={localOnlyPaths} linkedMode={linkedMode} rippleMode={rippleMode}
         canUndo={past.length > 0} canRedo={future.length > 0}
         canPaste={canPaste} canPasteStyle={canPasteStyle}
         busyAutoCut={busy === "autocut"} busyHook={busy === "hook"}
@@ -5588,16 +5951,22 @@ export function EditorStudioWindow({
                   const req = pendingUploadRelink;
                   setPendingUploadRelink(null);
                   void uploadFileToServer(req.file)
-                    .then((uploaded) =>
-                      importMediaPath(uploaded.path, {
+                    .then((uploaded) => {
+                      cacheLocalFileAsync(uploaded.path, req.file, {
+                        originalName: uploaded.originalName || req.file.name,
+                        kind: req.kind === "overlay" ? "video" : req.kind,
+                        mimeType: req.file.type,
+                        sizeBytes: uploaded.sizeBytes || req.file.size,
+                      });
+                      return importMediaPath(uploaded.path, {
                         forcedKind: req.kind,
                         fingerprintMeta: {
                           originalName: uploaded.originalName || req.file.name,
                           sizeBytes: uploaded.sizeBytes || req.file.size,
                           deduplicated: uploaded.deduplicated,
                         },
-                      })
-                    )
+                      });
+                    })
                     .catch((e) => notify(String(e), "error"));
                 }}
                 className="aura-btn-secondary px-3.5 py-1.5 text-[12px] cursor-pointer"

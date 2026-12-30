@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { safeConvertFileSrc as convertFileSrc } from "../lib/tauriWindow";
+import { mediaCrossOrigin, safeConvertFileSrc as convertFileSrc } from "../lib/tauriWindow";
 import { AlertTriangle, Film, Link2, Upload } from "lucide-react";
 import { api } from "../lib/api";
 import { getPlayhead, registerMasterClock, usePlayhead } from "../lib/playheadStore";
@@ -28,6 +28,9 @@ interface StudioPreviewProps {
   showGuides: boolean;
   proxyMap?: Record<string, string>;
   onProxyError?: (src: string, badProxyPath: string) => void;
+  localUrlMap?: Record<string, string>;
+  onLocalUrlError?: (src: string, badLocalUrl: string) => void;
+  localOnlyPaths?: Set<string>;
   missingPaths?: Set<string>;
   onOpenRelink?: (src?: string) => void;
   masterVolume: number;
@@ -141,29 +144,43 @@ function clampSeekTarget(el: HTMLMediaElement, target: number): number {
 function UpcomingPreloadVideo({
   clip,
   proxySrc,
+  localUrl,
   useProxy,
   onProxyError,
+  onLocalUrlError,
 }: {
   clip: StudioClip;
   proxySrc?: string;
+  localUrl?: string;
   useProxy: boolean;
   onProxyError?: (src: string, badProxyPath: string) => void;
+  onLocalUrlError?: (src: string, badLocalUrl: string) => void;
 }) {
+  const [localFailed, setLocalFailed] = useState(false);
   const [proxyFailed, setProxyFailed] = useState(false);
+  useEffect(() => {
+    setLocalFailed(false);
+  }, [clip.src, localUrl]);
   useEffect(() => {
     setProxyFailed(false);
   }, [clip.src, proxySrc]);
-  const activeProxy = Boolean(useProxy && proxySrc && !proxyFailed);
-  const upUrl = convertFileSrc(activeProxy ? proxySrc! : clip.src);
+  const activeLocal = Boolean(localUrl && !localFailed);
+  const activeProxy = Boolean(!activeLocal && useProxy && proxySrc && !proxyFailed);
+  const upUrl = activeLocal ? localUrl! : convertFileSrc(activeProxy ? proxySrc! : clip.src);
   if (!upUrl) return null;
   return (
     <video
       src={upUrl}
-      crossOrigin="anonymous"
+      crossOrigin={mediaCrossOrigin(upUrl)}
       playsInline
       preload="metadata"
       muted
       onError={() => {
+        if (activeLocal && localUrl) {
+          setLocalFailed(true);
+          onLocalUrlError?.(clip.src, localUrl);
+          return;
+        }
         if (activeProxy && proxySrc) {
           setProxyFailed(true);
           onProxyError?.(clip.src, proxySrc);
@@ -195,6 +212,9 @@ function SyncedVideo({
   fitMode = "none",
   proxySrc,
   onProxyError,
+  localUrl,
+  onLocalUrlError,
+  isLocalOnly = false,
   isMissing = false,
   onOpenRelink,
 }: {
@@ -218,6 +238,9 @@ function SyncedVideo({
   fitMode?: "none" | "contain" | "cover";
   proxySrc?: string;
   onProxyError?: (src: string, badProxyPath: string) => void;
+  localUrl?: string;
+  onLocalUrlError?: (src: string, badLocalUrl: string) => void;
+  isLocalOnly?: boolean;
   isMissing?: boolean;
   onOpenRelink?: (src?: string) => void;
 }) {
@@ -238,6 +261,7 @@ function SyncedVideo({
   const [webglFailed, setWebglFailed] = useState(false);
   const [mediaError, setMediaError] = useState(false);
   const [proxyFailed, setProxyFailed] = useState(false);
+  const [localFailed, setLocalFailed] = useState(false);
   const glActive = Boolean(useWebgl) && !webglFailed;
   const local = Math.max(0, playhead - clip.timelineStart);
   const target = clip.reversed
@@ -250,8 +274,10 @@ function SyncedVideo({
     : clip.volume;
   const envVol = computeAudioEnvelope({ ...clip, volume: animVol }, playhead, ducked) * masterGain;
   const revAudioSrc = useReversedAudioSrc(clip, clip.reversed && !muted && clip.hasEmbeddedAudio);
-  const useProxy = Boolean(proxySrc && !proxyFailed && project.previewQuality && project.previewQuality !== "full");
-  const videoSrc = convertFileSrc(useProxy ? proxySrc! : clip.src) || undefined;
+  const useLocal = Boolean(localUrl && !localFailed);
+  const useProxy = Boolean(!useLocal && proxySrc && !proxyFailed && project.previewQuality && project.previewQuality !== "full");
+  const serverVideoSrc = convertFileSrc(useProxy ? proxySrc! : clip.src) || undefined;
+  const videoSrc = useLocal ? localUrl : (isLocalOnly ? undefined : serverVideoSrc);
   const fxCfg = useMemo(
     () => ({
       voiceEq: clip.voiceEq,
@@ -263,10 +289,13 @@ function SyncedVideo({
     [clip.voiceEq, clip.voiceEffect, project.enhanceVoice, project.normalizeLufs]
   );
 
-  // Reset WebGL / proxy / media error flags cleanly
+  // Reset WebGL / local / proxy / media error flags cleanly
   useEffect(() => {
     setWebglFailed(false);
   }, [clip.id, clip.src]);
+  useEffect(() => {
+    setLocalFailed(false);
+  }, [clip.src, localUrl]);
   useEffect(() => {
     setProxyFailed(false);
   }, [clip.src, proxySrc, isMissing]);
@@ -546,11 +575,17 @@ function SyncedVideo({
       <video
         ref={ref}
         src={isMissing ? undefined : videoSrc}
-        crossOrigin="anonymous"
+        crossOrigin={mediaCrossOrigin(videoSrc)}
         playsInline
         preload="auto"
         onError={() => {
           if (isMissing) return;
+          if (useLocal && localUrl) {
+            setLocalFailed(true);
+            onLocalUrlError?.(clip.src, localUrl);
+            if (isLocalOnly) setMediaError(true);
+            return;
+          }
           if (useProxy && proxySrc) {
             setProxyFailed(true);
             onProxyError?.(clip.src, proxySrc);
@@ -561,6 +596,14 @@ function SyncedVideo({
         className={glActive ? "absolute w-[2px] h-[2px] opacity-[0.001] pointer-events-none" : className}
         style={glActive ? undefined : style}
       />
+      {isLocalOnly && !mediaError && !isMissing && useLocal && (
+        <span
+          title="Reproduciendo copia local desde este dispositivo (sin archivo en el servidor)"
+          className="pointer-events-none absolute top-2 left-2 z-20 px-1.5 py-0.5 rounded-[4px] bg-sky-500/80 border border-sky-300/45 text-[9.5px] font-semibold tracking-wide text-white shadow-sm"
+        >
+          Local
+        </span>
+      )}
       {(mediaError || isMissing) && (
         <div
           className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#1a0d0f]/92 p-2.5 text-center overflow-hidden"
@@ -607,7 +650,7 @@ function SyncedVideo({
           onError={() => setWebglFailed(true)}
         />
       )}
-      {clip.reversed && revAudioSrc && <audio ref={revAudRef} src={revAudioSrc} crossOrigin="anonymous" preload="auto" />}
+      {clip.reversed && revAudioSrc && <audio ref={revAudRef} src={revAudioSrc} crossOrigin={mediaCrossOrigin(revAudioSrc)} preload="auto" />}
     </>
   );
 }
@@ -623,6 +666,9 @@ function SyncedImage({
   cropMode,
   aspect,
   fitMode = "none",
+  localUrl,
+  onLocalUrlError,
+  isLocalOnly = false,
   isMissing = false,
   onOpenRelink,
 }: {
@@ -636,20 +682,33 @@ function SyncedImage({
   cropMode: boolean;
   aspect: number;
   fitMode?: "none" | "contain" | "cover";
+  localUrl?: string;
+  onLocalUrlError?: (src: string, badLocalUrl: string) => void;
+  isLocalOnly?: boolean;
   isMissing?: boolean;
   onOpenRelink?: (src?: string) => void;
 }) {
   const ref = useRef<HTMLImageElement>(null);
   const [webglFailed, setWebglFailed] = useState(false);
   const [maskBroken, setMaskBroken] = useState(false);
+  const [localFailed, setLocalFailed] = useState(false);
   const [imgError, setImgError] = useState(false);
   useEffect(() => {
     setWebglFailed(false);
     setMaskBroken(false);
     setImgError(false);
   }, [clip.id, clip.src, isMissing]);
+  useEffect(() => {
+    setLocalFailed(false);
+  }, [clip.src, localUrl]);
   const glActive = useWebgl && !webglFailed;
-  const src = convertFileSrc((!compareOriginal && !cropMode && !maskBroken && clip.bgMaskPath) || clip.src) || undefined;
+  const usingMask = Boolean(!compareOriginal && !cropMode && !maskBroken && clip.bgMaskPath);
+  const usingLocal = Boolean(!usingMask && localUrl && !localFailed);
+  const src = usingMask
+    ? convertFileSrc(clip.bgMaskPath!)
+    : usingLocal
+      ? localUrl
+      : (isLocalOnly ? undefined : (convertFileSrc(clip.src) || undefined));
   const showMissing = isMissing || imgError || !src;
   return (
     <>
@@ -657,12 +716,18 @@ function SyncedImage({
         <img
           ref={ref}
           src={src}
-          crossOrigin="anonymous"
+          crossOrigin={mediaCrossOrigin(src)}
           alt={clip.name}
           draggable={false}
           onError={() => {
-            if (clip.bgMaskPath && !maskBroken) {
+            if (usingMask) {
               setMaskBroken(true);
+              return;
+            }
+            if (usingLocal && localUrl) {
+              setLocalFailed(true);
+              onLocalUrlError?.(clip.src, localUrl);
+              if (isLocalOnly) setImgError(true);
               return;
             }
             setImgError(true);
@@ -670,6 +735,14 @@ function SyncedImage({
           className={glActive ? "absolute w-[2px] h-[2px] opacity-[0.001] pointer-events-none" : className}
           style={glActive ? undefined : style}
         />
+      )}
+      {isLocalOnly && !showMissing && usingLocal && (
+        <span
+          title="Mostrando copia local desde este dispositivo (sin archivo en el servidor)"
+          className="pointer-events-none absolute top-2 left-2 z-20 px-1.5 py-0.5 rounded-[4px] bg-sky-500/80 border border-sky-300/45 text-[9.5px] font-semibold tracking-wide text-white shadow-sm"
+        >
+          Local
+        </span>
       )}
       {showMissing && (
         <div
@@ -729,6 +802,9 @@ function SyncedAudio({
   muted,
   ducked,
   masterGain,
+  localUrl,
+  onLocalUrlError,
+  isLocalOnly = false,
 }: {
   clip: StudioClip;
   project: StudioProject;
@@ -738,6 +814,9 @@ function SyncedAudio({
   muted: boolean;
   ducked: boolean;
   masterGain: number;
+  localUrl?: string;
+  onLocalUrlError?: (src: string, badLocalUrl: string) => void;
+  isLocalOnly?: boolean;
 }) {
   const ref = useRef<HTMLAudioElement>(null);
   const lastSeekAtRef = useRef(0);
@@ -746,6 +825,10 @@ function SyncedAudio({
   const targetRef = useRef(0);
   const playingRef = useRef(playing);
   playingRef.current = playing;
+  const [localFailed, setLocalFailed] = useState(false);
+  useEffect(() => {
+    setLocalFailed(false);
+  }, [clip.src, localUrl]);
   const revAudioSrc = useReversedAudioSrc(clip, clip.reversed && !muted);
   const local = Math.max(0, playhead - clip.timelineStart);
   const target = clip.reversed
@@ -766,7 +849,12 @@ function SyncedAudio({
     }),
     [clip.voiceEq, clip.voiceEffect, project.enhanceVoice, project.normalizeLufs, clip.isVoice]
   );
-  const audioSrc = clip.reversed ? (revAudioSrc || undefined) : (convertFileSrc(clip.src) || undefined);
+  const usingLocal = Boolean(!clip.reversed && localUrl && !localFailed);
+  const audioSrc = clip.reversed
+    ? (revAudioSrc || undefined)
+    : usingLocal
+      ? localUrl
+      : (isLocalOnly ? undefined : (convertFileSrc(clip.src) || undefined));
 
   useEffect(() => {
     const el = ref.current;
@@ -862,7 +950,20 @@ function SyncedAudio({
     if (!playing && !el.paused) el.pause();
   }, [target, playing, playbackRate, clip.speed, clip.reversed, revAudioSrc]);
 
-  return <audio ref={ref} src={audioSrc} crossOrigin="anonymous" preload="auto" />;
+  return (
+    <audio
+      ref={ref}
+      src={audioSrc}
+      crossOrigin={mediaCrossOrigin(audioSrc)}
+      preload="auto"
+      onError={() => {
+        if (usingLocal && localUrl) {
+          setLocalFailed(true);
+          onLocalUrlError?.(clip.src, localUrl);
+        }
+      }}
+    />
+  );
 }
 
 function computeRenderedMediaBox(
@@ -937,6 +1038,9 @@ interface PreviewActiveLayersProps {
   lutAsset: LutCubeAsset | null;
   proxyMap?: Record<string, string>;
   onProxyError?: (src: string, badProxyPath: string) => void;
+  localUrlMap?: Record<string, string>;
+  onLocalUrlError?: (src: string, badLocalUrl: string) => void;
+  localOnlyPaths?: Set<string>;
   missingPaths?: Set<string>;
   onOpenRelink?: (src?: string) => void;
   masterGain: number;
@@ -1173,6 +1277,10 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
                   fitMode={uFit}
                   proxySrc={l.proxyMap?.[underBaseClip.src]}
                   onProxyError={l.onProxyError}
+                  localUrl={l.localUrlMap?.[underBaseClip.src]}
+                  onLocalUrlError={l.onLocalUrlError}
+                  isLocalOnly={Boolean(l.localOnlyPaths?.has(underBaseClip.src))}
+                  isMissing={Boolean(l.missingPaths?.has(underBaseClip.src))}
                   className={uMediaClass}
                   style={{ filter: uCss, ...uMask }}
                 />
@@ -1186,6 +1294,10 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
                   cropMode={false}
                   aspect={uAspect}
                   fitMode={uFit}
+                  localUrl={l.localUrlMap?.[underBaseClip.src]}
+                  onLocalUrlError={l.onLocalUrlError}
+                  isLocalOnly={Boolean(l.localOnlyPaths?.has(underBaseClip.src))}
+                  isMissing={Boolean(l.missingPaths?.has(underBaseClip.src))}
                   className={uMediaClass}
                   style={{ filter: uCss, ...uMask }}
                 />
@@ -1260,9 +1372,9 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
         const blurOpacity = anim.opacity * tr.opacity;
         return (
           <>
-            {showBlurBackdrop && baseClip.kind === "image" && !l.missingPaths?.has(baseClip.src) && convertFileSrc(baseClip.src) && (
+            {showBlurBackdrop && baseClip.kind === "image" && !l.missingPaths?.has(baseClip.src) && (l.localUrlMap?.[baseClip.src] || (!l.localOnlyPaths?.has(baseClip.src) && convertFileSrc(baseClip.src))) && (
               <img
-                src={convertFileSrc(baseClip.src)}
+                src={l.localUrlMap?.[baseClip.src] || convertFileSrc(baseClip.src)}
                 alt=""
                 style={{
                   filter: `${blurCssFilter && blurCssFilter !== "none" ? blurCssFilter + " " : ""}blur(24px)`,
@@ -1311,6 +1423,9 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
                     fitMode={baseFitMode}
                     proxySrc={l.proxyMap?.[baseClip.src]}
                     onProxyError={l.onProxyError}
+                    localUrl={l.localUrlMap?.[baseClip.src]}
+                    onLocalUrlError={l.onLocalUrlError}
+                    isLocalOnly={Boolean(l.localOnlyPaths?.has(baseClip.src))}
                     isMissing={Boolean(l.missingPaths?.has(baseClip.src))}
                     onOpenRelink={l.onOpenRelink}
                     blurCanvasRef={showBlurBackdrop ? blurCanvasRef : undefined}
@@ -1328,6 +1443,9 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
                     cropMode={isCroppingThis}
                     aspect={glAspect}
                     fitMode={baseFitMode}
+                    localUrl={l.localUrlMap?.[baseClip.src]}
+                    onLocalUrlError={l.onLocalUrlError}
+                    isLocalOnly={Boolean(l.localOnlyPaths?.has(baseClip.src))}
                     isMissing={Boolean(l.missingPaths?.has(baseClip.src))}
                     onOpenRelink={l.onOpenRelink}
                     className={mediaClass}
@@ -1409,6 +1527,10 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
                     compareOriginal={l.compareOriginal}
                     cropMode={false}
                     aspect={uAspect}
+                    localUrl={l.localUrlMap?.[underOv.src]}
+                    onLocalUrlError={l.onLocalUrlError}
+                    isLocalOnly={Boolean(l.localOnlyPaths?.has(underOv.src))}
+                    isMissing={Boolean(l.missingPaths?.has(underOv.src))}
                     style={{ filter: uCss, ...uMask }}
                     className="w-full h-full rounded-[4px] pointer-events-none"
                   />
@@ -1427,6 +1549,10 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
                     aspect={uAspect}
                     proxySrc={l.proxyMap?.[underOv.src]}
                     onProxyError={l.onProxyError}
+                    localUrl={l.localUrlMap?.[underOv.src]}
+                    onLocalUrlError={l.onLocalUrlError}
+                    isLocalOnly={Boolean(l.localOnlyPaths?.has(underOv.src))}
+                    isMissing={Boolean(l.missingPaths?.has(underOv.src))}
                     style={{ filter: uCss, ...uMask }}
                     className="w-full h-full rounded-[4px] pointer-events-none"
                   />
@@ -1472,6 +1598,9 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
                   compareOriginal={l.compareOriginal}
                   cropMode={isCroppingOv}
                   aspect={ovGlAspect}
+                  localUrl={l.localUrlMap?.[ov.src]}
+                  onLocalUrlError={l.onLocalUrlError}
+                  isLocalOnly={Boolean(l.localOnlyPaths?.has(ov.src))}
                   isMissing={Boolean(l.missingPaths?.has(ov.src))}
                   onOpenRelink={l.onOpenRelink}
                   style={{ filter: ovCssFilter, ...maskCss }}
@@ -1511,6 +1640,9 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
                 aspect={ovGlAspect}
                 proxySrc={l.proxyMap?.[ov.src]}
                 onProxyError={l.onProxyError}
+                localUrl={l.localUrlMap?.[ov.src]}
+                onLocalUrlError={l.onLocalUrlError}
+                isLocalOnly={Boolean(l.localOnlyPaths?.has(ov.src))}
                 isMissing={Boolean(l.missingPaths?.has(ov.src))}
                 onOpenRelink={l.onOpenRelink}
                 style={{ filter: ovCssFilter, ...maskCss }}
@@ -1751,22 +1883,39 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
 
       {upcomingVideos.map((uv) => {
         if (uv.id === baseClip?.id || uv.src === baseClip?.src) return null;
+        if (l.missingPaths?.has(uv.src)) return null;
         const usePx = Boolean(project.previewQuality && project.previewQuality !== "full" && l.proxyMap?.[uv.src]);
         return (
           <UpcomingPreloadVideo
             key={`pre-${uv.src}`}
             clip={uv}
             proxySrc={l.proxyMap?.[uv.src]}
+            localUrl={l.localUrlMap?.[uv.src]}
             useProxy={usePx}
             onProxyError={l.onProxyError}
+            onLocalUrlError={l.onLocalUrlError}
           />
         );
       })}
 
       {activeAudios.map((a) => {
         const isSfx = a.name.startsWith("SFX ·");
+        if (l.missingPaths?.has(a.src)) return null;
         return (
-          <SyncedAudio key={a.id} clip={a} project={project} playhead={currentTime} playing={playing} playbackRate={playbackRate} muted={false} ducked={voiceActive && !a.isVoice && !isSfx} masterGain={masterGain * trackGainFor(a.trackId)} />
+          <SyncedAudio
+            key={a.id}
+            clip={a}
+            project={project}
+            playhead={currentTime}
+            playing={playing}
+            playbackRate={playbackRate}
+            muted={false}
+            ducked={voiceActive && !a.isVoice && !isSfx}
+            masterGain={masterGain * trackGainFor(a.trackId)}
+            localUrl={l.localUrlMap?.[a.src]}
+            onLocalUrlError={l.onLocalUrlError}
+            isLocalOnly={Boolean(l.localOnlyPaths?.has(a.src))}
+          />
         );
       })}
     </>
@@ -2198,6 +2347,9 @@ export function StudioPreview(p: StudioPreviewProps) {
                 lutAsset={lutAsset}
                 proxyMap={p.proxyMap}
                 onProxyError={p.onProxyError}
+                localUrlMap={p.localUrlMap}
+                onLocalUrlError={p.onLocalUrlError}
+                localOnlyPaths={p.localOnlyPaths}
                 missingPaths={p.missingPaths}
                 onOpenRelink={p.onOpenRelink}
                 masterGain={masterGain}
@@ -2219,8 +2371,9 @@ export function StudioPreview(p: StudioPreviewProps) {
               />
 
               {/* Persistent Watermark / Logo across entire video (z-26 matches FFmpeg export order: above text/subs) */}
-              {!compareOriginal && project.watermark?.enabled && project.watermark.path && convertFileSrc(project.watermark.path) && (() => {
+              {!compareOriginal && project.watermark?.enabled && project.watermark.path && !p.missingPaths?.has(project.watermark.path) && (p.localUrlMap?.[project.watermark.path] || (!p.localOnlyPaths?.has(project.watermark.path) && convertFileSrc(project.watermark.path))) && (() => {
                 const wm = project.watermark;
+                const wmUrl = p.localUrlMap?.[wm.path] || convertFileSrc(wm.path);
                 const posStyle: React.CSSProperties =
                   wm.corner === "tl" ? { top: `${wm.marginPct}%`, left: `${wm.marginPct}%` }
                     : wm.corner === "bl" ? { bottom: `${wm.marginPct}%`, left: `${wm.marginPct}%` }
@@ -2228,7 +2381,8 @@ export function StudioPreview(p: StudioPreviewProps) {
                         : { top: `${wm.marginPct}%`, right: `${wm.marginPct}%` };
                 return (
                   <img
-                    src={convertFileSrc(wm.path)}
+                    src={wmUrl}
+                    crossOrigin={mediaCrossOrigin(wmUrl)}
                     alt="Logo del video"
                     draggable={false}
                     style={{

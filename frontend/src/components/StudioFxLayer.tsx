@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { safeConvertFileSrc as convertFileSrc } from "../lib/tauriWindow";
+import { mediaCrossOrigin, safeConvertFileSrc as convertFileSrc } from "../lib/tauriWindow";
 import { hexToRgbNorm, StudioWebglRenderer, type LutCubeAsset } from "../lib/studioWebglRenderer";
 import type { StudioClip, StudioProject } from "../types/studio";
 import { buildColorUniformsForClip } from "../lib/studioColor";
@@ -281,7 +281,7 @@ export function StudioFxCanvas({
     <>
       <canvas ref={canvasRef} className={className} style={canvasStyle} />
       {isVideoMask && maskSrc && (
-        <video ref={maskVidRef} src={maskSrc} crossOrigin="anonymous" muted playsInline preload="auto" className="hidden" />
+        <video ref={maskVidRef} src={maskSrc} crossOrigin={mediaCrossOrigin(maskSrc)} muted playsInline preload="auto" className="hidden" />
       )}
     </>
   );

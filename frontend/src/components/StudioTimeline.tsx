@@ -66,6 +66,8 @@ interface StudioTimelineProps {
   selectedClipIds: Set<string>;
   activeTrackId?: string | null;
   missingPaths: Set<string>;
+  localUrlMap?: Record<string, string>;
+  localOnlyPaths?: Set<string>;
   linkedMode: boolean;
   rippleMode?: boolean;
   canUndo: boolean;
@@ -1589,6 +1591,7 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
                       (c.src && props.missingPaths.has(c.src)) ||
                       (c.bgMaskPath && props.missingPaths.has(c.bgMaskPath))
                     );
+                    const isLocalOnly = Boolean(c.src && !isMissing && props.localOnlyPaths?.has(c.src));
                     const isOverlap = track.id !== "v1" && hasOverlapOnTrack(c.timelineStart, c.duration, track.id, laneClips, new Set([c.id]));
                     return (
                       <StudioTimelineClip
@@ -1597,6 +1600,8 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
                         pxPerSec={pxPerSec}
                         selected={selected}
                         isMissing={isMissing}
+                        isLocalOnly={isLocalOnly}
+                        localUrl={c.src ? props.localUrlMap?.[c.src] : undefined}
                         isOverlap={isOverlap}
                         locked={track.locked}
                         linkedMode={linkedMode}

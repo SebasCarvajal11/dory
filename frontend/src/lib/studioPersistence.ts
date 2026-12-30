@@ -523,6 +523,55 @@ export function collectProjectPaths(project: StudioProject): string[] {
   return Array.from(set);
 }
 
+/** Remaps server relative paths in place (e.g. after transparent on-demand upload) without altering edits or portable relative structure. */
+export function remapProjectMediaPaths(
+  project: StudioProject,
+  pathMap: Map<string, string>
+): StudioProject {
+  if (pathMap.size === 0) return project;
+  let changed = false;
+  const mapOne = (p: string): string => {
+    const next = pathMap.get(p);
+    if (next && next !== p) {
+      changed = true;
+      return next;
+    }
+    return p;
+  };
+  const nextClips = project.clips.map((c) => {
+    const nextSrc = c.src ? mapOne(c.src) : c.src;
+    if (nextSrc === c.src) return c;
+    return { ...c, src: nextSrc };
+  });
+  const seenBin = new Set<string>();
+  const nextBin: StudioMediaAsset[] = [];
+  for (const a of project.mediaBin ?? []) {
+    const nextSrc = a.src ? mapOne(a.src) : a.src;
+    if (seenBin.has(nextSrc)) {
+      changed = true;
+      continue;
+    }
+    seenBin.add(nextSrc);
+    nextBin.push(nextSrc === a.src ? a : { ...a, src: nextSrc });
+  }
+  const nextLut = project.lutPath ? mapOne(project.lutPath) : project.lutPath;
+  const nextWatermark =
+    project.watermark && project.watermark.path
+      ? (() => {
+          const wp = mapOne(project.watermark!.path);
+          return wp === project.watermark!.path ? project.watermark : { ...project.watermark!, path: wp };
+        })()
+      : project.watermark;
+  if (!changed) return project;
+  return {
+    ...project,
+    clips: nextClips,
+    mediaBin: nextBin,
+    lutPath: nextLut,
+    watermark: nextWatermark,
+  };
+}
+
 export function collectExportRequiredPaths(
   project: StudioProject,
   opts?: { audioOnly?: boolean }

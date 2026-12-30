@@ -18,6 +18,8 @@ interface StudioTimelineClipProps {
   pxPerSec: number;
   selected: boolean;
   isMissing: boolean;
+  isLocalOnly?: boolean;
+  localUrl?: string;
   isOverlap: boolean;
   locked: boolean;
   linkedMode: boolean;
@@ -36,6 +38,8 @@ export const StudioTimelineClip = memo(function StudioTimelineClip({
   pxPerSec,
   selected,
   isMissing,
+  isLocalOnly = false,
+  localUrl,
   isOverlap,
   locked,
   linkedMode,
@@ -128,9 +132,9 @@ export const StudioTimelineClip = memo(function StudioTimelineClip({
             : "hover:brightness-115"
       } ${c.id.startsWith("dup-preview-") ? "opacity-75 ring-1 ring-[#f59e0b]" : ""}`}
     >
-      {(c.kind === "video" || c.kind === "image") && <FilmstripBackdrop clip={c} widthPx={w} />}
-      {c.kind === "audio" && <WaveformBackdrop clip={c} widthPx={w} />}
-      {c.kind === "video" && c.hasEmbeddedAudio && <WaveformBackdrop clip={c} widthPx={w} compact />}
+      {(c.kind === "video" || c.kind === "image") && <FilmstripBackdrop clip={c} widthPx={w} localUrl={localUrl} localOnly={isLocalOnly} />}
+      {c.kind === "audio" && <WaveformBackdrop clip={c} widthPx={w} localOnly={isLocalOnly} />}
+      {c.kind === "video" && c.hasEmbeddedAudio && <WaveformBackdrop clip={c} widthPx={w} compact localOnly={isLocalOnly} />}
 
       {c.transitionIn !== "none" && (
         <div
@@ -197,6 +201,14 @@ export const StudioTimelineClip = memo(function StudioTimelineClip({
         {c.chromaEnabled && (
           <span className="font-mono text-[9.5px] font-bold px-1 rounded-[3px] bg-[#22c55e] text-[#052e16] shrink-0">
             KEY
+          </span>
+        )}
+        {isLocalOnly && !isMissing && (
+          <span
+            title="Solo en este dispositivo · reproducción local activa"
+            className="font-mono text-[8.5px] font-semibold px-1 rounded-[3px] bg-sky-500/80 text-white shrink-0"
+          >
+            LOCAL
           </span>
         )}
         {hasClipColorAdjust(c.colorAdjust) && (

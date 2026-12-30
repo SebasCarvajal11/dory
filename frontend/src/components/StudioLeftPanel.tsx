@@ -125,6 +125,8 @@ interface StudioLeftPanelProps {
   onInstallOpencv?: () => void;
   onInstallBgModel?: () => void;
   missingPaths: Set<string>;
+  localUrlMap?: Record<string, string>;
+  localOnlyPaths?: Set<string>;
   externalDropZone?: string | null;
   onBeginDrag: (e: React.PointerEvent, payload: StudioDragPayload) => void;
   onRemoveBinAsset: (src: string) => void;
@@ -430,6 +432,7 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                 <div className="flex flex-col gap-1">
                   {favorites.map((fav) => {
                     const favMissing = p.missingPaths.has(fav.src);
+                    const favLocalOnly = !favMissing && Boolean(p.localOnlyPaths?.has(fav.src));
                     return (
                     <div
                       key={fav.src}
@@ -446,7 +449,7 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                         type="button"
                         disabled={favMissing}
                         onClick={() => !favMissing && p.onImportFavorite?.(fav.src, fav.kind)}
-                        title={favMissing ? "Archivo no disponible en esta sesión" : `Añadir favorito: ${fav.name}`}
+                        title={favMissing ? "Archivo no disponible en esta sesión" : favLocalOnly ? `${fav.name} · Copia local en este dispositivo` : `Añadir favorito: ${fav.name}`}
                         className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer disabled:cursor-not-allowed"
                       >
                         <MediaAssetThumb
@@ -454,6 +457,8 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                           kind={fav.kind}
                           duration={fav.duration}
                           missing={favMissing}
+                          localUrl={p.localUrlMap?.[fav.src]}
+                          localOnly={favLocalOnly}
                         />
                         <div className="min-w-0 flex-1">
                           <div className="text-[11px] text-white/90 truncate leading-tight">{fav.name}</div>
@@ -501,6 +506,7 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
               )}
               {mediaAssets.map((a) => {
                 const isMissing = p.missingPaths.has(a.src);
+                const isLocalOnly = !isMissing && Boolean(p.localOnlyPaths?.has(a.src));
                 return (
                   <div
                     key={a.src}
@@ -517,7 +523,7 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                         hasAudio: a.hasAudio,
                       });
                     }}
-                    title={isMissing ? `Archivo no encontrado: ${a.src}` : `${a.name} · Toca + para añadir o arrastra a una pista`}
+                    title={isMissing ? `Archivo no encontrado: ${a.src}` : isLocalOnly ? `${a.name} · Solo en este dispositivo (reproducción local activa)` : `${a.name} · Toca + para añadir o arrastra a una pista`}
                     className={`group select-none px-2 py-2 rounded-[7px] flex items-center justify-between gap-1.5 text-left transition ${
                       isMissing ? "bg-[#ff453a]/15 border border-[#ff453a]/40" : "bg-white/4 hover:bg-white/9"
                     }`}
@@ -540,9 +546,18 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                         kind={a.kind}
                         duration={a.duration}
                         missing={isMissing}
+                        localUrl={p.localUrlMap?.[a.src]}
+                        localOnly={isLocalOnly}
                       />
                       <div className="min-w-0 flex-1">
-                        <div className="text-[11.5px] text-white/90 truncate leading-tight">{a.name}</div>
+                        <div className="text-[11.5px] text-white/90 truncate leading-tight flex items-center gap-1">
+                          <span className="truncate">{a.name}</span>
+                          {isLocalOnly && (
+                            <span className="shrink-0 px-1 py-[1px] rounded bg-sky-500/25 border border-sky-400/35 text-[8.5px] font-semibold text-sky-200 leading-none">
+                              Local
+                            </span>
+                          )}
+                        </div>
                         <div className="font-mono text-[9.5px] text-[var(--studio-text-muted)] tabular leading-tight mt-0.5 flex items-center gap-1.5">
                           <span>{a.kind === "image" ? "Imagen" : formatTimecode(a.duration || 0)}</span>
                           {a.width && a.height ? <span>{a.width}×{a.height}</span> : null}

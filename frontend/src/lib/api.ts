@@ -10,6 +10,12 @@ import type {
   StudioProject,
 } from "../types/studio";
 import { getApiBase, registerSessionInitializer, triggerBrowserDownload } from "./tauriWindow";
+import {
+  inferLocalMediaKind,
+  localMediaStore,
+  type LocalMediaFingerprint,
+  type LocalMediaKind,
+} from "./localMediaStore";
 
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   const fullUrl = url.startsWith("/api/") ? `${getApiBase()}${url}` : url;
@@ -93,6 +99,90 @@ export interface ExportListItem {
 let pendingUploadHandler: ((msg: string | null) => void) | null = null;
 export function setUploadStatusHandler(fn: ((msg: string | null) => void) | null) {
   pendingUploadHandler = fn;
+}
+
+const syncInFlightByPath = new Map<string, Promise<UploadedMediaItem>>();
+
+/** Persists a local copy into OPFS/IndexedDB asynchronously without ever blocking or breaking editor flows. */
+export function cacheLocalMediaCopy(
+  relPath: string,
+  file: Blob,
+  meta: { originalName: string; kind?: LocalMediaKind; mimeType?: string; sizeBytes?: number }
+): Promise<boolean> {
+  if (!relPath || relPath.startsWith("blob:") || relPath.startsWith("data:")) {
+    return Promise.resolve(false);
+  }
+  return localMediaStore
+    .putMedia(relPath, file, {
+      originalName: meta.originalName,
+      kind: meta.kind ?? inferLocalMediaKind(meta.originalName || relPath, meta.mimeType || file.type),
+      mimeType: meta.mimeType || file.type,
+      sizeBytes: meta.sizeBytes || file.size,
+    })
+    .then((saved) => Boolean(saved))
+    .catch(() => false);
+}
+
+/**
+ * Ensures a list of portable media paths exist on the server.
+ * Any path missing on the server but present in localMediaStore (OPFS/IDB) is uploaded transparently
+ * using the existing XHR upload progress banner and Phase B dedup.
+ */
+export async function syncLocalMediaPathsToServer(
+  paths: string[],
+  fingerprints?: Map<string, LocalMediaFingerprint>
+): Promise<{
+  missingOnBoth: string[];
+  pathMap: Map<string, string>;
+  uploadedCount: number;
+}> {
+  const uniquePaths = Array.from(new Set(paths.filter((p) => p && p.trim() && !p.startsWith("blob:"))));
+  const pathMap = new Map<string, string>();
+  const missingOnBoth: string[] = [];
+  if (uniquePaths.length === 0) {
+    return { missingOnBoth, pathMap, uploadedCount: 0 };
+  }
+
+  const existing = await api.checkFilesExist(uniquePaths).catch(() => null);
+  if (!existing) {
+    // If server check itself failed, let caller handle the network error downstream.
+    return { missingOnBoth, pathMap, uploadedCount: 0 };
+  }
+  const existingSet = new Set(existing);
+  const missingOnServer = uniquePaths.filter((p) => !existingSet.has(p));
+  if (missingOnServer.length === 0) {
+    return { missingOnBoth, pathMap, uploadedCount: 0 };
+  }
+
+  let uploadedCount = 0;
+  for (const relPath of missingOnServer) {
+    const fp = fingerprints?.get(relPath);
+    const localHit = await localMediaStore.getMediaFile(relPath, fp).catch(() => null);
+    if (!localHit) {
+      missingOnBoth.push(relPath);
+      continue;
+    }
+
+    let req = syncInFlightByPath.get(relPath);
+    if (!req) {
+      req = uploadFileToServer(localHit.file).finally(() => {
+        syncInFlightByPath.delete(relPath);
+      });
+      syncInFlightByPath.set(relPath, req);
+    }
+    try {
+      const uploaded = await req;
+      uploadedCount += 1;
+      if (uploaded.path && uploaded.path !== relPath) {
+        pathMap.set(relPath, uploaded.path);
+        await localMediaStore.relinkKey(relPath, uploaded.path, fp).catch(() => {});
+      }
+    } catch {
+      missingOnBoth.push(relPath);
+    }
+  }
+
+  return { missingOnBoth, pathMap, uploadedCount };
 }
 
 export async function uploadFileToServer(file: File): Promise<UploadedMediaItem> {

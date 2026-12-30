@@ -6,7 +6,7 @@ import { DEFAULT_CLIP_FX, getProjectDuration, makeClipId, type StudioClip, type 
 interface UseStudioVoiceoverOptions {
   projectRef: React.MutableRefObject<StudioProject>;
   resolveAudioTrack: (cur: StudioProject) => string;
-  onClipReady: (clip: StudioClip) => void;
+  onClipReady: (clip: StudioClip, blob?: Blob) => void;
   setPlaying: (v: boolean) => void;
   notify: (text: string, tone?: "ok" | "error" | "info", action?: { label: string; onClick: () => void }) => void;
 }
@@ -204,8 +204,13 @@ export function useStudioVoiceover({
             fontSize: 32,
             words: [],
             ...DEFAULT_CLIP_FX,
+            fingerprint: {
+              originalName: `Voz en off.${actualMime.includes("mp4") || actualMime.includes("aac") ? "m4a" : actualMime.includes("ogg") ? "ogg" : actualMime.includes("wav") ? "wav" : "webm"}`,
+              sizeBytes: blob.size,
+              durationSec: Number(finalDur.toFixed(3)),
+            },
           };
-          onClipReady(clip);
+          onClipReady(clip, blob);
           notify(`Voz en off añadida (${clip.duration.toFixed(1)} s).`);
         })
         .catch((e) => {

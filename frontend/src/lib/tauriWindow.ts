@@ -155,6 +155,13 @@ export function safeConvertFileSrc(filePath: string): string {
   return `${getApiBase()}/api/media/file?path=${encodeURIComponent(filePath)}`;
 }
 
+/** Same-origin blob:/data: URLs omit crossOrigin="anonymous" to avoid Safari/WebKit WebGL and AudioContext quirks. */
+export function mediaCrossOrigin(url?: string | null): "anonymous" | undefined {
+  if (!url) return "anonymous";
+  if (url.startsWith("blob:") || url.startsWith("data:")) return undefined;
+  return "anonymous";
+}
+
 export function getDownloadUrl(filePath: string): string {
   if (!filePath) return "";
   return `${getApiBase()}/api/media/file?path=${encodeURIComponent(filePath)}&download=true`;

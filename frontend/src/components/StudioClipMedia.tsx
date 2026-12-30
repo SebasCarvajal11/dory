@@ -74,23 +74,27 @@ async function loadFilmstrip(src: string, duration: number): Promise<string[]> {
 export const FilmstripBackdrop = memo(function FilmstripBackdrop({
   clip,
   widthPx,
+  localUrl,
+  localOnly = false,
 }: {
   clip: StudioClip;
   widthPx: number;
+  localUrl?: string;
+  localOnly?: boolean;
 }) {
   const [frames, setFrames] = useState<string[]>(() => {
     if (clip.kind !== "image") return [];
-    const u = convertFileSrc(clip.src);
+    const u = localUrl || convertFileSrc(clip.src);
     return u ? [u] : [];
   });
 
   useEffect(() => {
     if (clip.kind === "image") {
-      const u = convertFileSrc(clip.src);
+      const u = localUrl || convertFileSrc(clip.src);
       setFrames(u ? [u] : []);
       return;
     }
-    if (!clip.src || clip.sourceDuration < 0.2) {
+    if (!clip.src || clip.sourceDuration < 0.2 || localOnly) {
       setFrames([]);
       return;
     }
@@ -99,7 +103,7 @@ export const FilmstripBackdrop = memo(function FilmstripBackdrop({
       if (alive) setFrames(urls);
     });
     return () => { alive = false; };
-  }, [clip.src, clip.kind, clip.sourceDuration]);
+  }, [clip.src, clip.kind, clip.sourceDuration, localUrl, localOnly]);
 
   const tileCount = Math.max(1, Math.min(18, Math.ceil(widthPx / 46)));
   const tiles = useMemo(() => {
@@ -142,16 +146,18 @@ export const WaveformBackdrop = memo(function WaveformBackdrop({
   clip,
   widthPx,
   compact = false,
+  localOnly = false,
 }: {
   clip: StudioClip;
   widthPx: number;
   compact?: boolean;
+  localOnly?: boolean;
 }) {
   const [peaks, setPeaks] = useState<number[]>([]);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
-    if (!clip.src || (clip.kind === "video" && !clip.hasEmbeddedAudio)) {
+    if (!clip.src || localOnly || (clip.kind === "video" && !clip.hasEmbeddedAudio)) {
       setPeaks([]);
       return;
     }
@@ -160,7 +166,7 @@ export const WaveformBackdrop = memo(function WaveformBackdrop({
       if (alive) setPeaks(data);
     });
     return () => { alive = false; };
-  }, [clip.src, clip.kind, clip.hasEmbeddedAudio]);
+  }, [clip.src, clip.kind, clip.hasEmbeddedAudio, localOnly]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -213,14 +219,18 @@ export const MediaAssetThumb = memo(function MediaAssetThumb({
   kind,
   duration = 4,
   missing = false,
+  localUrl,
+  localOnly = false,
 }: {
   src: string;
   kind: "video" | "image" | "audio";
   duration?: number;
   missing?: boolean;
+  localUrl?: string;
+  localOnly?: boolean;
 }) {
   const [thumbUrl, setThumbUrl] = useState<string>(() =>
-    !missing && kind === "image" && src ? convertFileSrc(src) : ""
+    !missing && kind === "image" && src ? (localUrl || convertFileSrc(src)) : ""
   );
   const [broken, setBroken] = useState(false);
   const [peaks, setPeaks] = useState<number[]>([]);
@@ -233,7 +243,12 @@ export const MediaAssetThumb = memo(function MediaAssetThumb({
       return;
     }
     if (kind === "image") {
-      setThumbUrl(convertFileSrc(src));
+      setThumbUrl(localUrl || convertFileSrc(src));
+      setPeaks([]);
+      return;
+    }
+    if (localOnly) {
+      setThumbUrl("");
       setPeaks([]);
       return;
     }
@@ -251,7 +266,7 @@ export const MediaAssetThumb = memo(function MediaAssetThumb({
       if (alive) setPeaks(data);
     });
     return () => { alive = false; };
-  }, [src, kind, duration, missing]);
+  }, [src, kind, duration, missing, localUrl, localOnly]);
 
   if (missing) {
     return (
