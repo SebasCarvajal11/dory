@@ -589,7 +589,7 @@ export function StudioInspector(p: StudioInspectorProps) {
               <button
                 type="button"
                 onClick={p.onAddBlurRegion}
-                className="text-[11px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
+                className="text-[11px] font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
               >
                 + Ocultar área
               </button>
@@ -604,7 +604,7 @@ export function StudioInspector(p: StudioInspectorProps) {
                     className="px-2 py-1.5 rounded-[6px] bg-white/5 hover:bg-white/10 flex items-center justify-between gap-2 text-left cursor-pointer text-[11px]"
                   >
                     <span className="truncate text-white/90 flex items-center gap-1.5">
-                      <EyeOff className="w-3 h-3 text-[var(--accent)] shrink-0" /> {r.label}
+                      <EyeOff className="w-3 h-3 text-[var(--accent-text)] shrink-0" /> {r.label}
                     </span>
                     <span className="font-mono text-[10.5px] text-[var(--studio-text-muted)] shrink-0">
                       {formatTimecode(r.start)}
@@ -625,7 +625,7 @@ export function StudioInspector(p: StudioInspectorProps) {
               <button
                 type="button"
                 onClick={p.onAddChapter}
-                className="text-[11px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
+                className="text-[11px] font-medium text-[var(--accent-text)] hover:underline cursor-pointer"
               >
                 + Marcar (M)
               </button>
@@ -655,7 +655,7 @@ export function StudioInspector(p: StudioInspectorProps) {
                           type="button"
                           aria-label="Eliminar capítulo"
                           onClick={() => p.onDeleteChapter?.(ch.id)}
-                          className="p-0.5 text-white/40 hover:text-[var(--danger)] cursor-pointer shrink-0"
+                          className="p-0.5 text-[var(--studio-text-muted)] hover:text-[var(--danger)] cursor-pointer shrink-0"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
@@ -857,7 +857,7 @@ export function StudioInspector(p: StudioInspectorProps) {
                       layoutId="studio-inspector-tab-pill"
                       transition={SPRING_DETENT}
                       aria-hidden="true"
-                      className="absolute inset-0 rounded-[6px] bg-[var(--studio-elevated)] shadow-sm"
+                      className="absolute inset-0 rounded-[7px] bg-[var(--studio-elevated)] border border-[var(--studio-border-strong)] shadow-[var(--specular-top)]"
                     />
                   )}
                   <span className="relative z-10">{t.label}</span>
@@ -1006,7 +1006,7 @@ export function StudioInspector(p: StudioInspectorProps) {
                 onClick={p.onAutoReframe}
                 className="w-full py-1.5 rounded-[7px] border border-[var(--studio-border)] bg-[var(--studio-elevated)] hover:bg-[var(--studio-hover)] disabled:opacity-45 text-[11.5px] font-medium text-[var(--studio-text)] flex items-center justify-center gap-1.5 cursor-pointer transition"
               >
-                <ScanFace className="w-3.5 h-3.5 text-[var(--accent)]" />
+                <ScanFace className="w-3.5 h-3.5 text-[var(--accent-text)]" />
                 {p.busyReframe ? "Buscando rostro…" : "Seguir rostro"}
               </button>
             )}
@@ -1162,7 +1162,7 @@ export function StudioInspector(p: StudioInspectorProps) {
               <div className="p-2.5 rounded-[7px] border border-white/10 bg-white/4 flex flex-col gap-1.5">
                 <div className="flex items-center justify-between text-[11.5px] font-medium text-white/90">
                   <span className="flex items-center gap-1.5">
-                    <EyeOff className="w-3.5 h-3.5 text-[var(--accent)]" /> Privacidad
+                    <EyeOff className="w-3.5 h-3.5 text-[var(--accent-text)]" /> Privacidad
                   </span>
                   {(project.blurRegions?.length ?? 0) > 0 && (
                     <span className="font-mono text-[10.5px] text-[var(--studio-text-muted)]">
@@ -1186,7 +1186,7 @@ export function StudioInspector(p: StudioInspectorProps) {
             <div className="p-2.5 rounded-[7px] border border-white/10 bg-white/4 flex flex-col gap-2">
               <div className="flex items-center justify-between text-[11.5px] font-medium text-white/90">
                 <span className="flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" /> Quitar fondo
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--accent-text)]" /> Quitar fondo
                 </span>
                 {c.bgMaskPath && (
                   <button
@@ -1239,7 +1239,7 @@ export function StudioInspector(p: StudioInspectorProps) {
                     onClick={() => p.onDetectScenes?.(c.id)}
                     className="w-full py-1.5 rounded-[6px] border border-[var(--studio-border-strong)] bg-[var(--studio-bg)] hover:bg-[var(--studio-hover)] disabled:opacity-45 text-[11px] font-medium text-[var(--studio-text)] flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <Scissors className="w-3 h-3 text-[var(--accent)]" />
+                    <Scissors className="w-3 h-3 text-[var(--accent-text)]" />
                     {p.busyScenes ? "Analizando escenas…" : "Dividir por cambios de escena"}
                   </button>
                 )}
@@ -1368,7 +1368,7 @@ export function StudioInspector(p: StudioInspectorProps) {
                 title="Recorta el audio al final del video, añade salida suave y activa el ajuste automático bajo la voz"
                 className="w-full py-1.5 rounded-[7px] border border-[var(--accent)]/50 bg-[var(--accent-soft)] hover:brightness-110 text-[11.5px] font-medium text-[var(--studio-text)] flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" /> Ajustar al video
+                <Sparkles className="w-3.5 h-3.5 text-[var(--accent-text)]" /> Ajustar al video
               </button>
             )}
             <div className="flex items-center justify-between text-[11px] font-semibold text-white/65 pt-1">
@@ -1447,7 +1447,7 @@ export function StudioInspector(p: StudioInspectorProps) {
                 <button type="button" disabled={Boolean((project.tracks.find((t) => t.id === "v1") ?? project.tracks.find((t) => t.kind === "video"))?.locked)} onClick={() => p.onCutSubClip(c.id)} className="w-full py-1.5 rounded-[6px] bg-[#ff6b6b]/12 hover:bg-[#ff6b6b]/22 disabled:opacity-35 disabled:cursor-not-allowed border border-[#ff6b6b]/35 text-[11px] text-[#ffb0b0] flex items-center justify-center gap-1.5 cursor-pointer">
                   <Scissors className="w-3 h-3" /> Recortar este tramo del video
                 </button>
-                <span className="text-[10px] text-white/45 text-center leading-tight">
+                <span className="text-[10px] text-[var(--studio-text-muted)] text-center leading-tight">
                   Corta también la imagen y el audio de este momento. Para borrar solo el texto usa «Eliminar».
                 </span>
               </div>

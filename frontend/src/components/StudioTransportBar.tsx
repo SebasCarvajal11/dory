@@ -98,7 +98,7 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
 
   return (
     <div
-      className="no-scrollbar mt-1.5 md:mt-2.5 w-full max-w-[780px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-[10px] border border-[var(--studio-border)] bg-[var(--studio-panel)] flex flex-nowrap items-center justify-between gap-x-1.5 md:gap-x-2 overflow-x-auto min-w-0"
+      className="no-scrollbar mt-1.5 md:mt-2.5 w-full max-w-[780px] px-2 md:px-2.5 py-1.5 rounded-[12px] border border-[var(--studio-border-strong)] bg-[var(--studio-panel)] shadow-[var(--shadow-card)] flex flex-nowrap items-center justify-between gap-x-1.5 md:gap-x-2 overflow-x-auto min-w-0"
       style={{
         WebkitMaskImage: "linear-gradient(to right, black calc(100% - 12px), transparent 100%)",
         maskImage: "linear-gradient(to right, black calc(100% - 12px), transparent 100%)",
@@ -110,7 +110,7 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
           onClick={() => p.onSeek(0)}
           title="Ir al inicio"
           aria-label="Ir al inicio"
-          className="hidden sm:flex w-6 h-6 rounded-[6px] items-center justify-center hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] cursor-pointer"
+          className="hidden sm:flex w-6 h-6 rounded-[6px] items-center justify-center hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] cursor-pointer transition-colors"
         >
           <SkipBack className="w-3.5 h-3.5" />
         </button>
@@ -119,7 +119,7 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
           onClick={() => p.onSeek(Math.max(0, getPlayhead() - frameStep))}
           title="Cuadro anterior"
           aria-label="Cuadro anterior"
-          className="w-8 h-8 md:w-6 md:h-6 rounded-[6px] flex items-center justify-center hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] cursor-pointer"
+          className="w-8 h-8 md:w-6 md:h-6 rounded-[7px] flex items-center justify-center hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] cursor-pointer transition-colors"
         >
           <ChevronLeft className="w-4 h-4 md:w-3.5 md:h-3.5" />
         </button>
@@ -128,9 +128,9 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
           onClick={p.onTogglePlay}
           title="Reproducir / Pausar (Espacio)"
           aria-label={p.playing ? "Pausar" : "Reproducir"}
-          className="w-9 h-9 md:w-7 md:h-7 rounded-full md:rounded-[7px] bg-[var(--studio-text)] text-[var(--studio-recess)] flex items-center justify-center hover:opacity-90 active:scale-[0.96] transition-[opacity,transform] cursor-pointer mx-0.5"
+          className="w-9 h-9 md:w-7 md:h-7 rounded-full md:rounded-[8px] bg-[var(--studio-text)] text-[var(--studio-recess)] shadow-[0_2px_8px_rgba(0,0,0,0.45)] flex items-center justify-center hover:opacity-92 active:scale-[0.95] transition-[opacity,transform] cursor-pointer mx-0.5"
         >
-          {p.playing ? <Pause className="w-4 h-4 md:w-3.5 md:h-3.5" /> : <Play className="w-4 h-4 md:w-3.5 md:h-3.5 ml-0.5" />}
+          {p.playing ? <Pause className="w-4 h-4 md:w-3.5 md:h-3.5 fill-current" /> : <Play className="w-4 h-4 md:w-3.5 md:h-3.5 ml-0.5 fill-current" />}
         </button>
         <button
           type="button"
@@ -153,7 +153,7 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
         <span className="w-px h-4 bg-[var(--studio-border)] mx-1 shrink-0" aria-hidden="true" />
         <TransportTimecode totalDur={p.totalDur} fps={p.fps} />
         {p.playbackRate !== undefined && p.playbackRate !== 1 && (
-          <span className="ml-1 font-mono text-[10.5px] font-semibold px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] tabular">
+          <span className="ml-1 font-mono text-[10.5px] font-semibold px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-text)] tabular">
             {`${p.playbackRate}×`}
           </span>
         )}
@@ -166,7 +166,7 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
             aria-pressed={Boolean(p.looping)}
             className={`ml-0.5 w-8 h-8 md:w-7 md:h-7 lg:w-6 lg:h-6 rounded-[6px] flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
               p.looping
-                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
                 : "hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)]"
             }`}
           >
@@ -247,7 +247,7 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
           aria-pressed={p.safeZones}
           className={`w-8 h-8 md:w-7 md:h-7 lg:w-6 lg:h-6 rounded-[6px] flex items-center justify-center cursor-pointer transition-colors ${
             p.safeZones
-              ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+              ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
               : "hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)]"
           }`}
         >
@@ -261,7 +261,7 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
           aria-pressed={p.showGuides}
           className={`w-8 h-8 md:w-7 md:h-7 lg:w-6 lg:h-6 rounded-[6px] flex items-center justify-center cursor-pointer transition-colors ${
             p.showGuides
-              ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+              ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
               : "hover:bg-[var(--studio-hover)] text-[var(--studio-text-secondary)]"
           }`}
         >

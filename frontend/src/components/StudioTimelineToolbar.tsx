@@ -454,7 +454,7 @@ export function StudioTimelineToolbar(p: StudioTimelineToolbarProps) {
               {p.isMobile && <div className="mx-auto -mt-1 mb-0.5 h-1 w-10 rounded-full bg-white/22 shrink-0" />}
               <div className="flex items-center justify-between gap-1.5 text-[12px] font-semibold text-[var(--studio-text)]">
                 <span className="flex items-center gap-1.5">
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--accent)]" /> Cortes naturales
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--accent-text)]" /> Cortes naturales
                 </span>
                 <span className="text-[10px] font-normal text-[var(--studio-text-muted)]">Anti-click</span>
               </div>
@@ -607,7 +607,7 @@ export function StudioTimelineToolbar(p: StudioTimelineToolbarProps) {
                 }}
                 className="w-full py-1.5 rounded-[7px] border border-[var(--studio-border-strong)] bg-[var(--studio-bg)] hover:bg-[var(--studio-hover)] disabled:opacity-35 text-[11.5px] font-medium text-[var(--studio-text)] flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
+                <Sparkles className="w-3.5 h-3.5 text-[var(--accent-text)]" />
                 {p.busyHook ? "Analizando…" : "Buscar mejor inicio (3 s)"}
               </button>
             </motion.div>
@@ -676,7 +676,7 @@ export function StudioTimelineToolbar(p: StudioTimelineToolbarProps) {
               </button>
               {p.onDramaticZoom && (
                 <button type="button" role="menuitem" disabled={!p.hasSelected || !p.selectedIsVideo || p.selectedLocked} onClick={() => { setMoreOpen(false); p.onDramaticZoom?.(); }} className="px-2.5 py-1.5 rounded-[6px] hover:bg-[var(--studio-hover)] disabled:opacity-35 text-[12px] text-[var(--studio-text)] flex items-center gap-2 cursor-pointer text-left">
-                  <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" /> Zoom dramático aquí
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--accent-text)]" /> Zoom dramático aquí
                 </button>
               )}
               {p.onBleepAtPlayhead && (
@@ -686,7 +686,7 @@ export function StudioTimelineToolbar(p: StudioTimelineToolbarProps) {
               )}
               {p.onAddBlurRegion && (
                 <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); p.onAddBlurRegion?.(); }} className="px-2.5 py-1.5 rounded-[6px] hover:bg-[var(--studio-hover)] text-[12px] text-[var(--studio-text)] flex items-center gap-2 cursor-pointer text-left">
-                  <EyeOff className="w-3.5 h-3.5 text-[var(--accent)]" /> Ocultar área (difuminar)
+                  <EyeOff className="w-3.5 h-3.5 text-[var(--accent-text)]" /> Ocultar área (difuminar)
                 </button>
               )}
               {p.onAddChapter && (

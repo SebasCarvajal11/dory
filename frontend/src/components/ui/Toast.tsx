@@ -30,7 +30,7 @@ export function Toast({ toast, onDismiss }: ToastProps) {
           initial={{ opacity: 0, y: 14, scale: 0.96 }}
           animate={{ opacity: 1, y: 0, scale: 1, transition: SPRING_SNAPPY }}
           exit={{ opacity: 0, y: 10, scale: 0.96, transition: EASE_EXIT }}
-          className="fixed bottom-[calc(72px+env(safe-area-inset-bottom,0px))] md:bottom-5 left-1/2 -translate-x-1/2 z-[1150] flex items-center gap-2.5 px-3.5 py-2.5 md:py-2 rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[12.5px] font-medium text-[var(--text-primary)] max-w-[min(540px,calc(100vw-24px))]"
+          className="fixed bottom-[calc(72px+env(safe-area-inset-bottom,0px))] md:bottom-5 left-1/2 -translate-x-1/2 z-[1150] flex items-center gap-2.5 px-3.5 py-2.5 md:py-2 rounded-[11px] border border-[var(--studio-border-strong)] bg-[var(--studio-elevated)] text-[12.5px] font-medium text-[var(--studio-text)] max-w-[min(540px,calc(100vw-24px))]"
           style={{ boxShadow: "var(--shadow-float)" }}
         >
           {toast.tone === "ok" ? (

@@ -1347,7 +1347,7 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
                       aria-label={t.locked ? `Desbloquear ${meta.label}` : `Bloquear ${meta.label}`}
                       aria-pressed={t.locked}
                       onClick={(e) => { e.stopPropagation(); props.onToggleTrack(t.id, "locked"); }}
-                      className={`w-5 h-5 rounded flex items-center justify-center hover:bg-[var(--studio-hover)] cursor-pointer ${t.locked ? "text-[var(--accent)]" : "text-[var(--studio-text-muted)] hover:text-[var(--studio-text)]"}`}
+                      className={`w-5 h-5 rounded flex items-center justify-center hover:bg-[var(--studio-hover)] cursor-pointer ${t.locked ? "text-[var(--accent-text)]" : "text-[var(--studio-text-muted)] hover:text-[var(--studio-text)]"}`}
                       title={t.locked ? "Desbloquear pista" : "Bloquear pista"}
                     >
                       {t.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
@@ -1884,7 +1884,7 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
                 {props.isMobile && <div className="mx-auto -mt-1 h-1 w-10 rounded-full bg-white/22 shrink-0" />}
                 <div className="flex items-center justify-between">
                   <span className="text-[12px] font-semibold text-[var(--studio-text)] flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" /> Transición del corte
+                    <Sparkles className="w-3.5 h-3.5 text-[var(--accent-text)]" /> Transición del corte
                   </span>
                   {hasAnyActive && props.onApplyTransitionToAll && (
                     <button

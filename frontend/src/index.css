@@ -6,52 +6,54 @@
   --font-sans: "Plus Jakarta Sans Variable", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono Variable", "SF Mono", ui-monospace, monospace;
 
-  /* DORY Signal Accent */
+  /* DORY Signal Accent — Cobalt Blue + Warm Playhead Coral */
   --accent: #2563eb;
-  --accent-text: #60a5fa;
-  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
-  --accent-border: color-mix(in srgb, var(--accent) 42%, transparent);
+  --accent-hover: #3b82f6;
+  --accent-text: #7cb3ff;
+  --accent-soft: color-mix(in srgb, var(--accent) 18%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 46%, transparent);
 
-  /* Core Dark Studio & Window Tokens */
-  --bg-canvas: oklch(0.152 0.009 260);
-  --bg-surface: oklch(0.198 0.011 260);
-  --bg-surface-hover: oklch(0.232 0.012 260);
-  --bg-subtle: oklch(1 0 0 / 0.075);
-  --bg-subtle-strong: oklch(1 0 0 / 0.14);
+  /* Core Dark Studio & Window Tokens (neutral obsidian/graphite, hue 260) */
+  --bg-canvas: oklch(0.148 0.009 260);
+  --bg-surface: oklch(0.186 0.010 260);
+  --bg-surface-hover: oklch(0.228 0.011 260);
+  --bg-subtle: oklch(1 0 0 / 0.068);
+  --bg-subtle-strong: oklch(1 0 0 / 0.13);
 
-  --text-primary: oklch(0.972 0.004 260);
-  --text-secondary: oklch(0.80 0.009 260);
-  --text-tertiary: oklch(0.68 0.011 260);
+  --text-primary: oklch(0.976 0.004 260);
+  --text-secondary: oklch(0.820 0.009 260);
+  --text-tertiary: oklch(0.700 0.011 260);
 
-  --border-hairline: oklch(1 0 0 / 0.12);
-  --border-subtle: oklch(1 0 0 / 0.08);
-  --specular-top: inset 0 1px 0 oklch(1 0 0 / 0.10);
-  --shadow-card: var(--specular-top), 0 1px 2px oklch(0 0 0 / 0.32);
-  --shadow-float: var(--specular-top), 0 28px 72px -12px oklch(0 0 0 / 0.72), 0 0 0 1px var(--border-hairline);
+  --border-hairline: oklch(1 0 0 / 0.125);
+  --border-subtle: oklch(1 0 0 / 0.085);
+  --specular-top: inset 0 1px 0 oklch(1 0 0 / 0.09);
+  --shadow-card: var(--specular-top), 0 1px 2px oklch(0 0 0 / 0.36);
+  --shadow-float: var(--specular-top), 0 26px 68px -16px oklch(0 0 0 / 0.78), 0 0 0 1px var(--border-hairline);
 
-  --danger: #ef4444;
+  --danger: #f87171;
   --danger-fill: #c82828;
   --danger-soft: color-mix(in srgb, #ef4444 16%, transparent);
-  --success: #22c55e;
-  --warning: #f59e0b;
+  --success: #34d399;
+  --warning: #fbbf24;
   --warning-soft: color-mix(in srgb, #f59e0b 16%, transparent);
 
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 
-  /* Dory Studio (Aura Studio engine tokens preserved identically) */
-  --studio-recess: oklch(0.132 0.008 260);
-  --studio-bg: oklch(0.158 0.009 260);
-  --studio-panel: oklch(0.180 0.010 260);
-  --studio-elevated: oklch(0.210 0.011 260);
-  --studio-hover: oklch(0.246 0.012 260);
+  /* DORY Studio Surfaces */
+  --studio-recess: oklch(0.118 0.008 260);
+  --studio-bg: oklch(0.148 0.009 260);
+  --studio-panel: oklch(0.178 0.010 260);
+  --studio-elevated: oklch(0.214 0.011 260);
+  --studio-hover: oklch(0.252 0.012 260);
   --studio-track: oklch(1 0 0 / 0.13);
   --studio-border: oklch(1 0 0 / 0.085);
-  --studio-border-strong: oklch(1 0 0 / 0.16);
-  --studio-text: oklch(0.972 0.004 260);
-  --studio-text-secondary: oklch(0.790 0.009 260);
-  --studio-text-muted: oklch(0.675 0.011 260);
+  --studio-border-strong: oklch(1 0 0 / 0.155);
+  --studio-text: oklch(0.976 0.004 260);
+  --studio-text-secondary: oklch(0.820 0.009 260);
+  --studio-text-muted: oklch(0.700 0.011 260);
   --studio-playhead: #ff4d2e;
 
+  /* Track Semantic Palette */
   --studio-video: #3b82f6;
   --studio-overlay: #6366f1;
   --studio-text-track: #f59e0b;
@@ -72,11 +74,14 @@ body,
   padding: 0;
   overflow: hidden;
   overscroll-behavior: none;
+  background: var(--studio-bg);
   font-family: var(--font-sans);
   letter-spacing: -0.011em;
   color: var(--text-primary);
-  caret-color: var(--accent);
+  caret-color: var(--accent-text);
+  text-underline-offset: 3px;
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
   user-select: none;
 }
 
@@ -141,22 +146,22 @@ textarea {
     height: 16px;
   }
   .slider-hit-row {
-    height: 32px;
+    height: 34px;
   }
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--accent-hover);
   outline-offset: 2px;
 }
 
 .studio-shell :focus-visible {
-  outline: 1.5px solid var(--accent);
+  outline: 1.5px solid var(--accent-hover);
   outline-offset: 1px;
 }
 
 ::selection {
-  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--accent) 34%, transparent);
   color: var(--text-primary);
 }
 
@@ -169,56 +174,65 @@ textarea {
 }
 
 .dory-window {
-  background: rgba(17, 21, 30, 0.94);
-  backdrop-filter: blur(28px) saturate(150%);
-  -webkit-backdrop-filter: blur(28px) saturate(150%);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 32px 90px -18px rgba(0, 0, 0, 0.78);
+  background: color-mix(in srgb, var(--studio-panel) 94%, transparent);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  border: 1px solid var(--studio-border-strong);
+  box-shadow: var(--shadow-float);
 }
 
-/* Shared Studio UI helper classes (copied from Aura for full parity) */
+/* Shared Studio UI helper classes */
 .aura-card {
-  background: var(--bg-surface);
-  border-radius: 11px;
-  border: 1px solid var(--border-subtle);
+  background: var(--studio-panel);
+  border-radius: 12px;
+  border: 1px solid var(--studio-border);
   box-shadow: var(--shadow-card);
 }
 
 .aura-btn-primary {
   background: var(--text-primary);
-  color: var(--bg-surface);
-  border-radius: 8px;
-  font-weight: 500;
+  color: var(--studio-recess);
+  border-radius: 9px;
+  font-weight: 600;
+  box-shadow: 0 1px 2px oklch(0 0 0 / 0.32);
   transition: opacity 140ms ease, transform 140ms var(--ease-out);
 }
 
-.aura-btn-primary:hover:not(:disabled) { opacity: 0.88; }
+.aura-btn-primary:hover:not(:disabled) { opacity: 0.90; }
+.aura-btn-primary:active:not(:disabled) { transform: scale(0.985); }
 .aura-btn-primary:disabled { opacity: 0.38; cursor: not-allowed; }
 
 .aura-btn-accent {
   background: var(--accent);
   color: #fff;
-  border-radius: 8px;
-  font-weight: 500;
-  transition: filter 140ms ease, transform 140ms var(--ease-out);
+  border-radius: 9px;
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.18), 0 2px 6px -2px oklch(0 0 0 / 0.45);
+  transition: background-color 140ms ease, transform 140ms var(--ease-out);
 }
 
-.aura-btn-accent:hover:not(:disabled) { filter: brightness(1.08); }
+.aura-btn-accent:hover:not(:disabled) { background: var(--accent-hover); }
+.aura-btn-accent:active:not(:disabled) { transform: scale(0.98); }
 .aura-btn-accent:disabled { opacity: 0.38; cursor: not-allowed; }
 
 .aura-btn-secondary {
-  background: transparent;
+  background: var(--studio-elevated);
   color: var(--text-primary);
-  border: 1px solid var(--border-hairline);
-  border-radius: 8px;
+  border: 1px solid var(--studio-border-strong);
+  border-radius: 9px;
   font-weight: 500;
-  transition: background-color 140ms ease, border-color 140ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms var(--ease-out);
 }
 
-.aura-btn-secondary:hover:not(:disabled) { background: var(--bg-subtle); }
+.aura-btn-secondary:hover:not(:disabled) { background: var(--studio-hover); }
+.aura-btn-secondary:active:not(:disabled) { transform: scale(0.985); }
 .aura-btn-secondary:disabled { opacity: 0.38; cursor: not-allowed; }
+
+.aura-scroll,
+.studio-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: oklch(1 0 0 / 0.20) transparent;
+}
 
 .aura-scroll::-webkit-scrollbar,
 .studio-scroll::-webkit-scrollbar {
@@ -261,7 +275,7 @@ textarea {
 .studio-splitter:hover,
 .studio-splitter:focus-visible,
 .studio-splitter[data-dragging="true"] {
-  background: color-mix(in srgb, var(--accent) 68%, transparent);
+  background: color-mix(in srgb, var(--accent-hover) 72%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {

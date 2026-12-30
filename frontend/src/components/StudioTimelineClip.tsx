@@ -131,17 +131,17 @@ export const StudioTimelineClip = memo(function StudioTimelineClip({
           onTapSelect?.(c.id);
         }
       }}
-      className={`group ${isMobile && !selected ? "touch-pan-x" : "touch-none"} absolute top-[2px] bottom-[2px] rounded-[6px] border flex items-center overflow-hidden ${
+      className={`group ${isMobile && !selected ? "touch-pan-x" : "touch-none"} absolute top-[2px] bottom-[2px] rounded-[7px] border flex items-center overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] ${
         locked ? "cursor-not-allowed" : "cursor-grab active:cursor-grabbing"
       } ${
-        isMissing ? "bg-[#3a1a1a] border-[#ff453a] text-[#ffc4c0]" : CLIP_STYLE[c.kind]
+        isMissing ? "bg-[#241c1d] border-[var(--warning)]/65 text-[var(--studio-text)]" : CLIP_STYLE[c.kind]
       } ${
         selected
-          ? "ring-1 ring-[var(--accent)] border-[var(--accent)] z-10"
+          ? "ring-[1.5px] ring-[var(--accent-hover)] border-[var(--accent-hover)] z-10 shadow-[0_2px_10px_rgba(0,0,0,0.45)]"
           : isOverlap
-            ? "ring-1 ring-[#f59e0b]/70"
-            : "hover:brightness-115"
-      } ${c.id.startsWith("dup-preview-") ? "opacity-75 ring-1 ring-[#f59e0b]" : ""}`}
+            ? "ring-1 ring-[var(--warning)]/75"
+            : "hover:brightness-112"
+      } ${c.id.startsWith("dup-preview-") ? "opacity-75 ring-1 ring-[var(--warning)]" : ""}`}
     >
       {(c.kind === "video" || c.kind === "image") && <FilmstripBackdrop clip={c} widthPx={w} localUrl={localUrl} localOnly={isLocalOnly} />}
       {c.kind === "audio" && <WaveformBackdrop clip={c} widthPx={w} localOnly={isLocalOnly} localUrl={localUrl} />}
@@ -198,7 +198,7 @@ export const StudioTimelineClip = memo(function StudioTimelineClip({
       )}
       <div className="relative z-10 flex items-center gap-1 px-1 min-w-0 flex-1 pointer-events-none">
         {c.kind === "subtitle" && <Sparkles className="w-2.5 h-2.5 shrink-0 opacity-75" />}
-        <span className="text-[11px] font-medium truncate px-1.5 py-[1px] rounded-[4px] bg-[#0b0d12]/85">
+        <span className="text-[11px] font-medium truncate px-1.5 py-[1px] rounded-[4px] bg-[#0b0d12]/88 text-[var(--studio-text)]">
           {c.text || c.name}
         </span>
         {c.muted && (c.kind === "audio" || c.hasEmbeddedAudio) && (

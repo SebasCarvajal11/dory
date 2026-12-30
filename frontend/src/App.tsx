@@ -228,14 +228,15 @@ export function App() {
       <Dialog
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
-        panelClassName="w-full max-w-[780px] max-h-[88dvh] flex flex-col rounded-t-[18px] sm:rounded-[16px] border border-[var(--studio-border-strong)] bg-[var(--studio-panel)] text-[var(--studio-text)] shadow-[var(--shadow-float)] overflow-hidden"
+        label="Ajustes y almacenamiento"
+        panelClassName="w-full max-w-[780px] max-h-[88dvh] flex flex-col rounded-t-[18px] sm:rounded-[16px] border border-[var(--studio-border-strong)] bg-[var(--studio-bg)] text-[var(--studio-text)] shadow-[var(--shadow-float)] overflow-hidden"
       >
-        <div className="flex shrink-0 items-center justify-between border-b border-[var(--studio-border)] px-4 py-3 sm:px-5">
+        <div className="flex shrink-0 items-center justify-between border-b border-[var(--studio-border)] bg-[var(--studio-panel)] px-4 py-3 sm:px-5">
           <div>
-            <h2 className="text-[15px] font-semibold tracking-[-0.015em]">
+            <h2 className="text-[15.5px] font-semibold tracking-[-0.015em] text-[var(--studio-text)]">
               Ajustes y almacenamiento
             </h2>
-            <p className="text-[11.5px] text-[var(--studio-text-secondary)]">
+            <p className="text-[11.5px] text-[var(--studio-text-muted)]">
               Estado del servidor, espacio de tu sesión y archivos
             </p>
           </div>
@@ -249,7 +250,7 @@ export function App() {
           </button>
         </div>
         <div className="studio-scroll flex-1 overflow-y-auto">
-          <SystemApp wallpaper={wallpaper} onChangeWallpaper={handleChangeWallpaper} />
+          <SystemApp embedded wallpaper={wallpaper} onChangeWallpaper={handleChangeWallpaper} />
         </div>
       </Dialog>
 
@@ -258,27 +259,27 @@ export function App() {
         <div
           role="status"
           aria-live="polite"
-          className="dory-window fixed bottom-20 left-1/2 z-[1050] flex w-[min(360px,calc(100vw-24px))] -translate-x-1/2 flex-col gap-1.5 rounded-xl border border-white/15 px-3.5 py-2.5 text-[12px] font-medium text-white shadow-xl"
+          className="dory-window fixed bottom-20 left-1/2 z-[1050] flex w-[min(360px,calc(100vw-24px))] -translate-x-1/2 flex-col gap-2 rounded-[12px] px-3.5 py-2.5 text-[12px] font-medium text-[var(--studio-text)]"
           style={{ marginBottom: "env(safe-area-inset-bottom, 0px)" }}
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
-              <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-sky-400" />
+              <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--accent-hover)]" />
               <span className="truncate">{uploadState.label}</span>
             </div>
             {uploadState.canCancel && (
               <button
                 type="button"
                 onClick={abortActiveUpload}
-                className="shrink-0 cursor-pointer rounded-md border border-white/20 bg-white/10 px-2 py-0.5 text-[11px] font-medium text-white/90 hover:bg-rose-500/80 hover:border-rose-400/60 transition-colors"
+                className="shrink-0 cursor-pointer rounded-[6px] border border-[var(--studio-border-strong)] bg-[var(--studio-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--studio-text)] transition-colors hover:bg-[var(--danger-fill)] hover:border-transparent"
               >
                 Cancelar
               </button>
             )}
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--studio-track)]">
             <div
-              className="h-full rounded-full bg-sky-400 transition-[width] duration-150"
+              className="h-full rounded-full bg-[var(--accent-hover)] transition-[width] duration-150"
               style={{ width: `${Math.max(2, Math.min(100, uploadState.percent))}%` }}
             />
           </div>

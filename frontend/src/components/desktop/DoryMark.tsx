@@ -1,25 +1,39 @@
 export function DoryMark({
-  size = 16,
+  size = 18,
   className = "",
+  framed = true,
 }: {
   size?: number;
   className?: string;
+  framed?: boolean;
 }) {
-  return (
+  const iconSize = framed ? Math.round(size * 0.68) : size;
+  const svg = (
     <svg
-      width={size}
-      height={size}
+      width={iconSize}
+      height={iconSize}
       viewBox="0 0 24 24"
       fill="none"
-      className={className}
+      className={framed ? "text-white" : className}
       aria-hidden="true"
     >
-      <rect width="24" height="24" rx="6" fill="currentColor" fillOpacity="0.16" />
       <path
-        d="M5.5 13.5C7.6 10 11.2 8.2 15.8 8.8C17.1 9 18.2 9.7 19 10.6C17.9 11.3 17.3 12 17.3 12C17.3 12 17.9 12.7 19 13.4C18.2 14.3 17.1 15 15.8 15.2C11.2 15.8 7.6 14 5.5 13.5Z"
+        d="M4.2 13.4C6.6 9.6 10.6 7.7 15.8 8.3C17.2 8.5 18.5 9.2 19.4 10.2C18.2 11 17.5 11.9 17.5 11.9C17.5 11.9 18.2 12.8 19.4 13.6C18.5 14.6 17.2 15.3 15.8 15.5C10.6 16.1 6.6 14.2 4.2 13.4Z"
         fill="currentColor"
       />
-      <circle cx="10.2" cy="11.6" r="1" fill="#0b1830" />
+      <circle cx="9.8" cy="11.4" r="1.25" fill="var(--studio-recess)" />
     </svg>
+  );
+
+  if (!framed) return svg;
+
+  return (
+    <span
+      aria-hidden="true"
+      style={{ width: size, height: size }}
+      className={`inline-flex shrink-0 items-center justify-center rounded-[7px] bg-[var(--accent)] shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_1px_2px_rgba(0,0,0,0.4)] ${className}`}
+    >
+      {svg}
+    </span>
   );
 }

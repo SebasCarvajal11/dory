@@ -165,7 +165,7 @@ export function StudioClipContextMenu(p: StudioClipContextMenuProps) {
             )}
             {p.onPasteStyle && (
               <button type="button" role="menuitem" disabled={p.locked || !p.canPasteStyle} onClick={() => { p.onClose(); p.onPasteStyle?.(); }} className={itemCls}>
-                <span className="flex items-center gap-2.5"><ClipboardPaste className="w-4 h-4 text-[var(--accent)]" /> Pegar estilo</span>
+                <span className="flex items-center gap-2.5"><ClipboardPaste className="w-4 h-4 text-[var(--accent-text)]" /> Pegar estilo</span>
                 {!isSheet && <span className="font-mono text-[10px] text-[var(--studio-text-muted)]">⇧Ctrl+V</span>}
               </button>
             )}
@@ -192,7 +192,7 @@ export function StudioClipContextMenu(p: StudioClipContextMenuProps) {
         {hasSound && !p.clip.muted && !p.clip.reversed && p.onGenerateSubsForClip && (
           <button type="button" role="menuitem" disabled={p.subsBusy} onClick={() => { p.onClose(); p.onGenerateSubsForClip?.(); }} className={itemCls}>
             <span className="flex items-center gap-2.5">
-              <Captions className="w-4 h-4 text-[var(--accent)]" />
+              <Captions className="w-4 h-4 text-[var(--accent-text)]" />
               {p.hasOverlappingSubs ? "Regenerar subtítulos" : "Generar subtítulos"}
             </span>
           </button>

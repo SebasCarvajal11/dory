@@ -56,7 +56,7 @@ export function StudioSlideshowModal({
       <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--studio-border)] flex items-center justify-between shrink-0">
         <div>
           <h2 id={titleId} className="text-[15px] font-semibold tracking-[-0.015em] flex items-center gap-2">
-            <Images className="w-4 h-4 text-[var(--accent)]" /> Presentación de fotos
+            <Images className="w-4 h-4 text-[var(--accent-text)]" /> Presentación de fotos
           </h2>
           <p className="text-[11.5px] text-[var(--studio-text-secondary)] mt-0.5">
             {photoCount > 0

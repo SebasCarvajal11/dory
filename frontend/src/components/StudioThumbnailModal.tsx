@@ -115,7 +115,7 @@ export function StudioThumbnailModal({
       <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--studio-border)] flex items-center justify-between shrink-0">
         <div>
           <h2 id={titleId} className="text-[15px] font-semibold tracking-[-0.015em] flex items-center gap-2">
-            <Camera className="w-4 h-4 text-[var(--accent)]" />
+            <Camera className="w-4 h-4 text-[var(--accent-text)]" />
             Elegir portada del video
           </h2>
           <p className="text-[11.5px] text-[var(--studio-text-secondary)] mt-0.5">
@@ -135,7 +135,7 @@ export function StudioThumbnailModal({
       <div className="p-4 sm:p-5 flex flex-col gap-3 overflow-y-auto studio-scroll">
         {loading ? (
           <div className="py-10 flex flex-col items-center justify-center gap-2 text-[12px] text-[var(--studio-text-secondary)]">
-            <Loader2 className="w-5 h-5 animate-spin text-[var(--accent)]" />
+            <Loader2 className="w-5 h-5 animate-spin text-[var(--accent-text)]" />
             <span>Buscando los mejores fotogramas…</span>
           </div>
         ) : (

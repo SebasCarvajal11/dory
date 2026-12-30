@@ -104,7 +104,7 @@ export function StudioRelinkModal({
       open={open}
       onClose={onClose}
       labelledBy="relink-modal-title"
-      panelClassName="w-full max-w-[680px] rounded-t-[18px] sm:rounded-[14px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-[var(--shadow-float)] flex flex-col overflow-hidden"
+      panelClassName="w-full max-w-[680px] rounded-t-[18px] sm:rounded-[16px] bg-[var(--studio-panel)] border border-[var(--studio-border-strong)] shadow-[var(--shadow-float)] flex flex-col overflow-hidden"
     >
       <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-[var(--studio-border)] shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">

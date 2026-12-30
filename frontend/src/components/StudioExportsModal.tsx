@@ -56,7 +56,7 @@ export function StudioExportsModal({ open, onClose }: StudioExportsModalProps) {
       <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--studio-border)] flex items-center justify-between gap-2 shrink-0">
         <div className="min-w-0">
           <h2 id={titleId} className="text-[15px] font-semibold tracking-[-0.015em] flex items-center gap-2">
-            <FolderOpen className="w-4 h-4 text-[var(--accent)]" />
+            <FolderOpen className="w-4 h-4 text-[var(--accent-text)]" />
             Mis exportaciones ({items.length})
           </h2>
           <p className="text-[11.5px] text-[var(--studio-text-secondary)] mt-0.5">

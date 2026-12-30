@@ -90,13 +90,13 @@ function formatRecentDate(ts: number): string {
 
 const AMBIENT_GLOW: Record<WallpaperId, string> = {
   ocean:
-    "radial-gradient(ellipse 70% 45% at 15% 0%, rgba(37, 99, 235, 0.16), transparent 70%), radial-gradient(ellipse 55% 40% at 92% 8%, rgba(14, 165, 233, 0.10), transparent 70%)",
+    "radial-gradient(ellipse 68% 42% at 14% 0%, rgba(37, 99, 235, 0.14), transparent 72%), radial-gradient(ellipse 50% 36% at 94% 6%, rgba(56, 189, 248, 0.08), transparent 72%)",
   forest:
-    "radial-gradient(ellipse 70% 45% at 15% 0%, rgba(16, 185, 129, 0.15), transparent 70%), radial-gradient(ellipse 55% 40% at 92% 8%, rgba(13, 148, 136, 0.10), transparent 70%)",
+    "radial-gradient(ellipse 68% 42% at 14% 0%, rgba(16, 185, 129, 0.13), transparent 72%), radial-gradient(ellipse 50% 36% at 94% 6%, rgba(13, 148, 136, 0.08), transparent 72%)",
   sunset:
-    "radial-gradient(ellipse 70% 45% at 15% 0%, rgba(251, 146, 60, 0.16), transparent 70%), radial-gradient(ellipse 55% 40% at 92% 8%, rgba(225, 29, 72, 0.10), transparent 70%)",
+    "radial-gradient(ellipse 68% 42% at 14% 0%, rgba(251, 146, 60, 0.14), transparent 72%), radial-gradient(ellipse 50% 36% at 94% 6%, rgba(225, 29, 72, 0.08), transparent 72%)",
   graphite:
-    "radial-gradient(ellipse 70% 45% at 15% 0%, rgba(100, 116, 139, 0.16), transparent 70%), radial-gradient(ellipse 55% 40% at 92% 8%, rgba(71, 85, 105, 0.10), transparent 70%)",
+    "radial-gradient(ellipse 68% 42% at 14% 0%, rgba(148, 163, 184, 0.09), transparent 72%), radial-gradient(ellipse 50% 36% at 94% 6%, rgba(71, 85, 105, 0.06), transparent 72%)",
 };
 
 export function DoryHomeHub({
@@ -154,94 +154,42 @@ export function DoryHomeHub({
     id: string;
     label: string;
     icon: typeof Captions;
-    tint: string;
     onClick: () => void;
   }[] = [
-    {
-      id: "subtitles",
-      label: "Subtítulos",
-      icon: Captions,
-      tint: "text-violet-300",
-      onClick: () => onLaunchStudio("subtitles"),
-    },
-    {
-      id: "autocut",
-      label: "Silencios",
-      icon: Scissors,
-      tint: "text-sky-300",
-      onClick: () => onLaunchStudio("autocut"),
-    },
-    {
-      id: "color",
-      label: "Color",
-      icon: Palette,
-      tint: "text-amber-300",
-      onClick: () => onLaunchStudio("color"),
-    },
-    {
-      id: "thumbnail",
-      label: "Portadas",
-      icon: ImageIcon,
-      tint: "text-emerald-300",
-      onClick: () => onLaunchStudio("thumbnail"),
-    },
-    {
-      id: "text",
-      label: "Texto",
-      icon: Type,
-      tint: "text-orange-300",
-      onClick: () => onLaunchStudio("text"),
-    },
-    {
-      id: "audio",
-      label: "Audio y SFX",
-      icon: Music,
-      tint: "text-teal-300",
-      onClick: () => onLaunchStudio("audio"),
-    },
-    {
-      id: "open",
-      label: "Abrir",
-      icon: FolderOpen,
-      tint: "text-blue-300",
-      onClick: () => onLaunchStudio("open-project-dialog"),
-    },
-    {
-      id: "settings",
-      label: "Ajustes",
-      icon: SlidersHorizontal,
-      tint: "text-slate-300",
-      onClick: onOpenSettings,
-    },
+    { id: "subtitles", label: "Subtítulos", icon: Captions, onClick: () => onLaunchStudio("subtitles") },
+    { id: "autocut", label: "Silencios", icon: Scissors, onClick: () => onLaunchStudio("autocut") },
+    { id: "color", label: "Color", icon: Palette, onClick: () => onLaunchStudio("color") },
+    { id: "thumbnail", label: "Portadas", icon: ImageIcon, onClick: () => onLaunchStudio("thumbnail") },
+    { id: "text", label: "Texto", icon: Type, onClick: () => onLaunchStudio("text") },
+    { id: "audio", label: "Audio y SFX", icon: Music, onClick: () => onLaunchStudio("audio") },
+    { id: "open", label: "Abrir", icon: FolderOpen, onClick: () => onLaunchStudio("open-project-dialog") },
+    { id: "settings", label: "Ajustes", icon: SlidersHorizontal, onClick: onOpenSettings },
   ];
 
   return (
     <div
       className="relative flex h-[100dvh] w-screen flex-col overflow-hidden bg-[var(--studio-bg)] text-[var(--studio-text)]"
-      style={{
-        backgroundImage: AMBIENT_GLOW[wallpaper],
-      }}
+      style={{ backgroundImage: AMBIENT_GLOW[wallpaper] }}
     >
-      {/* Top bar */}
+      {/* Top header — unified DORY mark, restrained chrome */}
       <header
         className="mx-auto flex w-full max-w-[920px] shrink-0 items-center justify-between px-4 pb-2 sm:px-6"
         style={{ paddingTop: "max(14px, calc(env(safe-area-inset-top, 0px) + 10px))" }}
       >
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="flex items-center gap-2 rounded-full border border-[var(--studio-border-strong)] bg-[var(--studio-panel)]/90 px-3 py-1.5 backdrop-blur-md">
-            <DoryMark size={18} />
-            <span className="text-[13px] font-bold tracking-[0.02em] text-[var(--studio-text)]">
+          <DoryMark size={28} />
+          <div className="flex flex-col min-w-0 leading-none">
+            <span className="text-[14.5px] font-bold tracking-[0.02em] text-[var(--studio-text)]">
               DORY
             </span>
-            <span className="h-3 w-px bg-[var(--studio-border-strong)]" aria-hidden="true" />
-            <span className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--studio-text-secondary)]">
+            <span className="mt-1 flex items-center gap-1.5 text-[11px] font-medium text-[var(--studio-text-muted)]">
               <span
-                className={`h-2 w-2 rounded-full ${
+                className={`h-1.5 w-1.5 rounded-full ${
                   statusOk
-                    ? "bg-emerald-400"
+                    ? "bg-[var(--success)]"
                     : backendOnline
-                      ? "bg-amber-400"
-                      : "bg-rose-400"
+                      ? "bg-[var(--warning)]"
+                      : "bg-[var(--danger)]"
                 }`}
               />
               {statusLabel}
@@ -260,10 +208,10 @@ export function DoryHomeHub({
                 return !v;
               });
             }}
-            className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border transition-colors ${
+            className={`flex h-10 w-10 sm:h-9 sm:w-9 cursor-pointer items-center justify-center rounded-full border transition-colors ${
               searchOpen
-                ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                : "border-[var(--studio-border)] bg-[var(--studio-panel)] text-[var(--studio-text-secondary)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
+                ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                : "border-[var(--studio-border)] bg-[var(--studio-panel)] text-[var(--studio-text-secondary)] hover:bg-[var(--studio-elevated)] hover:text-[var(--studio-text)]"
             }`}
           >
             {searchOpen ? <X className="h-4 w-4" /> : <Search className="h-4 w-4" />}
@@ -272,7 +220,7 @@ export function DoryHomeHub({
             type="button"
             aria-label="Ajustes y almacenamiento"
             onClick={onOpenSettings}
-            className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-[var(--studio-border)] bg-[var(--studio-panel)] text-[var(--studio-text-secondary)] transition-colors hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
+            className="flex h-10 w-10 sm:h-9 sm:w-9 cursor-pointer items-center justify-center rounded-full border border-[var(--studio-border)] bg-[var(--studio-panel)] text-[var(--studio-text-secondary)] transition-colors hover:bg-[var(--studio-elevated)] hover:text-[var(--studio-text)]"
           >
             <Settings className="h-4 w-4" />
           </button>
@@ -281,74 +229,68 @@ export function DoryHomeHub({
 
       {/* Main scrollable content */}
       <main className="studio-scroll flex-1 overflow-y-auto px-4 pb-28 sm:px-6">
-        <div className="mx-auto flex w-full max-w-[920px] flex-col gap-5 pt-2 sm:gap-6 sm:pt-4">
+        <div className="mx-auto flex w-full max-w-[920px] flex-col gap-5 pt-2.5 sm:gap-6 sm:pt-4">
           <h1 className="sr-only">Dory Studio — Inicio</h1>
 
-          {/* Hero bento row inspired by CapCut, strictly real DORY actions */}
+          {/* Primary actions bento */}
           <section
             aria-label="Acciones principales"
-            className="grid grid-cols-2 gap-2.5 sm:grid-cols-[1.35fr_1fr_0.95fr] sm:gap-3"
+            className="grid grid-cols-2 gap-2.5 sm:grid-cols-[1.4fr_1fr_0.92fr] sm:gap-3"
           >
-            {/* Primary hero: Nuevo video */}
             <button
               type="button"
               onClick={() => onLaunchStudio("new-video")}
-              className="group relative flex min-h-[124px] cursor-pointer flex-col items-center justify-center gap-2 overflow-hidden rounded-[18px] border border-sky-300/25 p-4 text-center shadow-[0_14px_32px_-18px_rgba(37,99,235,0.75)] transition-transform duration-150 hover:brightness-105 active:scale-[0.985] sm:min-h-[138px]"
+              className="group relative flex min-h-[126px] cursor-pointer flex-col items-center justify-center gap-2 overflow-hidden rounded-[18px] border border-white/18 p-4 text-center shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_14px_30px_-18px_rgba(37,99,235,0.68)] transition-[transform,filter] duration-150 hover:brightness-105 active:scale-[0.985] sm:min-h-[142px]"
               style={{
-                background: "linear-gradient(145deg, #2563eb 0%, #0ea5e9 100%)",
+                background: "linear-gradient(155deg, #3b82f6 0%, #2563eb 55%, #1d4ed8 100%)",
               }}
             >
-              <span className="flex h-10 w-10 items-center justify-center rounded-[12px] bg-[#0b1220] text-white shadow-sm transition-transform duration-150 group-hover:scale-105">
-                <Plus className="h-5 w-5" strokeWidth={2.5} />
+              <span className="flex h-11 w-11 items-center justify-center rounded-full bg-white/18 text-white transition-transform duration-150 group-hover:scale-105">
+                <Plus className="h-6 w-6" strokeWidth={2.5} />
               </span>
               <div>
-                <div className="text-[15px] font-semibold tracking-[-0.015em] text-white">
+                <div className="text-[15.5px] font-bold tracking-[-0.02em] text-white">
                   Nuevo video
                 </div>
-                <div className="mt-0.5 text-[11.5px] font-medium text-white/80">
-                  Editar clips multipista
+                <div className="mt-0.5 text-[11.5px] font-medium text-white/85">
+                  Editar multipista
                 </div>
               </div>
             </button>
 
-            {/* Secondary hero: Presentación */}
             <button
               type="button"
               onClick={() => onLaunchStudio("slideshow")}
-              className="group flex min-h-[124px] cursor-pointer flex-col items-center justify-center gap-2 rounded-[18px] border border-[var(--studio-border-strong)] bg-[var(--studio-elevated)] p-4 text-center transition-colors duration-150 hover:bg-[var(--studio-hover)] active:scale-[0.985] sm:min-h-[138px]"
-              style={{
-                backgroundImage:
-                  "linear-gradient(160deg, rgba(37,99,235,0.22) 0%, rgba(15,23,42,0.12) 100%)",
-              }}
+              className="group flex min-h-[126px] cursor-pointer flex-col items-center justify-center gap-2 rounded-[18px] border border-[var(--studio-border-strong)] bg-[var(--studio-panel)] p-4 text-center shadow-[var(--shadow-card)] transition-colors duration-150 hover:border-[var(--accent-border)] hover:bg-[var(--studio-elevated)] active:scale-[0.985] sm:min-h-[142px]"
             >
-              <span className="flex h-10 w-10 items-center justify-center rounded-[12px] bg-white/10 text-sky-200 ring-1 ring-white/15 transition-transform duration-150 group-hover:scale-105">
-                <Images className="h-5 w-5" />
+              <span className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)] transition-transform duration-150 group-hover:scale-105">
+                <Images className="h-5 w-5" strokeWidth={2} />
               </span>
               <div>
-                <div className="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--studio-text)]">
+                <div className="text-[15px] font-semibold tracking-[-0.015em] text-[var(--studio-text)]">
                   Presentación
                 </div>
-                <div className="mt-0.5 text-[11.5px] text-[var(--studio-text-secondary)]">
+                <div className="mt-0.5 text-[11.5px] text-[var(--studio-text-muted)]">
                   Fotos en video
                 </div>
               </div>
             </button>
 
-            {/* Compact right pair: Grabar voz + Exportados */}
             <div className="col-span-2 grid grid-cols-2 gap-2.5 sm:col-span-1 sm:grid-cols-1 sm:gap-3">
               <button
                 type="button"
                 onClick={() => onLaunchStudio("voiceover")}
-                className="flex cursor-pointer items-center gap-2.5 rounded-[14px] border border-[var(--studio-border)] bg-[var(--studio-panel)] px-3.5 py-3 text-left transition-colors hover:border-[var(--studio-border-strong)] hover:bg-[var(--studio-elevated)] active:scale-[0.985]"
+                className="flex cursor-pointer items-center gap-3 rounded-[14px] border border-[var(--studio-border)] bg-[var(--studio-panel)] px-3.5 py-3 text-left shadow-[var(--shadow-card)] transition-colors hover:border-[var(--studio-border-strong)] hover:bg-[var(--studio-elevated)] active:scale-[0.985]"
               >
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] bg-emerald-500/15 text-emerald-300">
+                <span className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--studio-elevated)] text-[var(--studio-text)] border border-[var(--studio-border)]">
                   <Mic className="h-4 w-4" />
+                  <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--studio-playhead)] ring-2 ring-[var(--studio-panel)]" />
                 </span>
                 <div className="min-w-0">
                   <div className="truncate text-[13px] font-semibold text-[var(--studio-text)]">
                     Grabar voz
                   </div>
-                  <div className="truncate text-[10.5px] text-[var(--studio-text-muted)]">
+                  <div className="truncate text-[11px] text-[var(--studio-text-muted)]">
                     Voz en off
                   </div>
                 </div>
@@ -357,17 +299,17 @@ export function DoryHomeHub({
               <button
                 type="button"
                 onClick={onOpenExports}
-                className="flex cursor-pointer items-center justify-between gap-2 rounded-[14px] border border-[var(--studio-border)] bg-[var(--studio-panel)] px-3.5 py-3 text-left transition-colors hover:border-[var(--studio-border-strong)] hover:bg-[var(--studio-elevated)] active:scale-[0.985]"
+                className="flex cursor-pointer items-center justify-between gap-2 rounded-[14px] border border-[var(--studio-border)] bg-[var(--studio-panel)] px-3.5 py-3 text-left shadow-[var(--shadow-card)] transition-colors hover:border-[var(--studio-border-strong)] hover:bg-[var(--studio-elevated)] active:scale-[0.985]"
               >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] bg-sky-500/15 text-sky-300">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[var(--studio-elevated)] text-[var(--accent-text)] border border-[var(--studio-border)]">
                     <Download className="h-4 w-4" />
                   </span>
                   <div className="min-w-0">
                     <div className="truncate text-[13px] font-semibold text-[var(--studio-text)]">
                       Exportados
                     </div>
-                    <div className="truncate text-[10.5px] text-[var(--studio-text-muted)]">
+                    <div className="truncate text-[11px] text-[var(--studio-text-muted)]">
                       {exportsCount === 0
                         ? "Tus archivos"
                         : `${exportsCount} listo${exportsCount === 1 ? "" : "s"}`}
@@ -375,7 +317,7 @@ export function DoryHomeHub({
                   </div>
                 </div>
                 {exportsCount > 0 && (
-                  <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--accent-text)] tabular">
+                  <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent-text)] tabular">
                     {exportsCount}
                   </span>
                 )}
@@ -383,9 +325,9 @@ export function DoryHomeHub({
             </div>
           </section>
 
-          {/* 4×2 quick tools grid — 100% real DORY capabilities */}
+          {/* 4×2 quick tools grid — cohesive monochrome slate tiles */}
           <section aria-label="Herramientas rápidas">
-            <div className="grid grid-cols-4 gap-x-2 gap-y-3 sm:gap-3">
+            <div className="grid grid-cols-4 gap-x-2.5 gap-y-3 sm:gap-3">
               {tools.map((t) => {
                 const Icon = t.icon;
                 return (
@@ -395,10 +337,10 @@ export function DoryHomeHub({
                     onClick={t.onClick}
                     className="group flex cursor-pointer flex-col items-center gap-1.5 active:scale-[0.96]"
                   >
-                    <span className="flex h-[54px] w-full items-center justify-center rounded-[14px] border border-[var(--studio-border)] bg-[var(--studio-panel)] transition-colors group-hover:border-[var(--studio-border-strong)] group-hover:bg-[var(--studio-elevated)] sm:h-[60px]">
-                      <Icon className={`h-[21px] w-[21px] ${t.tint}`} strokeWidth={1.9} />
+                    <span className="flex h-[54px] w-full items-center justify-center rounded-[14px] border border-[var(--studio-border)] bg-[var(--studio-panel)] text-[var(--studio-text-secondary)] shadow-[var(--shadow-card)] transition-colors group-hover:border-[var(--accent-border)] group-hover:bg-[var(--studio-elevated)] group-hover:text-[var(--accent-text)] sm:h-[60px]">
+                      <Icon className="h-[20px] w-[20px]" strokeWidth={1.85} />
                     </span>
-                    <span className="max-w-full truncate text-center text-[11px] font-medium leading-tight text-[var(--studio-text-secondary)] group-hover:text-[var(--studio-text)] sm:text-[12px]">
+                    <span className="max-w-full truncate text-center text-[11.5px] font-medium leading-tight text-[var(--studio-text-secondary)] group-hover:text-[var(--studio-text)] sm:text-[12px]">
                       {t.label}
                     </span>
                   </button>
@@ -411,7 +353,7 @@ export function DoryHomeHub({
           <section aria-label="Proyectos" className="mt-1 flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-baseline gap-2">
-                <h2 className="text-[17px] font-semibold tracking-[-0.02em] text-[var(--studio-text)]">
+                <h2 className="text-[18px] font-semibold tracking-[-0.025em] text-[var(--studio-text)]">
                   Proyectos
                 </h2>
                 {totalProjects > 0 && (
@@ -426,9 +368,9 @@ export function DoryHomeHub({
                   type="button"
                   onClick={onOpenSettings}
                   title="Ver uso de almacenamiento de tu sesión"
-                  className="flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-text)] transition-colors hover:brightness-110"
+                  className="flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 text-[11.5px] font-medium text-[var(--accent-text)] transition-colors hover:brightness-110"
                 >
-                  <HardDrive className="h-3 w-3 shrink-0" />
+                  <HardDrive className="h-3.5 w-3.5 shrink-0" />
                   <span className="font-mono tabular">
                     {session ? formatBytes(session.usedBytes) : "Espacio"}
                   </span>
@@ -438,7 +380,7 @@ export function DoryHomeHub({
                   aria-label="Abrir archivo de proyecto"
                   title="Abrir archivo .dory.json"
                   onClick={() => onLaunchStudio("open-project-dialog")}
-                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[var(--studio-border)] bg-[var(--studio-panel)] text-[var(--studio-text-secondary)] transition-colors hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
+                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--studio-border)] bg-[var(--studio-panel)] text-[var(--studio-text-secondary)] transition-colors hover:bg-[var(--studio-elevated)] hover:text-[var(--studio-text)]"
                 >
                   <FolderOpen className="h-3.5 w-3.5" />
                 </button>
@@ -447,21 +389,21 @@ export function DoryHomeHub({
 
             {searchOpen && (
               <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--studio-text-muted)]" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--studio-text-muted)]" />
                 <input
                   type="text"
                   autoFocus
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Filtrar proyectos o borrador…"
-                  className="w-full rounded-[10px] border border-[var(--studio-border-strong)] bg-[var(--studio-panel)] py-2 pl-9 pr-8 text-[13px] text-[var(--studio-text)] placeholder:text-[var(--studio-text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                  className="w-full rounded-[11px] border border-[var(--studio-border-strong)] bg-[var(--studio-panel)] py-2.5 pl-9.5 pr-9 text-[13.5px] text-[var(--studio-text)] placeholder:text-[var(--studio-text-muted)] focus:border-[var(--accent-hover)] focus:outline-none"
                 />
                 {query && (
                   <button
                     type="button"
                     aria-label="Limpiar búsqueda"
                     onClick={() => setQuery("")}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-[var(--studio-text-muted)] hover:text-[var(--studio-text)]"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[var(--studio-text-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -472,21 +414,21 @@ export function DoryHomeHub({
             {showDraft || filteredRecents.length > 0 ? (
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {showDraft && draft && (
-                  <div className="group flex items-center gap-2 rounded-[14px] border border-[var(--accent-border)] bg-[var(--studio-panel)] p-2.5 text-left transition-colors hover:bg-[var(--studio-elevated)]">
+                  <div className="group flex items-center gap-2 rounded-[14px] border border-[var(--accent-border)] bg-[var(--studio-panel)] p-2.5 shadow-[var(--shadow-card)] transition-colors hover:bg-[var(--studio-elevated)]">
                     <button
                       type="button"
                       onClick={() => onLaunchStudio("resume")}
                       className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
                     >
-                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] bg-[var(--accent-soft)] text-[var(--accent-text)]">
-                        <Play className="h-4.5 w-4.5 fill-current" />
+                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] bg-[var(--accent)] text-white">
+                        <Play className="h-4.5 w-4.5 fill-current ml-0.5" />
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
                           <span className="truncate text-[13.5px] font-semibold text-[var(--studio-text)]">
                             {draft.name || "Proyecto sin título"}
                           </span>
-                          <span className="shrink-0 rounded-full bg-[var(--warning-soft)] px-1.5 py-[1px] text-[10px] font-semibold text-[var(--warning)]">
+                          <span className="shrink-0 rounded-full bg-[var(--warning-soft)] px-2 py-[1px] text-[10.5px] font-semibold text-[var(--warning)]">
                             {draft.hasSavedPath ? "Abierto" : "Borrador"}
                           </span>
                         </div>
@@ -506,7 +448,7 @@ export function DoryHomeHub({
                           onClick={onDownloadDraft}
                           title="Descargar copia (.dory.json)"
                           aria-label="Descargar borrador"
-                          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--studio-text-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
+                          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--studio-text-muted)] transition-colors hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
                         >
                           <Download className="h-3.5 w-3.5" />
                         </button>
@@ -519,7 +461,7 @@ export function DoryHomeHub({
                               setConfirmDeleteKey(null);
                               onDeleteDraft();
                             }}
-                            className="cursor-pointer rounded-md bg-rose-500 px-2 py-1 text-[10.5px] font-semibold text-white hover:bg-rose-600"
+                            className="cursor-pointer rounded-md bg-[var(--danger-fill)] px-2.5 py-1 text-[11px] font-semibold text-white hover:brightness-110"
                           >
                             Borrar
                           </button>
@@ -529,7 +471,7 @@ export function DoryHomeHub({
                             onClick={() => setConfirmDeleteKey("__draft__")}
                             title="Descartar borrador"
                             aria-label="Descartar borrador"
-                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--studio-text-muted)] hover:bg-rose-500/15 hover:text-rose-300"
+                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--studio-text-muted)] transition-colors hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -544,7 +486,7 @@ export function DoryHomeHub({
                   return (
                     <div
                       key={item.path}
-                      className="group flex items-center gap-2 rounded-[14px] border border-[var(--studio-border)] bg-[var(--studio-panel)] p-2.5 text-left transition-colors hover:border-[var(--studio-border-strong)] hover:bg-[var(--studio-elevated)]"
+                      className="group flex items-center gap-2 rounded-[14px] border border-[var(--studio-border)] bg-[var(--studio-panel)] p-2.5 shadow-[var(--shadow-card)] transition-colors hover:border-[var(--studio-border-strong)] hover:bg-[var(--studio-elevated)]"
                     >
                       {isEditing ? (
                         <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -567,14 +509,14 @@ export function DoryHomeHub({
                                 setEditingPath(null);
                               }
                             }}
-                            className="min-w-0 flex-1 rounded-lg border border-[var(--accent)] bg-[var(--studio-bg)] px-2.5 py-1.5 text-[13px] font-medium text-[var(--studio-text)] focus:outline-none"
+                            className="min-w-0 flex-1 rounded-lg border border-[var(--accent-hover)] bg-[var(--studio-bg)] px-2.5 py-1.5 text-[13px] font-medium text-[var(--studio-text)] focus:outline-none"
                           />
                           <button
                             type="button"
                             onClick={() => submitRename(item)}
                             title="Guardar nombre"
                             aria-label="Guardar nombre"
-                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-[var(--accent)] text-white hover:brightness-110"
+                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)]"
                           >
                             <Check className="h-3.5 w-3.5" />
                           </button>
@@ -595,7 +537,7 @@ export function DoryHomeHub({
                             onClick={() => onLaunchStudio("open-recent", item.path)}
                             className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
                           >
-                            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] bg-[var(--studio-elevated)] text-[var(--studio-text-secondary)] group-hover:text-[var(--studio-text)]">
+                            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] bg-[var(--studio-elevated)] text-[var(--studio-text-secondary)] transition-colors group-hover:text-[var(--studio-text)]">
                               <Film className="h-4.5 w-4.5" />
                             </span>
                             <div className="min-w-0 flex-1">
@@ -619,7 +561,7 @@ export function DoryHomeHub({
                                 }}
                                 title="Renombrar proyecto"
                                 aria-label={`Renombrar ${item.name}`}
-                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--studio-text-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
+                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--studio-text-muted)] transition-colors hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
                               >
                                 <Pencil className="h-3.5 w-3.5" />
                               </button>
@@ -630,7 +572,7 @@ export function DoryHomeHub({
                                 onClick={() => onDuplicateRecent(item)}
                                 title="Duplicar proyecto"
                                 aria-label={`Duplicar ${item.name}`}
-                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--studio-text-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
+                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--studio-text-muted)] transition-colors hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
                               >
                                 <Copy className="h-3.5 w-3.5" />
                               </button>
@@ -641,7 +583,7 @@ export function DoryHomeHub({
                                 onClick={() => onDownloadRecent(item)}
                                 title="Descargar copia (.dory.json)"
                                 aria-label={`Descargar ${item.name}`}
-                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--studio-text-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
+                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--studio-text-muted)] transition-colors hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
                               >
                                 <Download className="h-3.5 w-3.5" />
                               </button>
@@ -654,7 +596,7 @@ export function DoryHomeHub({
                                     setConfirmDeleteKey(null);
                                     onDeleteRecent(item);
                                   }}
-                                  className="cursor-pointer rounded-md bg-rose-500 px-2 py-1 text-[10.5px] font-semibold text-white hover:bg-rose-600"
+                                  className="cursor-pointer rounded-md bg-[var(--danger-fill)] px-2.5 py-1 text-[11px] font-semibold text-white hover:brightness-110"
                                 >
                                   Borrar
                                 </button>
@@ -664,7 +606,7 @@ export function DoryHomeHub({
                                   onClick={() => setConfirmDeleteKey(item.path)}
                                   title="Eliminar proyecto"
                                   aria-label={`Eliminar ${item.name}`}
-                                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--studio-text-muted)] hover:bg-rose-500/15 hover:text-rose-300"
+                                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--studio-text-muted)] transition-colors hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
@@ -678,36 +620,50 @@ export function DoryHomeHub({
                 })}
               </div>
             ) : (
-              <div className="flex flex-col items-center justify-center rounded-[18px] border border-dashed border-[var(--studio-border-strong)] bg-[var(--studio-panel)]/50 px-6 py-12 text-center">
+              <div className="flex flex-col items-center justify-center rounded-[18px] border border-dashed border-[var(--studio-border-strong)] bg-[var(--studio-panel)]/55 px-6 py-12 text-center">
                 <span className="flex h-12 w-12 items-center justify-center rounded-[14px] border border-[var(--studio-border-strong)] bg-[var(--studio-elevated)] text-[var(--studio-text-secondary)]">
                   <Film className="h-5 w-5" />
                 </span>
-                <p className="mt-3 text-[13.5px] font-medium text-[var(--studio-text)]">
+                <p className="mt-3 text-[14px] font-semibold text-[var(--studio-text)]">
                   {q ? "Sin coincidencias" : "Tus proyectos aparecerán aquí"}
                 </p>
-                <p className="mt-1 text-[12px] text-[var(--studio-text-muted)]">
+                <p className="mt-1 max-w-[280px] text-[12.5px] leading-relaxed text-[var(--studio-text-muted)]">
                   {q
                     ? "Prueba con otro nombre o limpia la búsqueda."
                     : "Empieza creando tu primer video con «Nuevo video»."}
                 </p>
+                {!q && (
+                  <button
+                    type="button"
+                    onClick={() => onLaunchStudio("new-video")}
+                    className="aura-btn-accent mt-4 flex cursor-pointer items-center gap-1.5 px-4 py-2 text-[12.5px]"
+                  >
+                    <Plus className="h-3.5 w-3.5" strokeWidth={2.4} />
+                    Crear video
+                  </button>
+                )}
               </div>
             )}
           </section>
         </div>
       </main>
 
-      {/* Bottom navigation bar — strictly 3 real DORY tabs */}
+      {/* Bottom navigation bar — 3 real DORY destinations with active top indicator */}
       <nav
         aria-label="Navegación principal"
-        className="fixed bottom-0 left-0 right-0 z-20 border-t border-[var(--studio-border)] bg-[var(--studio-panel)]/92 backdrop-blur-xl"
+        className="fixed bottom-0 left-0 right-0 z-20 border-t border-[var(--studio-border)] bg-[var(--studio-panel)]/94 backdrop-blur-xl"
         style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
       >
-        <div className="mx-auto grid h-[58px] w-full max-w-[920px] grid-cols-3 items-center px-2">
+        <div className="mx-auto grid h-[60px] w-full max-w-[920px] grid-cols-3 items-stretch px-2">
           <button
             type="button"
             aria-current="page"
-            className="flex cursor-pointer flex-col items-center justify-center gap-0.5 text-[var(--accent-text)]"
+            className="relative flex cursor-pointer flex-col items-center justify-center gap-1 text-[var(--accent-text)]"
           >
+            <span
+              aria-hidden="true"
+              className="absolute top-0 h-[2px] w-10 rounded-b-full bg-[var(--accent-hover)]"
+            />
             <Scissors className="h-[19px] w-[19px]" strokeWidth={2.2} />
             <span className="text-[11px] font-semibold">Inicio</span>
           </button>
@@ -715,12 +671,12 @@ export function DoryHomeHub({
           <button
             type="button"
             onClick={onOpenExports}
-            className="relative flex cursor-pointer flex-col items-center justify-center gap-0.5 text-[var(--studio-text-secondary)] transition-colors hover:text-[var(--studio-text)]"
+            className="relative flex cursor-pointer flex-col items-center justify-center gap-1 text-[var(--studio-text-muted)] transition-colors hover:text-[var(--studio-text)]"
           >
             <span className="relative">
-              <Download className="h-[19px] w-[19px]" />
+              <Download className="h-[19px] w-[19px]" strokeWidth={1.9} />
               {exportsCount > 0 && (
-                <span className="absolute -right-2 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[9.5px] font-bold text-white tabular">
+                <span className="absolute -right-2.5 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--accent)] px-1 font-mono text-[10px] font-bold text-white tabular">
                   {exportsCount > 9 ? "9+" : exportsCount}
                 </span>
               )}
@@ -731,9 +687,9 @@ export function DoryHomeHub({
           <button
             type="button"
             onClick={onOpenSettings}
-            className="flex cursor-pointer flex-col items-center justify-center gap-0.5 text-[var(--studio-text-secondary)] transition-colors hover:text-[var(--studio-text)]"
+            className="flex cursor-pointer flex-col items-center justify-center gap-1 text-[var(--studio-text-muted)] transition-colors hover:text-[var(--studio-text)]"
           >
-            <Settings className="h-[19px] w-[19px]" />
+            <Settings className="h-[19px] w-[19px]" strokeWidth={1.9} />
             <span className="text-[11px] font-medium">Ajustes</span>
           </button>
         </div>

@@ -437,8 +437,8 @@ export const MediaAssetThumb = memo(function MediaAssetThumb({
 
   if (missing) {
     return (
-      <div className="w-11 h-7 rounded-[5px] bg-[#ff453a]/18 border border-[#ff453a]/40 flex items-center justify-center shrink-0">
-        <AlertTriangle className="w-3.5 h-3.5 text-[#ff6b6b]" />
+      <div className="w-11 h-7 rounded-[6px] bg-[var(--warning-soft)] border border-[var(--warning)]/40 flex items-center justify-center shrink-0">
+        <AlertTriangle className="w-3.5 h-3.5 text-[var(--warning)]" />
       </div>
     );
   }
@@ -485,11 +485,11 @@ export const MediaAssetThumb = memo(function MediaAssetThumb({
   }
 
   return (
-    <div className="w-11 h-7 rounded-[5px] bg-white/6 border border-white/10 flex items-center justify-center shrink-0">
+    <div className="w-11 h-7 rounded-[6px] bg-[var(--studio-elevated)] border border-[var(--studio-border-strong)] flex items-center justify-center shrink-0">
       {kind === "image" ? (
-        <ImagePlus className="w-3.5 h-3.5 text-[#c084fc]" />
+        <ImagePlus className="w-3.5 h-3.5 text-[var(--accent-text)]" />
       ) : (
-        <Film className="w-3.5 h-3.5 text-[#60a5fa]" />
+        <Film className="w-3.5 h-3.5 text-[var(--accent-text)]" />
       )}
     </div>
   );

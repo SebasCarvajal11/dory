@@ -423,7 +423,7 @@ export function StudioExportModal(p: StudioExportModalProps) {
                 title="Exportar con calidad superior al original (más bitrate, 10-bit si está disponible y audio 320 kbps)"
                 className="px-2 py-1 rounded-[6px] border border-[var(--accent)] bg-[var(--accent-soft)] hover:brightness-110 text-[11px] font-medium text-[var(--studio-text)] flex items-center gap-1 cursor-pointer"
               >
-                <Sparkles className="w-3 h-3 text-[var(--accent)]" /> Mejorar+
+                <Sparkles className="w-3 h-3 text-[var(--accent-text)]" /> Mejorar+
               </button>
             </div>
           </div>
@@ -594,7 +594,7 @@ export function StudioExportModal(p: StudioExportModalProps) {
 
               {isUpscaling && (
                 <div className="px-2.5 py-1.5 rounded-[7px] border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[11px] text-[var(--studio-text)] flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--accent-text)] shrink-0" />
                   <span>Escalando de {origDims!.w}×{origDims!.h} → {targetDims.w}×{targetDims.h} con filtro Lanczos{opts.upscaleSharpen ? " + nitidez" : ""}.</span>
                 </div>
               )}
@@ -650,7 +650,7 @@ export function StudioExportModal(p: StudioExportModalProps) {
                 return (
                   <div className="p-2.5 rounded-[8px] border border-[var(--accent-border)] bg-[var(--accent-soft)]/55 flex flex-col gap-1.5 text-[11px]">
                     <span className="font-semibold text-[var(--studio-text)] flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" /> Chequeo rápido antes de exportar
+                      <Sparkles className="w-3.5 h-3.5 text-[var(--accent-text)]" /> Chequeo rápido antes de exportar
                     </span>
                     {checks.map((ck) => (
                       <div key={ck.id} className="flex items-center justify-between gap-2 text-[var(--studio-text-secondary)]">
@@ -692,7 +692,7 @@ export function StudioExportModal(p: StudioExportModalProps) {
                             : "border-[var(--studio-border-strong)] bg-[var(--studio-panel)] hover:bg-[var(--studio-hover)] text-[var(--studio-text)]"
                         }`}
                       >
-                        <Sparkles className="w-3 h-3 text-[var(--accent)]" /> Mejorar+
+                        <Sparkles className="w-3 h-3 text-[var(--accent-text)]" /> Mejorar+
                       </button>
                       <button
                         type="button"
@@ -1211,7 +1211,7 @@ export function StudioExportModal(p: StudioExportModalProps) {
             {encInfo.warning ? (
               <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
             ) : (
-              <Cpu className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--accent)]" />
+              <Cpu className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--accent-text)]" />
             )}
             <div className="min-w-0 leading-snug">
               <span className="font-medium text-[var(--studio-text)]">Motor: {encInfo.label}</span>

@@ -664,15 +664,17 @@ function SyncedVideo({
       )}
       {(mediaError || isMissing) && (
         <div
-          className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#1a0d0f]/92 p-2.5 text-center overflow-hidden"
+          className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-[var(--studio-bg)]/94 p-4 text-center overflow-hidden"
           onPointerDown={(e) => e.stopPropagation()}
         >
-          <AlertTriangle className="w-5 h-5 text-[#ff8585] shrink-0" />
-          <div className="flex flex-col gap-0.5 max-w-[90%]">
-            <span className="text-[12px] font-semibold text-[#ffd1cd] leading-tight">
-              Video no disponible en esta sesión
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[var(--warning)]/35 bg-[var(--warning-soft)] text-[var(--warning)]">
+            <AlertTriangle className="w-4.5 h-4.5" />
+          </span>
+          <div className="flex flex-col gap-0.5 max-w-[92%]">
+            <span className="text-[13px] font-semibold text-[var(--studio-text)] leading-tight">
+              Video no disponible
             </span>
-            <span className="text-[10.5px] text-[#fca5a5]/80 truncate">
+            <span className="text-[11px] text-[var(--studio-text-muted)] truncate">
               {clip.fingerprint?.originalName || clip.name}
             </span>
           </div>
@@ -684,7 +686,7 @@ function SyncedVideo({
                 e.stopPropagation();
                 onOpenRelink(clip.src);
               }}
-              className="mt-0.5 px-3 py-1 rounded-[7px] bg-[var(--danger-fill)] hover:brightness-110 text-white text-[11.5px] font-semibold flex items-center gap-1.5 cursor-pointer shadow-sm active:scale-95 transition"
+              className="aura-btn-accent mt-0.5 px-3.5 py-1.5 text-[12px] flex items-center gap-1.5 cursor-pointer"
             >
               <Link2 className="w-3.5 h-3.5" /> Reconectar
             </button>
@@ -804,15 +806,17 @@ function SyncedImage({
       )}
       {showMissing && (
         <div
-          className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#1a0d0f]/92 p-2.5 text-center overflow-hidden"
+          className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-[var(--studio-bg)]/94 p-4 text-center overflow-hidden"
           onPointerDown={(e) => e.stopPropagation()}
         >
-          <AlertTriangle className="w-5 h-5 text-[#ff8585] shrink-0" />
-          <div className="flex flex-col gap-0.5 max-w-[90%]">
-            <span className="text-[12px] font-semibold text-[#ffd1cd] leading-tight">
-              Imagen no disponible en esta sesión
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[var(--warning)]/35 bg-[var(--warning-soft)] text-[var(--warning)]">
+            <AlertTriangle className="w-4.5 h-4.5" />
+          </span>
+          <div className="flex flex-col gap-0.5 max-w-[92%]">
+            <span className="text-[13px] font-semibold text-[var(--studio-text)] leading-tight">
+              Imagen no disponible
             </span>
-            <span className="text-[10.5px] text-[#fca5a5]/80 truncate">
+            <span className="text-[11px] text-[var(--studio-text-muted)] truncate">
               {clip.fingerprint?.originalName || clip.name}
             </span>
           </div>
@@ -824,7 +828,7 @@ function SyncedImage({
                 e.stopPropagation();
                 onOpenRelink(clip.src);
               }}
-              className="mt-0.5 px-3 py-1 rounded-[7px] bg-[var(--danger-fill)] hover:brightness-110 text-white text-[11.5px] font-semibold flex items-center gap-1.5 cursor-pointer shadow-sm active:scale-95 transition"
+              className="aura-btn-accent mt-0.5 px-3.5 py-1.5 text-[12px] flex items-center gap-1.5 cursor-pointer"
             >
               <Link2 className="w-3.5 h-3.5" /> Reconectar
             </button>
@@ -2280,30 +2284,30 @@ export function StudioPreview(p: StudioPreviewProps) {
       className="relative flex-1 flex flex-col items-center justify-center p-1.5 md:p-4 min-w-0 min-h-0 bg-[var(--studio-recess)]"
     >
       {!hasAny ? (
-        <div className="relative w-full max-w-[460px] aspect-[16/10] rounded-[12px] bg-[var(--studio-bg)] border border-[var(--studio-border)] shadow-[0_24px_60px_-20px_rgba(0,0,0,0.8)] p-8 flex flex-col items-center justify-center text-center">
+        <div className="relative w-full max-w-[460px] aspect-[16/10] rounded-[16px] bg-[var(--studio-panel)] border border-[var(--studio-border-strong)] shadow-[var(--shadow-float)] p-7 sm:p-8 flex flex-col items-center justify-center text-center">
           {/* Optical Viewfinder Corner Reticles */}
-          <span aria-hidden="true" className="pointer-events-none absolute top-3.5 left-3.5 w-3.5 h-3.5 border-t border-l border-[var(--studio-border-strong)]" />
-          <span aria-hidden="true" className="pointer-events-none absolute top-3.5 right-3.5 w-3.5 h-3.5 border-t border-r border-[var(--studio-border-strong)]" />
-          <span aria-hidden="true" className="pointer-events-none absolute bottom-3.5 left-3.5 w-3.5 h-3.5 border-b border-l border-[var(--studio-border-strong)]" />
-          <span aria-hidden="true" className="pointer-events-none absolute bottom-3.5 right-3.5 w-3.5 h-3.5 border-b border-r border-[var(--studio-border-strong)]" />
+          <span aria-hidden="true" className="pointer-events-none absolute top-3.5 left-3.5 w-3.5 h-3.5 border-t border-l border-[var(--studio-text-muted)]/45" />
+          <span aria-hidden="true" className="pointer-events-none absolute top-3.5 right-3.5 w-3.5 h-3.5 border-t border-r border-[var(--studio-text-muted)]/45" />
+          <span aria-hidden="true" className="pointer-events-none absolute bottom-3.5 left-3.5 w-3.5 h-3.5 border-b border-l border-[var(--studio-text-muted)]/45" />
+          <span aria-hidden="true" className="pointer-events-none absolute bottom-3.5 right-3.5 w-3.5 h-3.5 border-b border-r border-[var(--studio-text-muted)]/45" />
 
-          <div className="w-11 h-11 rounded-[10px] border border-[var(--studio-border-strong)] bg-[var(--studio-elevated)] flex items-center justify-center mb-4">
-            <Film className="w-5 h-5 text-[var(--studio-text)]" strokeWidth={1.65} />
+          <div className="w-12 h-12 rounded-[13px] border border-[var(--studio-border-strong)] bg-[var(--studio-elevated)] shadow-[var(--shadow-card)] flex items-center justify-center mb-4">
+            <Film className="w-5 h-5 text-[var(--accent-text)]" strokeWidth={1.85} />
           </div>
-          <h2 className="text-[17px] font-semibold tracking-[-0.02em] text-[var(--studio-text)]">
+          <h2 className="text-[18px] font-semibold tracking-[-0.025em] text-[var(--studio-text)]">
             Todo listo para editar
           </h2>
-          <p className="text-[12.5px] text-[var(--studio-text-secondary)] mt-1.5 max-w-[300px] leading-relaxed">
+          <p className="text-[12.5px] text-[var(--studio-text-muted)] mt-1.5 max-w-[300px] leading-relaxed">
             Arrastra tus videos, fotos o audio aquí para empezar.
           </p>
           <button
             type="button"
             onClick={p.onImportVideo}
-            className="aura-btn-accent mt-5 px-4 py-2 text-[12.5px] flex items-center gap-2 cursor-pointer"
+            className="aura-btn-accent mt-5 px-4.5 py-2 text-[12.5px] flex items-center gap-2 cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" /> Importar medio
           </button>
-          <span className="mt-4 font-mono text-[11px] text-[var(--studio-text-muted)]">
+          <span className="mt-4 font-mono text-[11px] text-[var(--studio-text-muted)] tabular">
             {emptyAspectLabel} · {emptyFpsLabel} FPS · {emptyResLabel}
           </span>
         </div>
