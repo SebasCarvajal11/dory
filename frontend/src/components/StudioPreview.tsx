@@ -1377,10 +1377,9 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
                       return (
                         <span key={idx}>
                           <span
-                            className={partial ? "relative inline-block" : undefined}
+                            className="relative inline-block"
                             style={{
                               color: pct >= 100 || (isEmph && !partial) ? sub.highlightColor : sub.textColor,
-                              display: isEmph && !partial ? "inline-block" : undefined,
                               transform: isEmph ? "scale(1.12)" : undefined,
                               marginInline: isEmph ? "0.14em" : undefined,
                             }}

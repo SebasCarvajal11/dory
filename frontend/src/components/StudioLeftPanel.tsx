@@ -34,7 +34,6 @@ import { SPRING_DETENT } from "../lib/motion";
 import { Switch } from "./ui/Switch";
 import { PrecisionSlider } from "./ui/PrecisionSlider";
 import { MediaAssetThumb } from "./StudioClipMedia";
-import { api } from "../lib/api";
 import { FILTER_PRESETS, formatTimecode, SUBTITLE_PRESETS } from "../lib/editorPresets";
 import { countSubtitleMatches, formatSubMetaLabel } from "../lib/studioCaptions";
 import { DEFAULT_CLIP_COLOR, hasClipColorAdjust } from "../lib/studioColor";
@@ -63,7 +62,6 @@ interface StudioLeftPanelProps {
   busy: string | null;
   busyAutoEnhance?: boolean;
   subLang: string;
-  subModel: string;
   maxWords: number;
   widthPx: number;
   mobileSheet?: boolean;
@@ -84,7 +82,6 @@ interface StudioLeftPanelProps {
   onUpdateSubStyle: (patch: Partial<StudioSubStyle>) => void;
   onCompareColorChange: (comparing: boolean) => void;
   onLangChange: (v: string) => void;
-  onModelChange: (v: string) => void;
   onMaxWordsChange: (v: number) => void;
   onAutoSubs: () => void;
   fillerCount: number;
@@ -116,7 +113,6 @@ interface StudioLeftPanelProps {
   hasWhisper?: boolean;
   hasOpencv?: boolean;
   hasBgModel?: boolean;
-  onInstallWhisper?: () => void;
   onInstallOpencv?: () => void;
   onInstallBgModel?: () => void;
   missingPaths: Set<string>;
@@ -172,7 +168,6 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
   const [replaceWith, setReplaceWith] = useState("");
   const [matchCase, setMatchCase] = useState(false);
   const [colorScope, setColorScope] = useState<"clip" | "project">("project");
-  const [ramHint, setRamHint] = useState<{ recommendedModel: string; note: string | null } | null>(null);
 
   const selectedVisualClip =
     p.selectedClip && (p.selectedClip.kind === "video" || p.selectedClip.kind === "image")
@@ -196,15 +191,6 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
     window.addEventListener("blur", resetCompare);
     return () => window.removeEventListener("blur", resetCompare);
   }, [p.onCompareColorChange]);
-
-  useEffect(() => {
-    if (p.tab !== "subtitles") return;
-    let alive = true;
-    api.getWhisperRamHint().then((h) => {
-      if (alive) setRamHint(h);
-    }).catch(() => {});
-    return () => { alive = false; };
-  }, [p.tab]);
 
   const subClips = useMemo(
     () =>
@@ -831,51 +817,24 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                 )}
                 {!(p.hasWhisper && p.hasOpencv && p.hasBgModel) && (
                 <div className="p-2 rounded-[7px] border border-[var(--studio-border)] bg-[var(--studio-elevated)]/60 flex flex-col gap-1.5 text-[10.5px]">
-                  <div className="font-semibold text-[var(--studio-text-secondary)]">Funciones adicionales</div>
+                  <div className="font-semibold text-[var(--studio-text-secondary)]">Estado IA en el servidor</div>
                   <div className="flex items-center justify-between gap-2">
-                    <span>Subtítulos automáticos</span>
-                    {p.hasWhisper ? (
-                      <span className="text-[#34d399]">Listo</span>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={p.busy !== null}
-                        onClick={p.onInstallWhisper}
-                        className="px-2 py-0.5 rounded bg-[var(--accent-soft)] hover:brightness-110 disabled:opacity-40 text-[var(--accent)] font-medium cursor-pointer"
-                      >
-                        Instalar
-                      </button>
-                    )}
+                    <span>Subtítulos IA (Whisper)</span>
+                    <span className={p.hasWhisper ? "text-[#34d399]" : "text-amber-300"}>
+                      {p.hasWhisper ? "Listo" : "No disponible"}
+                    </span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span>Seguir rostro</span>
-                    {p.hasOpencv ? (
-                      <span className="text-[#34d399]">Listo</span>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={p.busy !== null}
-                        onClick={p.onInstallOpencv}
-                        className="px-2 py-0.5 rounded bg-[var(--accent-soft)] hover:brightness-110 disabled:opacity-40 text-[var(--accent)] font-medium cursor-pointer"
-                      >
-                        Instalar
-                      </button>
-                    )}
+                    <span className={p.hasOpencv ? "text-[#34d399]" : "text-amber-300"}>
+                      {p.hasOpencv ? "Listo" : "No disponible"}
+                    </span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span>Quitar fondo</span>
-                    {p.hasBgModel ? (
-                      <span className="text-[#34d399]">Alta precisión</span>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={p.busy !== null}
-                        onClick={p.onInstallBgModel}
-                        className="px-2 py-0.5 rounded bg-[var(--accent-soft)] hover:brightness-110 disabled:opacity-40 text-[var(--accent)] font-medium cursor-pointer"
-                      >
-                        Mejorar (4.5 MB)
-                      </button>
-                    )}
+                    <span className={p.hasBgModel ? "text-[#34d399]" : "text-amber-300"}>
+                      {p.hasBgModel ? "Listo" : "No disponible"}
+                    </span>
                   </div>
                 </div>
                 )}

@@ -526,16 +526,11 @@ pub async fn ai_status() -> Json<serde_json::Value> {
 #[serde(rename_all = "camelCase")]
 pub struct AutoSubsReq {
     pub clips: Vec<crate::studio::studio_whisper::WhisperClipInput>,
-    #[serde(default = "default_whisper_model")]
-    pub model_size: String,
     #[serde(default = "default_es")]
     pub language: String,
     pub max_words: Option<u32>,
 }
 
-fn default_whisper_model() -> String {
-    crate::studio::studio_whisper::BEST_WHISPER_MODEL.to_string()
-}
 fn default_es() -> String { "es".to_string() }
 
 pub async fn auto_subtitles_batch(
@@ -549,7 +544,6 @@ pub async fn auto_subtitles_batch(
     }
     let res = crate::studio::studio_whisper::generate_auto_subtitles_batch(
         clips,
-        req.model_size,
         req.language,
         req.max_words,
     )

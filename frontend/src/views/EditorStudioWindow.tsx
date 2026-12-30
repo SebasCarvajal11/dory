@@ -61,6 +61,7 @@ import {
   nextSubtitleTrackLabel,
   replaceTextInSubtitles,
   SUB_MODEL_LABELS,
+  WHISPER_MODEL_ID,
 } from "../lib/studioCaptions";
 import { hasKeyframesFor, scaleKeyframesForDuration, upsertKeyframe } from "../lib/studioKeyframes";
 import { adaptProjectForAspect, canPunchInSafely, type BatchExportOptions } from "../lib/studioLayouts";
@@ -174,7 +175,6 @@ export function EditorStudioWindow() {
   const [hasOpencv, setHasOpencv] = useState(false);
   const [hasBgModel, setHasBgModel] = useState(false);
   const [subLang, setSubLang] = useState("es");
-  const [subModel, setSubModel] = useState("large-v3-turbo");
   const [maxWords, setMaxWords] = useState(3);
   const [autoCutDb, setAutoCutDb] = useState(-32);
   const [autoCutMinSec, setAutoCutMinSec] = useState(0.5);
@@ -207,7 +207,6 @@ export function EditorStudioWindow() {
   const openRecentRef = useRef<(path: string) => void>(() => {});
   const [confirmNewOpen, setConfirmNewOpen] = useState(false);
   const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
-  const [confirmWhisperOpen, setConfirmWhisperOpen] = useState(false);
   const [pendingSrt, setPendingSrt] = useState<{ path: string; trackId: string } | null>(null);
   const [pendingDeleteTrackId, setPendingDeleteTrackId] = useState<string | null>(null);
   const [pendingSubRegen, setPendingSubRegen] = useState<{
@@ -229,7 +228,6 @@ export function EditorStudioWindow() {
     count: number;
     editedCount: number;
   } | null>(null);
-  const pendingWhisperClipIdRef = useRef<string | null>(null);
   const allowCloseRef = useRef(false);
   // projectEpochRef is strictly monotonic for cancelling stale async tasks;
   // contentRevRef tracks content identity for O(1) dirty checks across undo/redo (no JSON.stringify).
@@ -1326,7 +1324,6 @@ export function EditorStudioWindow() {
         slideshowModalOpen ||
         confirmNewOpen ||
         confirmCloseOpen ||
-        confirmWhisperOpen ||
         Boolean(pendingDropProject) ||
         Boolean(pendingOpenAction) ||
         Boolean(pendingSrt) ||
@@ -1386,7 +1383,7 @@ export function EditorStudioWindow() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo, splitSelected, duplicateSelected, deleteSelected, deleteBlurRegion, selectedBlurId, copySelected, cutSelected, pasteClipboard, selectAllClips, copySelectedStyle, pasteStyleToSelected, setRangeIn, setRangeOut, addChapterAtPlayhead, saveProjectFile, openProjectFile, togglePlay, cropMode, totalDur, exportModalOpen, shortcutsModalOpen, slideshowModalOpen, confirmNewOpen, confirmCloseOpen, confirmWhisperOpen, pendingDropProject, pendingOpenAction, pendingSrt, pendingDeleteTrackId, pendingSubRegen, pendingClearSubs]);
+  }, [undo, redo, splitSelected, duplicateSelected, deleteSelected, deleteBlurRegion, selectedBlurId, copySelected, cutSelected, pasteClipboard, selectAllClips, copySelectedStyle, pasteStyleToSelected, setRangeIn, setRangeOut, addChapterAtPlayhead, saveProjectFile, openProjectFile, togglePlay, cropMode, totalDur, exportModalOpen, shortcutsModalOpen, slideshowModalOpen, confirmNewOpen, confirmCloseOpen, pendingDropProject, pendingOpenAction, pendingSrt, pendingDeleteTrackId, pendingSubRegen, pendingClearSubs]);
 
   const resolveSubtitleTrackId = useCallback((cur: StudioProject): string => {
     const active = cur.tracks.find((t) => t.id === activeTrackId);
@@ -2538,18 +2535,13 @@ export function EditorStudioWindow() {
       ])
     );
     try {
-      if (!hasWhisper) {
-        await api.installWhisper();
-        if (projectEpochRef.current !== startEpoch) return;
-        setHasWhisper(true);
-      }
       const batchInput = targets.map((t) => ({
         id: t.id,
         path: t.src,
         sourceStart: t.sourceStart,
         sourceDuration: t.duration * Math.max(0.5, t.speed || 1),
       }));
-      const batchResults = await api.generateAutoSubtitlesBatch(batchInput, subModel, subLang, maxWords);
+      const batchResults = await api.generateAutoSubtitlesBatch(batchInput, subLang, maxWords);
       if (projectEpochRef.current !== startEpoch) {
         notify("Transcripción descartada porque cambiaste de proyecto.", "info");
         return;
@@ -2614,7 +2606,7 @@ export function EditorStudioWindow() {
           ...latest,
           tracks: nextTracks,
           subMeta: {
-            model: subModel,
+            model: WHISPER_MODEL_ID,
             lang: subLang,
             maxWords,
             count: addedCount,
@@ -2647,15 +2639,15 @@ export function EditorStudioWindow() {
       const clipNote = processedClips > 1 ? ` (${processedClips} clips)` : "";
       const trackNote = createdTrackLabel ? ` en ${createdTrackLabel}` : "";
       const errNote = failedClips > 0 ? ` · ${failedClips} omitido(s)` : "";
-      const modelNote = SUB_MODEL_LABELS[subModel] ? ` · ${SUB_MODEL_LABELS[subModel]}` : "";
+      const modelNote = SUB_MODEL_LABELS[WHISPER_MODEL_ID] ? ` · ${SUB_MODEL_LABELS[WHISPER_MODEL_ID]}` : "";
       notify(`${addedCount} subtítulo(s)${trackNote}${clipNote}${modelNote}${errNote}.`);
-      void notifyDesktop("Aura Studio — Subtítulos listos", `${addedCount} subtítulo(s) generados${clipNote}.`);
+      void notifyDesktop("Dory Studio — Subtítulos listos", `${addedCount} subtítulo(s) generados${clipNote}.`);
     } catch (e) {
       const msg = String(e);
       notify(msg, msg.toLowerCase().includes("cancelad") ? "info" : "error");
     }
     finally { endBusy(token, true); }
-  }, [selectedClipId, hasWhisper, subModel, subLang, maxWords, commitFn, notify, beginBusy, endBusy, resolveSubtitleTrackId, ensureTrackForKind, pruneSelectionFor]);
+  }, [selectedClipId, subLang, maxWords, commitFn, notify, beginBusy, endBusy, resolveSubtitleTrackId, ensureTrackForKind, pruneSelectionFor]);
 
   const runAutoSubs = useCallback((explicitClip?: StudioClip) => {
     const cur = projectRef.current;
@@ -2667,9 +2659,7 @@ export function EditorStudioWindow() {
       return notify("Desactiva Reversa antes de transcribir este clip.", "error");
     }
     if (!hasWhisper) {
-      pendingWhisperClipIdRef.current = explicitClip?.id ?? null;
-      setConfirmWhisperOpen(true);
-      return;
+      return notify("Whisper no está disponible en el servidor en este momento.", "error");
     }
     const targetSubTrackId = resolveSubtitleTrackId(cur);
     const targetTrack = cur.tracks.find((t) => t.id === targetSubTrackId);
@@ -3626,21 +3616,6 @@ export function EditorStudioWindow() {
     "ai-bgmodel": "Descargando mejora para quitar fondo…",
   };
 
-  const installAiWhisper = async () => {
-    const token = beginBusy("ai-whisper");
-    if (token === null) return;
-    setExportPct(15);
-    try {
-      await api.installWhisper();
-      setHasWhisper(true);
-      notify("Subtítulos automáticos listos para usar.");
-    } catch (e) {
-      const msg = String(e);
-      notify(msg, msg.toLowerCase().includes("cancelad") ? "info" : "error");
-    }
-    finally { endBusy(token, true); }
-  };
-
   const installAiOpencv = async () => {
     const token = beginBusy("ai-opencv");
     if (token === null) return;
@@ -4424,7 +4399,7 @@ export function EditorStudioWindow() {
         <StudioLeftPanel
           tab={tab} project={project} selectedClip={selectedClip} selectedTrackLocked={selectedTrackLocked}
           activeTrackId={activeTrackId} fonts={fonts} busy={busy} busyAutoEnhance={busyAutoEnhance}
-          subLang={subLang} subModel={subModel} maxWords={maxWords}
+          subLang={subLang} maxWords={maxWords}
           widthPx={layout.leftWidth}
           mobileSheet={isSheet}
           onTabChange={(t) => { setTab(t); if (t !== "color") setCompareColor(false); }}
@@ -4441,7 +4416,7 @@ export function EditorStudioWindow() {
           onAutoEnhanceClip={(id) => void handleAutoEnhanceClip(id)}
           onUpdateSubStyle={(patch: Partial<StudioSubStyle>) => commitFn((c) => ({ ...c, subtitleStyle: { ...c.subtitleStyle, ...patch } }), `sub-${Object.keys(patch).sort().join(",")}`)}
           onCompareColorChange={setCompareColor}
-          onLangChange={setSubLang} onModelChange={setSubModel} onMaxWordsChange={setMaxWords}
+          onLangChange={setSubLang} onMaxWordsChange={setMaxWords}
           onAutoSubs={() => runAutoSubs()} fillerCount={fillerRanges.length} onRemoveFillers={removeFillers}
           onCutSubClip={cutSubClipFromVideo}
           onDeleteSubLine={handleDeleteSubLine}
@@ -4459,7 +4434,6 @@ export function EditorStudioWindow() {
           isRecordingVoice={isRecordingVoice} voiceCountdown={voiceCountdown} voiceElapsed={voiceElapsed}
           micLevel={micLevel} micClipping={micClipping} busyVoiceover={busyVoiceover}
           hasWhisper={hasWhisper} hasOpencv={hasOpencv} hasBgModel={hasBgModel}
-          onInstallWhisper={() => void installAiWhisper()}
           onInstallOpencv={() => void installAiOpencv()}
           onInstallBgModel={() => void installAiBgModel()}
           missingPaths={missingPaths}
@@ -4998,20 +4972,6 @@ export function EditorStudioWindow() {
         onConfirm={resetProjectConfirmed}
       />
       <ModalConfirm
-        open={confirmWhisperOpen}
-        title="Instalar subtítulos automáticos"
-        description="Se descargará un componente gratuito (~150 MB) para transcribir el audio en tu equipo sin subir tus videos a internet."
-        confirmLabel="Instalar y continuar"
-        onCancel={() => { pendingWhisperClipIdRef.current = null; setConfirmWhisperOpen(false); }}
-        onConfirm={() => {
-          setConfirmWhisperOpen(false);
-          const clipId = pendingWhisperClipIdRef.current;
-          pendingWhisperClipIdRef.current = null;
-          const explicit = clipId ? projectRef.current.clips.find((cl) => cl.id === clipId) : undefined;
-          void executeWhisper(explicit ? { explicitTargets: [explicit] } : undefined);
-        }}
-      />
-      <ModalConfirm
         open={Boolean(pendingDropProject)}
         title="¿Cargar proyecto arrastrado?"
         description="Hay cambios sin guardar. Si abres este archivo se reemplazará tu edición actual."
@@ -5105,12 +5065,12 @@ export function EditorStudioWindow() {
         open={Boolean(pendingSubRegen)}
         onClose={() => setPendingSubRegen(null)}
         labelledBy="sub-regen-title"
-        panelClassName="w-full max-w-[440px] rounded-[14px] p-5 bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-[var(--shadow-float)]"
+        panelClassName="w-full max-w-[440px] rounded-t-[18px] sm:rounded-[14px] p-5 bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-[var(--shadow-float)]"
       >
         {pendingSubRegen && (() => {
           const editsAtRisk = regenClearAll ? pendingSubRegen.editedCount : pendingSubRegen.editedInRangeCount;
           const willReplaceCount = regenClearAll ? pendingSubRegen.totalTrackSubs : pendingSubRegen.overlapCount;
-          const modelLbl = SUB_MODEL_LABELS[subModel] ?? subModel;
+          const modelLbl = SUB_MODEL_LABELS[WHISPER_MODEL_ID] ?? WHISPER_MODEL_ID;
           return (
             <>
               <h2 id="sub-regen-title" className="text-[15.5px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">

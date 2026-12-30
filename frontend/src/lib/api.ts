@@ -170,22 +170,6 @@ export const api = {
     const st = await reqJson<{ hasOpencv: boolean }>("/api/studio/ai/status");
     return Boolean(st.hasOpencv);
   },
-  getWhisperRamHint: async () => {
-    const st = await reqJson<{
-      freeRamMb: number;
-      recommendedModel: string;
-      note: string | null;
-    }>("/api/studio/ai/status");
-    return {
-      freeRamMb: st.freeRamMb ?? 4096,
-      recommendedModel: st.recommendedModel ?? "base",
-      note: st.note ?? null,
-    };
-  },
-  installWhisper: async (): Promise<ActionResult> => ({
-    ok: true,
-    message: "Whisper ya está preinstalado en el servidor DORY.",
-  }),
   importSrtFile: (path: string) =>
     reqJson<SubtitleCue[]>("/api/studio/srt/import", {
       method: "POST",
@@ -506,7 +490,6 @@ export const api = {
     }),
   generateAutoSubtitlesBatch: (
     clips: { id: string; path: string; sourceStart: number; sourceDuration: number }[],
-    modelSize = "large-v3-turbo",
     language = "es",
     maxWords?: number
   ) =>
@@ -514,7 +497,7 @@ export const api = {
       "/api/studio/subtitles/auto",
       {
         method: "POST",
-        body: JSON.stringify({ clips, modelSize, language, maxWords }),
+        body: JSON.stringify({ clips, language, maxWords }),
       }
     ),
   autoReframeFaces: (

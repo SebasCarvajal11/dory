@@ -32,7 +32,6 @@ pub struct WhisperClipResult {
 
 pub async fn generate_auto_subtitles_batch(
     clips: Vec<WhisperClipInput>,
-    _model_size: String,
     language: String,
     max_words: Option<u32>,
 ) -> Result<Vec<WhisperClipResult>, String> {
@@ -59,8 +58,11 @@ pub async fn generate_auto_subtitles_batch(
             }
             let wav_path = cache.join(format!("sub_tmp_{}.wav", unique_stamp()));
             let wav_str = wav_path.to_string_lossy().to_string();
+            // Place -ss AFTER -i for sample-accurate audio slicing on .mov/AAC clips.
+            // Use only a gentle 70 Hz high-pass filter (no dynaudnorm) to preserve natural voice/music dynamics.
             let mut ff_args = vec![
                 "-y".into(), "-hide_banner".into(), "-loglevel".into(), "error".into(),
+                "-i".into(), cl.path.clone(),
             ];
             if cl.source_start > 0.01 {
                 ff_args.extend(["-ss".into(), format!("{:.3}", cl.source_start)]);
@@ -68,11 +70,9 @@ pub async fn generate_auto_subtitles_batch(
             if cl.source_duration > 0.1 {
                 ff_args.extend(["-t".into(), format!("{:.3}", cl.source_duration)]);
             }
-            // Gentle high-pass + dynamic normalization improves soft voice recognition without touching the source file
             ff_args.extend([
-                "-i".into(), cl.path.clone(),
                 "-vn".into(),
-                "-af".into(), "highpass=f=70,dynaudnorm=f=150:g=15:p=0.9".into(),
+                "-af".into(), "highpass=f=70".into(),
                 "-ac".into(), "1".into(), "-ar".into(), "16000".into(),
                 "-sample_fmt".into(), "s16".into(), wav_str.clone(),
             ]);
@@ -157,25 +157,39 @@ import numpy as np
 sys.stdout.reconfigure(encoding="utf-8")
 from faster_whisper import WhisperModel
 
-MAX_WORD_DUR = 1.6
-PAUSE_SPLIT_SEC = 0.70
-MAX_CUE_DUR = 3.8
+MAX_WORD_DUR = 1.4
+PAUSE_SPLIT_SEC = 0.65
+MAX_CUE_DUR = 3.6
+SAMPLE_RATE = 16000
 
 def load_pcm16_mono(wav_path):
     with wave.open(wav_path, "rb") as wf:
         raw = wf.readframes(wf.getnframes())
     return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
 
-def sanitize_word(word_obj):
+def sanitize_word(word_obj, max_sec):
     wt = (word_obj.word or "").strip()
     if not wt:
         return None
-    ws = max(0.0, round(float(word_obj.start), 2))
-    we = max(ws + 0.05, round(float(word_obj.end), 2))
+    ws = max(0.0, min(max_sec, round(float(word_obj.start), 2)))
+    we = max(ws + 0.05, min(max_sec, round(float(word_obj.end), 2)))
     if we - ws > MAX_WORD_DUR:
-        est = min(MAX_WORD_DUR, max(0.35, len(wt) * 0.14))
-        we = round(ws + est, 2)
-    return {"word": wt, "start": ws, "end": we}
+        est = min(MAX_WORD_DUR, max(0.35, len(wt) * 0.15))
+        we = min(max_sec, round(ws + est, 2))
+    return {"word": wt, "start": ws, "end": max(ws + 0.05, we)}
+
+def enforce_monotonic(words, max_sec):
+    out = []
+    for w in words:
+        ws = w["start"]
+        we = w["end"]
+        if out and ws < out[-1]["end"]:
+            ws = out[-1]["end"]
+        if ws >= max_sec:
+            continue
+        we = max(ws + 0.05, min(max_sec, we))
+        out.append({"word": w["word"], "start": round(ws, 2), "end": round(we, 2)})
+    return out
 
 def split_into_cues(words, max_words, start_idx):
     cues = []
@@ -210,30 +224,6 @@ def split_into_cues(words, max_words, start_idx):
         })
     return cues, idx
 
-def run_transcribe(model, audio, lang, use_vad):
-    kwargs = {
-        "beam_size": 5,
-        "best_of": 5,
-        "temperature": (0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
-        "word_timestamps": True,
-        "condition_on_previous_text": False,
-        "hallucination_silence_threshold": 1.5,
-        "repetition_penalty": 1.05,
-        "no_speech_threshold": 0.65 if use_vad else 0.78,
-        "vad_filter": use_vad,
-    }
-    if use_vad:
-        kwargs["vad_parameters"] = {
-            "threshold": 0.35,
-            "min_speech_duration_ms": 150,
-            "min_silence_duration_ms": 650,
-            "speech_pad_ms": 300,
-        }
-    if lang:
-        kwargs["language"] = lang
-    segments, _ = model.transcribe(audio, **kwargs)
-    return list(segments)
-
 manifest_path, model_size, lang, max_words = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 with open(manifest_path, "r", encoding="utf-8") as f:
     items = json.load(f)
@@ -254,14 +244,31 @@ for item in items:
     cid = item["id"]
     try:
         audio = load_pcm16_mono(item["wav"])
-        segments = run_transcribe(model, audio, lang, use_vad=True)
-        # Fallback without VAD when music/soft voice causes Silero VAD to drop everything
-        if len(segments) == 0 and len(audio) >= 8000:
-            segments = run_transcribe(model, audio, lang, use_vad=False)
+        max_sec = max(0.2, len(audio) / float(SAMPLE_RATE))
+        # Verified on real ARM64 audio: VAD(0.35, pad=200) prevents hallucinations on music/silence
+        # and keeps exact speech alignment without hallucination_silence_threshold dropping real lines.
+        kwargs = {
+            "beam_size": 5,
+            "best_of": 5,
+            "temperature": (0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
+            "word_timestamps": True,
+            "condition_on_previous_text": False,
+            "vad_filter": True,
+            "vad_parameters": {
+                "threshold": 0.35,
+                "min_speech_duration_ms": 150,
+                "min_silence_duration_ms": 650,
+                "speech_pad_ms": 200,
+            },
+        }
+        if lang:
+            kwargs["language"] = lang
+        segments, _ = model.transcribe(audio, **kwargs)
         cues = []
         idx = 0
         for seg in segments:
-            words = [sw for w in (seg.words or []) if (sw := sanitize_word(w)) is not None]
+            raw_words = [sw for w in (seg.words or []) if (sw := sanitize_word(w, max_sec)) is not None]
+            words = enforce_monotonic(raw_words, max_sec)
             if words:
                 seg_cues, idx = split_into_cues(words, max_words, idx)
                 cues.extend(seg_cues)
@@ -269,8 +276,8 @@ for item in items:
                 t = (seg.text or "").strip()
                 if t:
                     idx += 1
-                    s = max(0.0, round(float(seg.start), 2))
-                    e = max(s + 0.25, min(s + 5.0, round(float(seg.end), 2)))
+                    s = max(0.0, min(max_sec, round(float(seg.start), 2)))
+                    e = max(s + 0.25, min(max_sec, round(float(seg.end), 2)))
                     cues.append({"id": f"cue-{idx}", "start": s, "end": e, "text": t, "words": []})
         # Ensure consecutive cues never overlap
         for i in range(len(cues) - 1):
