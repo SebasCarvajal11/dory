@@ -62,10 +62,31 @@ export function useStudioVoiceover({
   }, [stopMeter]);
 
   const startCaptureNow = useCallback((stream: MediaStream) => {
-    const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "audio/webm";
+    if (typeof MediaRecorder === "undefined") {
+      stream.getTracks().forEach((t) => t.stop());
+      voiceStreamRef.current = null;
+      notify("Este navegador no permite grabar audio (MediaRecorder no disponible).", "error");
+      return;
+    }
+    const candidates = [
+      "audio/webm;codecs=opus",
+      "audio/webm",
+      "audio/mp4;codecs=mp4a.40.2",
+      "audio/mp4",
+      "audio/ogg;codecs=opus",
+      "audio/ogg",
+    ];
+    const mime =
+      candidates.find((c) => {
+        try {
+          return typeof MediaRecorder.isTypeSupported === "function" && MediaRecorder.isTypeSupported(c);
+        } catch {
+          return false;
+        }
+      }) ?? "";
     let rec: MediaRecorder;
     try {
-      rec = new MediaRecorder(stream, { mimeType: mime });
+      rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
     } catch {
       try {
         rec = new MediaRecorder(stream);
@@ -76,7 +97,7 @@ export function useStudioVoiceover({
         return;
       }
     }
-    const actualMime = rec.mimeType || mime;
+    const actualMime = rec.mimeType || mime || "audio/mp4";
     voiceStreamRef.current = stream;
     voiceRecRef.current = rec;
     voiceChunksRef.current = [];
@@ -141,8 +162,9 @@ export function useStudioVoiceover({
         return;
       }
       setBusyVoiceover(true);
-      void blob.arrayBuffer().then(async (buf) => {
-        try {
+      void blob
+        .arrayBuffer()
+        .then(async (buf) => {
           const path = await api.saveVoiceoverFile(new Uint8Array(buf), actualMime);
           const info = await api.probeVideoInfo(path).catch(() => null);
           if (!mountedRef.current) return;
@@ -185,12 +207,13 @@ export function useStudioVoiceover({
           };
           onClipReady(clip);
           notify(`Voz en off añadida (${clip.duration.toFixed(1)} s).`);
-        } catch (e) {
-          if (mountedRef.current) notify(String(e), "error");
-        } finally {
+        })
+        .catch((e) => {
+          if (mountedRef.current) notify(String(e instanceof Error ? e.message : e), "error");
+        })
+        .finally(() => {
           if (mountedRef.current) setBusyVoiceover(false);
-        }
-      });
+        });
     };
 
     rec.start(250);
@@ -219,6 +242,12 @@ export function useStudioVoiceover({
     const audioTrackCheck = resolveAudioTrack(projectRef.current);
     if (projectRef.current.tracks.find((t) => t.id === audioTrackCheck)?.locked) {
       return notify("La pista de audio destino está bloqueada.", "error");
+    }
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      return notify(
+        "La grabación de voz requiere un navegador compatible con micrófono en HTTPS (o localhost).",
+        "error"
+      );
     }
     if (requestingRef.current) return;
     requestingRef.current = true;

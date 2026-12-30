@@ -47,7 +47,11 @@ export function PrecisionSlider({
 
   const commitDraft = () => {
     setEditing(false);
-    const parsed = parseInput ? parseInput(draft) : Number(draft.replace(/[^0-9.-]/g, ""));
+    const trimmed = draft.trim();
+    if (!trimmed) return;
+    const cleaned = trimmed.replace(/[^0-9.-]/g, "");
+    if (!cleaned || cleaned === "-" || cleaned === ".") return;
+    const parsed = parseInput ? parseInput(trimmed) : Number(cleaned);
     if (parsed !== null && Number.isFinite(parsed)) {
       const clamped = Math.max(min, Math.min(max, parsed));
       onChange(Number(clamped.toFixed(4)));

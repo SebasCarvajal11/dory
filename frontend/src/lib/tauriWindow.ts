@@ -53,57 +53,69 @@ export function getSafeWindow(): SafeWindowHandle {
 }
 
 let sharedEventSource: EventSource | null = null;
+let eventSourceInitPromise: Promise<EventSource | null> | null = null;
+const attachedEvents = new Set<string>();
 const eventListeners = new Map<string, Set<EventCallback<unknown>>>();
 
 export function getApiBase(): string {
   if (typeof window === "undefined") return "";
-  return window.location.pathname.startsWith("/dory") ? "/dory" : "";
+  const p = window.location.pathname;
+  return p === "/dory" || p.startsWith("/dory/") ? "/dory" : "";
 }
 
-function ensureEventSource(): EventSource | null {
+function attachSseListener(es: EventSource, event: string) {
+  if (attachedEvents.has(event)) return;
+  attachedEvents.add(event);
+  es.addEventListener(event, (e) => {
+    const ls = eventListeners.get(event);
+    if (!ls || ls.size === 0) return;
+    let payload: unknown = (e as MessageEvent).data;
+    try {
+      payload = JSON.parse((e as MessageEvent).data);
+    } catch {
+      // leave raw
+    }
+    ls.forEach((cb) => cb({ payload }));
+  });
+}
+
+async function ensureEventSource(): Promise<EventSource | null> {
   if (typeof window === "undefined" || typeof EventSource === "undefined") return null;
-  if (!sharedEventSource) {
-    sharedEventSource = new EventSource(`${getApiBase()}/api/events`, {
-      withCredentials: true,
-    });
-    sharedEventSource.addEventListener("aura-export-progress", (e) => {
-      const listeners = eventListeners.get("aura-export-progress");
-      if (!listeners || listeners.size === 0) return;
-      let payload: unknown = (e as MessageEvent).data;
+  if (sharedEventSource) return sharedEventSource;
+  if (!eventSourceInitPromise) {
+    eventSourceInitPromise = (async () => {
       try {
-        payload = JSON.parse((e as MessageEvent).data);
+        // Ensure the session cookie exists BEFORE opening SSE so both share the same sid
+        await fetch(`${getApiBase()}/api/session`, { credentials: "same-origin" });
       } catch {
-        // leave raw
+        // Proceed anyway; EventSource may still retry
       }
-      listeners.forEach((cb) => cb({ payload }));
-    });
+      if (!sharedEventSource) {
+        sharedEventSource = new EventSource(`${getApiBase()}/api/events`, {
+          withCredentials: true,
+        });
+        attachSseListener(sharedEventSource, "dory-export-progress");
+        for (const ev of eventListeners.keys()) {
+          attachSseListener(sharedEventSource, ev);
+        }
+      }
+      return sharedEventSource;
+    })();
   }
-  return sharedEventSource;
+  return eventSourceInitPromise;
 }
 
 export function safeListen<T>(event: string, handler: EventCallback<T>): Promise<UnlistenFn> {
-  const es = ensureEventSource();
-  if (!es) return Promise.resolve(() => {});
   let set = eventListeners.get(event);
   if (!set) {
     set = new Set();
     eventListeners.set(event, set);
-    if (event !== "aura-export-progress") {
-      es.addEventListener(event, (e) => {
-        const ls = eventListeners.get(event);
-        if (!ls) return;
-        let payload: unknown = (e as MessageEvent).data;
-        try {
-          payload = JSON.parse((e as MessageEvent).data);
-        } catch {
-          // leave raw
-        }
-        ls.forEach((cb) => cb({ payload }));
-      });
-    }
   }
   const wrapped = handler as EventCallback<unknown>;
   set.add(wrapped);
+  void ensureEventSource().then((es) => {
+    if (es) attachSseListener(es, event);
+  });
   return Promise.resolve(() => {
     set?.delete(wrapped);
   });
@@ -116,10 +128,12 @@ export function safeConvertFileSrc(filePath: string): string {
     filePath.startsWith("https://") ||
     filePath.startsWith("blob:") ||
     filePath.startsWith("data:") ||
-    filePath.startsWith("/dory/api/") ||
-    filePath.startsWith("/api/")
+    filePath.startsWith("/dory/api/")
   ) {
     return filePath;
+  }
+  if (filePath.startsWith("/api/")) {
+    return `${getApiBase()}${filePath}`;
   }
   return `${getApiBase()}/api/media/file?path=${encodeURIComponent(filePath)}`;
 }

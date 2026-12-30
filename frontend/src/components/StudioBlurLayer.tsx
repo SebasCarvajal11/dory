@@ -46,7 +46,11 @@ export const StudioBlurLayer = memo(function StudioBlurLayer({
 }: StudioBlurLayerProps) {
   const playhead = usePlayhead();
   const cleanupRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => { cleanupRef.current?.(); }, []);
+  const activeCommitRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    activeCommitRef.current?.();
+    cleanupRef.current?.();
+  }, []);
 
   const active = regions.filter(
     (r) => playhead >= r.start && playhead < r.start + r.duration
@@ -61,6 +65,9 @@ export const StudioBlurLayer = memo(function StudioBlurLayer({
   ) => {
     if (e.button !== 0) return;
     e.stopPropagation();
+    onSelectBlur(region.id);
+    const rect = frameRef.current?.getBoundingClientRect();
+    if (!rect || rect.width < 10 || rect.height < 10) return;
     const targetEl = e.currentTarget as HTMLElement;
     const pid = e.pointerId;
     try {
@@ -68,14 +75,12 @@ export const StudioBlurLayer = memo(function StudioBlurLayer({
     } catch {
       // Synthetic pointer events may not support capture
     }
-    onSelectBlur(region.id);
-    const rect = frameRef.current?.getBoundingClientRect();
-    if (!rect || rect.width < 10 || rect.height < 10) return;
 
     const sx = e.clientX;
     const sy = e.clientY;
     const orig = { ...region };
     let lastPatch: Partial<StudioBlurRegion> | null = null;
+    let settled = false;
 
     const clampCenter = (pos: number, sizePct: number) => {
       // Keep at least 20% of the region inside the canvas so corner handles stay accessible
@@ -129,13 +134,19 @@ export const StudioBlurLayer = memo(function StudioBlurLayer({
       window.removeEventListener("blur", onCancel);
       window.removeEventListener("keydown", onKey, true);
       cleanupRef.current = null;
+      activeCommitRef.current = null;
     };
-    const onUp = () => {
+    const commitIfNeeded = () => {
+      if (settled) return;
+      settled = true;
       const committed = lastPatch;
       cleanup();
       if (committed) onCommit(region.id, orig, committed);
     };
+    const onUp = () => commitIfNeeded();
     const onCancel = () => {
+      if (settled) return;
+      settled = true;
       cleanup();
       onUpdateLive(region.id, orig);
     };
@@ -146,6 +157,7 @@ export const StudioBlurLayer = memo(function StudioBlurLayer({
         onCancel();
       }
     };
+    activeCommitRef.current = commitIfNeeded;
     cleanupRef.current = cleanup;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);

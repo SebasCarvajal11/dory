@@ -39,6 +39,7 @@ import type { SubtitleProgressPayload } from "../lib/api";
 import { FILTER_PRESETS, formatTimecode, SUBTITLE_PRESETS } from "../lib/editorPresets";
 import { countSubtitleMatches, formatSubMetaLabel } from "../lib/studioCaptions";
 import { DEFAULT_CLIP_COLOR, hasClipColorAdjust } from "../lib/studioColor";
+import { AUTOSAVE_SID_KEY } from "../lib/studioPersistence";
 import { GRAPHIC_TEXT_PRESETS, STICKER_EMOJIS, type GraphicTextPreset } from "../lib/studioGraphics";
 import { deriveMediaLibrary } from "../lib/studioDragHelpers";
 import type { StudioDragPayload } from "../hooks/useStudioDrag";
@@ -114,6 +115,9 @@ interface StudioLeftPanelProps {
   micLevel?: number;
   micClipping?: boolean;
   busyVoiceover?: boolean;
+  onOpenColorTab?: () => void;
+  colorScopeOverride?: { scope: "clip" | "project"; nonce: number } | null;
+  onCancelSubtitles?: () => void;
   hasWhisper?: boolean;
   hasOpencv?: boolean;
   hasBgModel?: boolean;
@@ -147,9 +151,18 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
   const [presetName, setPresetName] = useState("");
   const [subMode, setSubMode] = useState<"script" | "style">("script");
   const [textMode, setTextMode] = useState<"templates" | "stickers" | "logo">("templates");
+  const getFavStorageKey = () => {
+    try {
+      const sid = localStorage.getItem(AUTOSAVE_SID_KEY) || "default";
+      return `dory-studio-favs-${sid}`;
+    } catch {
+      return "dory-studio-favs-default";
+    }
+  };
+  const [favKey] = useState(getFavStorageKey);
   const [favorites, setFavorites] = useState<{ src: string; name: string; kind: "video" | "image" | "audio"; duration?: number }[]>(() => {
     try {
-      const raw = localStorage.getItem("aura-studio-favorite-media-v1");
+      const raw = localStorage.getItem(getFavStorageKey());
       const parsed = raw ? JSON.parse(raw) : [];
       return Array.isArray(parsed)
         ? parsed.filter((x) => x && typeof x.src === "string" && typeof x.name === "string" && (x.kind === "video" || x.kind === "image" || x.kind === "audio"))
@@ -162,7 +175,7 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
     setFavorites((prev) => {
       const exists = prev.some((x) => x.src === asset.src);
       const next = exists ? prev.filter((x) => x.src !== asset.src) : [asset, ...prev].slice(0, 20);
-      try { localStorage.setItem("aura-studio-favorite-media-v1", JSON.stringify(next)); } catch { /* ignore */ }
+      try { localStorage.setItem(favKey, JSON.stringify(next)); } catch { /* ignore */ }
       return next;
     });
   };
@@ -189,6 +202,15 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
     }
     setColorScope(hasClipColorAdjust(selectedVisualClip.colorAdjust) ? "clip" : "project");
   }, [selectedVisualClip?.id]);
+
+  useEffect(() => {
+    if (!p.colorScopeOverride) return;
+    if (p.colorScopeOverride.scope === "clip" && selectedVisualClip) {
+      setColorScope("clip");
+    } else if (p.colorScopeOverride.scope === "project") {
+      setColorScope("project");
+    }
+  }, [p.colorScopeOverride?.nonce, selectedVisualClip]);
 
   useEffect(() => {
     const resetCompare = () => p.onCompareColorChange(false);
@@ -401,30 +423,38 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                   </span>
                 </div>
                 <div className="flex flex-col gap-1">
-                  {favorites.map((fav) => (
+                  {favorites.map((fav) => {
+                    const favMissing = p.missingPaths.has(fav.src);
+                    return (
                     <div
                       key={fav.src}
                       onPointerDown={(e) => {
+                        if (favMissing) return;
                         if ((e.target as HTMLElement).closest("button[data-bin-remove]")) return;
                         p.onBeginDrag(e, { type: "media-asset", src: fav.src, name: fav.name, kind: fav.kind });
                       }}
-                      className="group drag-card-touch select-none px-2 py-2 md:py-1.5 rounded-[7px] bg-white/4 hover:bg-white/9 flex items-center justify-between gap-1.5 cursor-pointer md:cursor-grab md:active:cursor-grabbing"
+                      className={`group drag-card-touch select-none px-2 py-2 md:py-1.5 rounded-[7px] bg-white/4 flex items-center justify-between gap-1.5 ${
+                        favMissing ? "opacity-60 cursor-not-allowed" : "hover:bg-white/9 cursor-pointer md:cursor-grab md:active:cursor-grabbing"
+                      }`}
                     >
                       <button
                         type="button"
-                        onClick={() => p.onImportFavorite?.(fav.src, fav.kind)}
-                        title={`Añadir favorito: ${fav.name}`}
-                        className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                        disabled={favMissing}
+                        onClick={() => !favMissing && p.onImportFavorite?.(fav.src, fav.kind)}
+                        title={favMissing ? "Archivo no disponible en esta sesión" : `Añadir favorito: ${fav.name}`}
+                        className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer disabled:cursor-not-allowed"
                       >
                         <MediaAssetThumb
                           src={fav.src}
                           kind={fav.kind}
                           duration={fav.duration}
-                          missing={p.missingPaths.has(fav.src)}
+                          missing={favMissing}
                         />
                         <div className="min-w-0 flex-1">
                           <div className="text-[11px] text-white/90 truncate leading-tight">{fav.name}</div>
-                          {fav.duration && fav.kind !== "image" ? (
+                          {favMissing ? (
+                            <div className="text-[9.5px] text-rose-300 leading-tight mt-0.5">No disponible en esta sesión</div>
+                          ) : fav.duration && fav.kind !== "image" ? (
                             <div className="font-mono text-[9.5px] text-[var(--studio-text-muted)] tabular leading-tight mt-0.5">
                               {formatTimecode(fav.duration)}
                             </div>
@@ -442,7 +472,8 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                         <Star className="w-3 h-3 fill-[#fbbf24]" />
                       </button>
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
               </>
             )}
@@ -796,17 +827,26 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
 
             {subMode === "script" ? (
               <>
-                <button type="button" disabled={p.busy !== null} onClick={p.onAutoSubs} className="aura-btn-accent w-full py-2 text-[12px] flex items-center justify-center gap-1.5 cursor-pointer">
+                <button
+                  type="button"
+                  disabled={p.busy !== null || p.hasWhisper === false}
+                  title={p.hasWhisper === false ? "Whisper no está disponible en el servidor" : "Transcribir audio automáticamente"}
+                  onClick={p.onAutoSubs}
+                  className="aura-btn-accent w-full py-2 text-[12px] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                >
                   <Sparkles className="w-3.5 h-3.5" />{" "}
                   {p.busy === "whisper"
                     ? `Generando… ${Math.max(0, Math.min(100, Math.round(p.subProgress?.percent ?? 0)))}%`
-                    : "Generar automáticos"}
+                    : p.hasWhisper === false
+                      ? "Subtítulos IA no disponibles"
+                      : "Generar automáticos"}
                 </button>
                 {p.busy === "whisper" && (
                   <SubtitleProgressCard
                     progress={p.subProgress ?? null}
                     elapsedSec={p.subElapsedSec ?? 0}
                     compact
+                    onCancel={p.onCancelSubtitles}
                   />
                 )}
                 <div className="grid grid-cols-2 gap-1.5">

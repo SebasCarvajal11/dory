@@ -55,6 +55,7 @@ interface StudioTimelineToolbarProps {
   busyProxy?: boolean;
   busyScenes?: boolean;
   isRecordingVoice: boolean;
+  voiceCountdown?: number | null;
   rangeIn: number | null;
   rangeOut: number | null;
   beatCount: number;
@@ -283,16 +284,32 @@ export function StudioTimelineToolbar(p: StudioTimelineToolbarProps) {
           disabled={p.busyVoiceover}
           onClick={p.onToggleVoiceover}
           className={`h-8 md:h-7 px-2 rounded-[6px] text-[11.5px] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50 transition-colors shrink-0 ${
-            p.isRecordingVoice
+            p.isRecordingVoice || p.voiceCountdown !== null && p.voiceCountdown !== undefined
               ? "bg-[var(--danger-fill)] text-white"
               : "hover:bg-[var(--studio-hover)] text-[var(--studio-text)]"
           }`}
-          title="Grabar voz en off desde el cabezal"
-          aria-label={p.isRecordingVoice ? "Detener grabación de voz" : "Grabar voz en off"}
+          title={
+            p.voiceCountdown
+              ? `Preparando micrófono (${p.voiceCountdown}) — Clic para cancelar`
+              : "Grabar voz en off desde el cabezal"
+          }
+          aria-label={
+            p.voiceCountdown
+              ? `Cancelando cuenta atrás ${p.voiceCountdown}`
+              : p.isRecordingVoice
+                ? "Detener grabación de voz"
+                : "Grabar voz en off"
+          }
         >
           <Mic className="w-3.5 h-3.5" />
           <span className={p.isMobile ? "hidden min-[430px]:inline" : ""}>
-            {p.busyVoiceover ? "…" : p.isRecordingVoice ? "Parar" : "Voz"}
+            {p.busyVoiceover
+              ? "…"
+              : p.voiceCountdown
+                ? `${p.voiceCountdown}s`
+                : p.isRecordingVoice
+                  ? "Parar"
+                  : "Voz"}
           </span>
         </button>
 

@@ -27,7 +27,7 @@ interface StudioTimelineClipProps {
   onContextMenu: (e: React.MouseEvent, clipId: string) => void;
   onLongPress?: (clipId: string, x: number, y: number) => void;
   onSeekKeyframe?: (clipId: string, timeSec: number) => void;
-  onMoveKeyframe?: (clipId: string, oldTime: number, newTime: number, done: boolean) => void;
+  onMoveKeyframe?: (clipId: string, oldTime: number, newTime: number, done: boolean, cancel?: boolean) => void;
   onRemoveKeyframe?: (clipId: string, time: number) => void;
 }
 
@@ -83,6 +83,8 @@ export const StudioTimelineClip = memo(function StudioTimelineClip({
           lpTimerRef.current = window.setTimeout(() => {
             lpTimerRef.current = null;
             if (lpStartRef.current) lpStartRef.current.fired = true;
+            // Cancel any in-progress touch drag on an already-selected clip before opening menu
+            window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: e.pointerId }));
             onLongPress?.(c.id, e.clientX, e.clientY);
           }, 480);
           // Let unselected clips pan horizontally instead of blocking touch scroll
@@ -255,10 +257,10 @@ export const StudioTimelineClip = memo(function StudioTimelineClip({
               finished = true;
               cleanup();
               if (commit) {
-                if (moved) onMoveKeyframe?.(c.id, lastT, lastT, true);
+                if (moved) onMoveKeyframe?.(c.id, lastT, lastT, true, false);
                 else onSeekKeyframe?.(c.id, c.timelineStart + kt);
               } else if (moved) {
-                onMoveKeyframe?.(c.id, kt, kt, true);
+                onMoveKeyframe?.(c.id, lastT, kt, true, true);
               }
             };
             const onMove = (ev: PointerEvent) => {

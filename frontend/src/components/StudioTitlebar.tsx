@@ -120,7 +120,7 @@ export function StudioTitlebar(p: StudioTitlebarProps) {
                     onClick={() => { setFileOpen(false); p.onOpenExportsFolder(); }}
                     className="w-full px-2.5 py-1.5 rounded-[6px] hover:bg-[var(--studio-hover)] text-[12px] text-[var(--studio-text-secondary)] hover:text-[var(--studio-text)] flex items-center gap-2 cursor-pointer"
                   >
-                    <FolderOpen className="w-3.5 h-3.5 text-[var(--studio-text-muted)]" /> Carpeta exportados
+                    <FolderOpen className="w-3.5 h-3.5 text-[var(--studio-text-muted)]" /> Mis exportaciones…
                   </button>
                   {p.onOpenRecent && (p.recentProjects?.length ?? 0) > 0 && (
                     <>

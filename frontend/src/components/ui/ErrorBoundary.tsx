@@ -23,11 +23,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   render() {
     if (!this.state.error) return this.props.children;
-    const scope = this.props.scope ?? "Aura";
+    const scope = this.props.scope ?? "Dory";
     return (
       <div
         role="alert"
-        className="h-screen w-screen flex flex-col items-center justify-center p-6 bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+        className="h-full w-full min-h-[240px] flex flex-col items-center justify-center p-6 bg-[var(--bg-canvas)] text-[var(--text-primary)]"
       >
         <div className="w-full max-w-[460px] aura-card p-6 flex flex-col gap-4">
           <div className="flex items-center gap-3">

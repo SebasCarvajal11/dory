@@ -186,6 +186,11 @@ export const api = {
     lastExportsListCache = mapped;
     return mapped;
   },
+  deleteExport: (path: string) =>
+    reqJson<{ ok: boolean }>("/api/exports/delete", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
 
   // Studio Core APIs (wired 1:1 to DORY Rust Axum backend)
   listSystemFonts: () => reqJson<string[]>("/api/fonts"),
@@ -361,13 +366,13 @@ export const api = {
       }),
     }),
   openStudioProjectFile: async (): Promise<{ path: string; json: string } | null> => {
-    const file = await pickLocalFile(".json,.dory.json,.aura.json");
+    const file = await pickLocalFile(".json,.dory.json");
     if (!file) return null;
     const json = await file.text();
     const savedPath = await api.saveStudioProjectFile(
       json,
       null,
-      file.name.replace(/\.(dory|aura)?\.?json$/i, "")
+      file.name.replace(/\.dory\.json$|\.json$/i, "")
     );
     return { path: savedPath, json };
   },
@@ -491,6 +496,7 @@ export const api = {
           : "webm";
     const res = await fetch(`${getApiBase()}/api/media/voiceover`, {
       method: "POST",
+      credentials: "same-origin",
       headers: {
         "Content-Type": mimeType || "application/octet-stream",
         "X-File-Ext": ext,

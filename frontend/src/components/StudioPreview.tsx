@@ -6,7 +6,7 @@ import { getPlayhead, registerMasterClock, usePlayhead } from "../lib/playheadSt
 import { applyStudioAudioFx, disposeStudioAudioFx } from "../lib/studioAudioFx";
 import { buildCssFilterForClip, needsClipWebglColor } from "../lib/studioColor";
 import { computeAudioEnvelope, computeCropCss, computeMaskCss, computeMotionOnlyTransform, computeMotionTransform, computeTransitionCss, isClipCropped, isOverlapTransition } from "../lib/studioHelpers";
-import { getAnimatedClipState, hasKeyframesFor, upsertKeyframe } from "../lib/studioKeyframes";
+import { evaluateKeyframeProp, getAnimatedClipState, hasKeyframesFor, upsertKeyframe } from "../lib/studioKeyframes";
 import { computeContainBoxSize, computeCoverScale, effectiveSourceAspect, getClipPanBounds, MAX_CLIP_SCALE, MIN_CLIP_SCALE, resolveCanvasAspect } from "../lib/studioReframe";
 import type { LutCubeAsset } from "../lib/studioWebglRenderer";
 import { StudioBlurLayer } from "./StudioBlurLayer";
@@ -1773,13 +1773,19 @@ export function StudioPreview(p: StudioPreviewProps) {
                 if (e.touches.length === 2 && !cropMode && !editingTextId && p.selectedClipId) {
                   const target = project.clips.find((c) => c.id === p.selectedClipId);
                   if (!target || (target.kind !== "video" && target.kind !== "image" && target.kind !== "text")) return;
+                  const tr = project.tracks.find((t) => t.id === target.trackId);
+                  if (tr?.locked) return;
                   const dx = e.touches[0].clientX - e.touches[1].clientX;
                   const dy = e.touches[0].clientY - e.touches[1].clientY;
+                  const localT = Math.max(0, Math.min(target.duration, getPlayhead() - target.timelineStart));
+                  const startScale = hasKeyframesFor(target, "scale")
+                    ? evaluateKeyframeProp(target, "scale", localT, target.scale || 1)
+                    : target.scale || 1;
                   canvasPinchRef.current = {
                     clip: target,
                     startDist: Math.hypot(dx, dy),
-                    startScale: target.scale || 1,
-                    lastScale: target.scale || 1,
+                    startScale,
+                    lastScale: startScale,
                   };
                 }
               }}
@@ -1794,7 +1800,13 @@ export function StudioPreview(p: StudioPreviewProps) {
                     Math.max(MIN_CLIP_SCALE, Math.min(MAX_CLIP_SCALE, st.startScale * ratio)).toFixed(2)
                   );
                   st.lastScale = nextScale;
-                  p.onUpdateClipLive(st.clip.id, { scale: nextScale });
+                  if (hasKeyframesFor(st.clip, "scale")) {
+                    const localT = Math.max(0, Math.min(st.clip.duration, getPlayhead() - st.clip.timelineStart));
+                    const nextKfs = upsertKeyframe(st.clip.keyframes, { time: localT, prop: "scale", value: nextScale });
+                    p.onUpdateClipLive(st.clip.id, { keyframes: nextKfs });
+                  } else {
+                    p.onUpdateClipLive(st.clip.id, { scale: nextScale });
+                  }
                 }
               }}
               onTouchEnd={(e) => {
@@ -1802,7 +1814,13 @@ export function StudioPreview(p: StudioPreviewProps) {
                   const st = canvasPinchRef.current;
                   canvasPinchRef.current = null;
                   if (Math.abs(st.lastScale - st.startScale) >= 0.01) {
-                    p.onCommitClipPatch(st.clip, { scale: st.lastScale });
+                    if (hasKeyframesFor(st.clip, "scale")) {
+                      const localT = Math.max(0, Math.min(st.clip.duration, getPlayhead() - st.clip.timelineStart));
+                      const nextKfs = upsertKeyframe(st.clip.keyframes, { time: localT, prop: "scale", value: st.lastScale });
+                      p.onCommitClipPatch(st.clip, { keyframes: nextKfs });
+                    } else {
+                      p.onCommitClipPatch(st.clip, { scale: st.lastScale });
+                    }
                   }
                 }
               }}

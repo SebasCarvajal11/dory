@@ -152,6 +152,7 @@ interface StudioTimelineProps {
   onDetectScenes?: () => void;
   onOpenRecorder?: () => void;
   isRecordingVoice: boolean;
+  voiceCountdown?: number | null;
   onToggleVoiceover: () => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -235,7 +236,7 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
   const [addMenuPos, setAddMenuPos] = useState<{ left: number; top: number } | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ clipId: string; x: number; y: number } | null>(null);
   const [tracksSheetOpen, setTracksSheetOpen] = useState(false);
-  const pinchRef = useRef<{ startDist: number; startPx: number } | null>(null);
+  const pinchRef = useRef<{ startDist: number; startPx: number; anchorX: number; anchorSec: number } | null>(null);
   const touchTapRef = useRef<{ x: number; y: number; sec: number } | null>(null);
   const userScrollPauseUntilRef = useRef<number>(0);
   const [trMenu, setTrMenu] = useState<{ clipId: string; trackId: string; x: number; y: number } | null>(null);
@@ -888,6 +889,7 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
   }, [addMenuPos, trMenu]);
 
   const beginScrub = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
     e.stopPropagation();
     if (!rulerRef.current) return;
     // Capture on the stable lanes container (never unmounts mid-scrub)
@@ -1053,7 +1055,7 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
     const el = sectionRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey) return;
+      if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
       const scroller = scrollRef.current;
       const rect = scroller?.getBoundingClientRect();
@@ -1106,6 +1108,7 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
         busyProxy={props.busyProxy}
         busyScenes={props.busyScenes}
         isRecordingVoice={props.isRecordingVoice}
+        voiceCountdown={props.voiceCountdown}
         rangeIn={props.rangeIn}
         rangeOut={props.rangeOut}
         beatCount={effectiveBeats.length}
@@ -1352,14 +1355,19 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
         <div
           ref={scrollRef}
           onWheel={(e) => {
-            if (!e.ctrlKey) userScrollPauseUntilRef.current = Date.now() + 1400;
+            if (!e.ctrlKey && !e.metaKey) userScrollPauseUntilRef.current = Date.now() + 1400;
           }}
           onTouchStart={(e) => {
             userScrollPauseUntilRef.current = Date.now() + 1400;
             if (e.touches.length === 2) {
               const dx = e.touches[0].clientX - e.touches[1].clientX;
               const dy = e.touches[0].clientY - e.touches[1].clientY;
-              pinchRef.current = { startDist: Math.hypot(dx, dy), startPx: pxPerSec };
+              const scroller = scrollRef.current;
+              const rect = scroller?.getBoundingClientRect();
+              const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+              const anchorX = scroller && rect ? Math.max(0, midX - rect.left) : 0;
+              const anchorSec = scroller ? (scroller.scrollLeft + anchorX) / Math.max(1, pxPerSec) : 0;
+              pinchRef.current = { startDist: Math.hypot(dx, dy), startPx: pxPerSec, anchorX, anchorSec };
             }
           }}
           onTouchMove={(e) => {
@@ -1369,9 +1377,16 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
               const dy = e.touches[0].clientY - e.touches[1].clientY;
               const dist = Math.hypot(dx, dy);
               if (pinchRef.current.startDist > 12) {
-                const ratio = dist / pinchRef.current.startDist;
-                const next = Math.max(12, Math.min(220, Math.round(pinchRef.current.startPx * ratio)));
+                const { startDist, startPx, anchorX, anchorSec } = pinchRef.current;
+                const ratio = dist / startDist;
+                const next = Math.max(12, Math.min(220, Math.round(startPx * ratio)));
                 setPxPerSec(next);
+                const scroller = scrollRef.current;
+                if (scroller) {
+                  requestAnimationFrame(() => {
+                    scroller.scrollLeft = Math.max(0, anchorSec * next - anchorX);
+                  });
+                }
               }
             }
           }}
@@ -1555,11 +1570,18 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
                           setCtxMenu({ clipId: cid, x, y });
                         }}
                         onSeekKeyframe={(cid, tSec) => { props.onSelectClip(cid); props.onSeek(tSec); }}
-                        onMoveKeyframe={(cid, oldT, newT, done) => {
+                        onMoveKeyframe={(cid, oldT, newT, done, cancel) => {
                           if (done) {
                             const before = kfDragBeforeRef.current;
                             kfDragBeforeRef.current = null;
                             kfDragIdsRef.current = null;
+                            if (cancel) {
+                              if (before) {
+                                latestClipsRef.current = before;
+                                props.onUpdateClipsLive(before);
+                              }
+                              return;
+                            }
                             if (before && before !== latestClipsRef.current) {
                               props.onCommitClips(before, latestClipsRef.current);
                             }

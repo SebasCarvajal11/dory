@@ -204,7 +204,7 @@ export function MobileStudioBottomBar(p: MobileStudioBottomBarProps) {
             active={p.activeSheet === "inspector" && (p.activeInspectorTab === "basic" || (!isVisual && clipKind !== "audio"))}
             onClick={() => p.onOpenInspector(isVisual ? "basic" : "audio")}
           />
-          {isVisual && (
+          {(clipKind === "video" || clipKind === "image") && (
             <DockAction
               icon={Sparkles}
               label="Efectos"

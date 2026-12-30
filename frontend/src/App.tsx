@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence } from "motion/react";
 import { DORY_APPS, DORY_APP_MAP, DORY_WALLPAPERS, type DoryAppId, type WallpaperId } from "./components/desktop/apps";
 import { AppIcon } from "./components/desktop/AppIcon";
@@ -30,7 +30,7 @@ export function App() {
     return saved && DORY_WALLPAPERS.some((w) => w.id === saved) ? saved : "ocean";
   });
   const [windows, setWindows] = useState<WindowState[]>([]);
-  const [zCounter, setZCounter] = useState(100);
+  const zCounterRef = useRef(100);
   const [spotlightOpen, setSpotlightOpen] = useState(false);
   const [backendOnline, setBackendOnline] = useState(false);
   const [ffmpegAvailable, setFfmpegAvailable] = useState(false);
@@ -79,45 +79,39 @@ export function App() {
   }, []);
 
   const focusWindow = useCallback((id: DoryAppId) => {
-    setZCounter((z) => {
-      const next = z + 1;
-      setWindows((prev) =>
-        prev.map((w) => (w.id === id ? { ...w, zIndex: next, minimized: false } : w))
-      );
-      return next;
-    });
+    const next = ++zCounterRef.current;
+    setWindows((prev) =>
+      prev.map((w) => (w.id === id ? { ...w, zIndex: next, minimized: false } : w))
+    );
   }, []);
 
   const launchApp = useCallback((id: DoryAppId) => {
-    setZCounter((z) => {
-      const next = z + 1;
-      setWindows((prev) => {
-        const existing = prev.find((w) => w.id === id);
-        if (existing) {
-          return prev.map((w) =>
-            w.id === id ? { ...w, minimized: false, zIndex: next } : w
-          );
-        }
-        const meta = DORY_APP_MAP[id];
-        const cascade = (prev.length % 5) * 28;
-        const winW = Math.min(meta.defaultSize.width, window.innerWidth - 40);
-        const winH = Math.min(meta.defaultSize.height, window.innerHeight - 130);
-        const startMaximized = Boolean(meta.defaultMaximized) || window.innerWidth < 768;
-        return [
-          ...prev,
-          {
-            id,
-            zIndex: next,
-            minimized: false,
-            maximized: startMaximized,
-            offset: {
-              x: Math.max(8, Math.round((window.innerWidth - winW) / 2) + cascade - 20),
-              y: Math.max(36, Math.round((window.innerHeight - winH - 60) / 2) + cascade - 20),
-            },
+    const next = ++zCounterRef.current;
+    setWindows((prev) => {
+      const existing = prev.find((w) => w.id === id);
+      if (existing) {
+        return prev.map((w) =>
+          w.id === id ? { ...w, minimized: false, zIndex: next } : w
+        );
+      }
+      const meta = DORY_APP_MAP[id];
+      const cascade = (prev.length % 5) * 28;
+      const winW = Math.min(meta.defaultSize.width, window.innerWidth - 40);
+      const winH = Math.min(meta.defaultSize.height, window.innerHeight - 130);
+      const startMaximized = Boolean(meta.defaultMaximized) || window.innerWidth < 768;
+      return [
+        ...prev,
+        {
+          id,
+          zIndex: next,
+          minimized: false,
+          maximized: startMaximized,
+          offset: {
+            x: Math.max(8, Math.round((window.innerWidth - winW) / 2) + cascade - 20),
+            y: Math.max(36, Math.round((window.innerHeight - winH - 60) / 2) + cascade - 20),
           },
-        ];
-      });
-      return next;
+        },
+      ];
     });
   }, []);
 
@@ -154,10 +148,11 @@ export function App() {
     null
   );
   const activeAppId = topWindow?.id ?? null;
-  const hasMaximizedVisible = visibleWindows.some((w) => w.maximized);
+  const hasMaximizedVisible = visibleWindows.some((w) => w.maximized || isMobile);
   const wallClass =
     DORY_WALLPAPERS.find((w) => w.id === wallpaper)?.className ?? "dory-wall-ocean";
-  const desktopApps = DORY_APPS.filter((a) => a.showOnDesktop);
+  const readyApps = DORY_APPS.filter((a) => a.showOnDesktop && a.status === "ready");
+  const soonApps = DORY_APPS.filter((a) => a.showOnDesktop && a.status === "soon");
 
   return (
     <div className={`relative h-[100dvh] w-screen overflow-hidden ${wallClass}`}>
@@ -194,27 +189,49 @@ export function App() {
         }}
       >
         <div className="flex flex-col items-start gap-6 sm:flex-row sm:items-start sm:justify-between">
-          <div className="grid grid-cols-2 gap-x-5 gap-y-5 sm:grid-cols-1">
-            {desktopApps.map((app) => (
-              <button
-                key={app.id}
-                type="button"
-                onClick={() => launchApp(app.id)}
-                className="group flex w-[88px] flex-col items-center gap-1.5 rounded-2xl p-2 text-center transition hover:bg-white/10 focus-visible:bg-white/15"
-              >
-                <div className="transition-transform duration-150 group-hover:scale-105 group-active:scale-95">
-                  <AppIcon appId={app.id} size={56} />
-                </div>
-                <span className="max-w-full truncate text-[12px] font-medium text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.68)]">
-                  {app.shortName}
-                </span>
-                {app.status === "ready" && (
+          <div className="flex flex-col items-start gap-5">
+            <div className="flex flex-wrap gap-4">
+              {readyApps.map((app) => (
+                <button
+                  key={app.id}
+                  type="button"
+                  onClick={() => launchApp(app.id)}
+                  className="group flex w-[92px] flex-col items-center gap-1.5 rounded-2xl p-2 text-center transition hover:bg-white/10 focus-visible:bg-white/15"
+                >
+                  <div className="transition-transform duration-150 group-hover:scale-105 group-active:scale-95">
+                    <AppIcon appId={app.id} size={58} />
+                  </div>
+                  <span className="max-w-full truncate text-[12px] font-semibold text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.68)]">
+                    {app.shortName}
+                  </span>
                   <span className="rounded-full bg-sky-400/25 px-1.5 py-[1px] text-[9.5px] font-semibold uppercase tracking-wide text-sky-100 ring-1 ring-sky-200/35">
                     Listo
                   </span>
-                )}
-              </button>
-            ))}
+                </button>
+              ))}
+            </div>
+            {soonApps.length > 0 && (
+              <div className="rounded-2xl border border-white/12 bg-black/18 p-2.5 backdrop-blur-md">
+                <div className="mb-2 px-1 text-[10px] font-semibold uppercase tracking-wider text-white/55">
+                  Próximamente
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {soonApps.map((app) => (
+                    <button
+                      key={app.id}
+                      type="button"
+                      onClick={() => launchApp(app.id)}
+                      className="group flex w-[68px] flex-col items-center gap-1 rounded-xl p-1.5 text-center opacity-80 transition hover:bg-white/10 hover:opacity-100"
+                    >
+                      <AppIcon appId={app.id} size={38} />
+                      <span className="max-w-full truncate text-[10.5px] font-medium text-white/85">
+                        {app.shortName}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Center-right calm Student Toolkit welcome badge */}

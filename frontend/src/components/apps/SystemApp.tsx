@@ -37,9 +37,12 @@ export function SystemApp({
   const [exportsList, setExportsList] = useState<ExportListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [confirmClearId, setConfirmClearId] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
+    setErrorMsg(null);
     try {
       const [h, s, ai, c, u, e] = await Promise.all([
         api.getHealth(),
@@ -55,6 +58,8 @@ export function SystemApp({
       setCache(c);
       setUploads(u);
       setExportsList(e);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
@@ -66,9 +71,13 @@ export function SystemApp({
 
   const handleClearCache = async (id: string) => {
     setBusy(true);
+    setErrorMsg(null);
+    setConfirmClearId(null);
     try {
       await api.clearAuraCache([id]);
       await refresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -76,9 +85,25 @@ export function SystemApp({
 
   const handleDeleteUpload = async (path: string) => {
     setBusy(true);
+    setErrorMsg(null);
     try {
       await api.deleteUploadedMedia(path);
       await refresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteExport = async (path: string) => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      await api.deleteExport(path);
+      await refresh();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -106,6 +131,22 @@ export function SystemApp({
           Actualizar
         </button>
       </div>
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="select-text mb-4 flex items-center justify-between gap-2 rounded-xl border border-rose-400/35 bg-rose-500/15 px-3.5 py-2.5 text-[12px] text-rose-100"
+        >
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="rounded px-2 py-0.5 text-[11px] font-medium hover:bg-rose-500/25"
+          >
+            Cerrar
+          </button>
+        </div>
+      )}
 
       {/* Fondo de pantalla */}
       <section className="aura-card mb-4 p-4">
@@ -211,7 +252,7 @@ export function SystemApp({
         {session && (
           <div className="mb-3 rounded-lg border border-white/8 bg-white/[0.03] px-3 py-2 text-[11.5px] text-white/65">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span>
+              <span className="select-text">
                 Sesión aislada <code className="font-mono text-sky-300">#{session.sessionId || "local"}</code>
               </span>
               {session.freeDiskBytes !== null && (
@@ -243,15 +284,40 @@ export function SystemApp({
                   {b.files} archivos · {formatBytes(b.bytes)}
                 </div>
               </div>
-              {b.id !== "projects" && b.bytes > 0 && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => handleClearCache(b.id)}
-                  className="rounded-lg border border-rose-400/25 bg-rose-500/12 px-2.5 py-1 text-[11px] font-medium text-rose-200 transition hover:bg-rose-500/22"
-                >
-                  Limpiar
-                </button>
+              {b.id !== "projects" && b.id !== "assets" && b.bytes > 0 && (
+                confirmClearId === b.id ? (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] text-rose-200">
+                      {b.id === "cache" ? "¿Limpiar caché?" : "¿Borrar todo?"}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleClearCache(b.id)}
+                      className="rounded-lg bg-rose-500/80 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500"
+                    >
+                      Confirmar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearId(null)}
+                      className="rounded-lg border border-white/15 px-2 py-1 text-[11px] text-white/75 hover:bg-white/10"
+                    >
+                      No
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      b.id === "cache" ? handleClearCache(b.id) : setConfirmClearId(b.id)
+                    }
+                    className="rounded-lg border border-rose-400/25 bg-rose-500/12 px-2.5 py-1 text-[11px] font-medium text-rose-200 transition hover:bg-rose-500/22"
+                  >
+                    Limpiar
+                  </button>
+                )
               )}
             </div>
           ))}
@@ -279,14 +345,25 @@ export function SystemApp({
                   <div className="truncate font-medium text-white/90">{item.name}</div>
                   <div className="text-[11px] text-white/50">{formatBytes(item.sizeBytes)}</div>
                 </div>
-                <a
-                  href={item.url}
-                  download={item.name}
-                  className="aura-btn-accent flex shrink-0 items-center gap-1.5 px-2.5 py-1 text-[11px]"
-                >
-                  <Download size={12} />
-                  Descargar
-                </a>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <a
+                    href={item.url}
+                    download={item.name}
+                    className="aura-btn-accent flex shrink-0 items-center gap-1.5 px-2.5 py-1 text-[11px]"
+                  >
+                    <Download size={12} />
+                    Descargar
+                  </a>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleDeleteExport(item.path)}
+                    className="flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg text-white/55 transition hover:bg-rose-500/18 hover:text-rose-200 active:bg-rose-500/22"
+                    aria-label={`Eliminar exportación ${item.name}`}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
               </div>
             ))}
           </div>

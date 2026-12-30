@@ -176,7 +176,7 @@ export function StudioExportModal(p: StudioExportModalProps) {
   const [kind, setKind] = useState<ExportKind>("video");
   const [audioFmt, setAudioFmt] = useState<AudioFormat>("m4a");
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [batchAspects, setBatchAspects] = useState<StudioProject["aspect"][]>(["original", "9:16", "16:9"]);
+  const [batchAspects, setBatchAspects] = useState<StudioProject["aspect"][]>(["9:16", "16:9"]);
   const [batchThumb, setBatchThumb] = useState(true);
   const [batchSrt, setBatchSrt] = useState(true);
   const [encInfo, setEncInfo] = useState<ExportEncoderInfo | null>(null);
@@ -294,15 +294,6 @@ export function StudioExportModal(p: StudioExportModalProps) {
         videoBitrateKbps: null,
       },
     });
-  };
-
-  const chooseFolder = async () => {
-    try {
-      const picked = await api.pickExportFolder(opts.outputDir ?? null);
-      if (picked) updateOpts({ outputDir: picked });
-    } catch {
-      // Ignore canceled picker
-    }
   };
 
   const runExport = () => {
@@ -684,7 +675,8 @@ export function StudioExportModal(p: StudioExportModalProps) {
                   <label className="flex flex-col gap-1 text-[var(--studio-text-secondary)]">
                     Codec video
                     <select
-                      value={opts.codec}
+                      value={p.project.quality === "whatsapp" ? "h264" : opts.codec}
+                      disabled={p.project.quality === "whatsapp"}
                       onChange={(e) => {
                         const c = e.target.value as StudioExportOptions["codec"];
                         updateOpts({
@@ -693,7 +685,7 @@ export function StudioExportModal(p: StudioExportModalProps) {
                           bitDepth: c === "h264" || c === "copy" ? 8 : opts.bitDepth,
                         });
                       }}
-                      className="px-2 py-1.5 rounded-[7px] bg-[var(--studio-panel)] border border-[var(--studio-border-strong)] text-[var(--studio-text)] cursor-pointer"
+                      className="px-2 py-1.5 rounded-[7px] bg-[var(--studio-panel)] border border-[var(--studio-border-strong)] text-[var(--studio-text)] cursor-pointer disabled:opacity-50"
                     >
                       <option value="h264">H.264 (Universal)</option>
                       {availableCodecs.includes("hevc") && <option value="hevc">H.265 / HEVC</option>}
@@ -732,8 +724,8 @@ export function StudioExportModal(p: StudioExportModalProps) {
                   <label className="flex flex-col gap-1 text-[var(--studio-text-secondary)]">
                     Color (bits)
                     <select
-                      value={opts.codec === "prores" ? "10" : String(opts.bitDepth)}
-                      disabled={opts.codec !== "hevc" && opts.codec !== "av1"}
+                      value={p.project.quality === "whatsapp" ? "8" : opts.codec === "prores" ? "10" : String(opts.bitDepth)}
+                      disabled={p.project.quality === "whatsapp" || (opts.codec !== "hevc" && opts.codec !== "av1")}
                       onChange={(e) => updateOpts({ bitDepth: Number(e.target.value) as 8 | 10 })}
                       className="px-2 py-1.5 rounded-[7px] bg-[var(--studio-panel)] border border-[var(--studio-border-strong)] text-[var(--studio-text)] cursor-pointer disabled:opacity-50"
                     >
@@ -891,16 +883,14 @@ export function StudioExportModal(p: StudioExportModalProps) {
                     />
                   </label>
                   <div className="flex flex-col gap-1 text-[var(--studio-text-secondary)]">
-                    <span>Carpeta destino</span>
-                    <button
-                      type="button"
-                      onClick={() => void chooseFolder()}
-                      title="Se guarda en el servidor DORY y se descarga automáticamente"
-                      className="px-2 py-1.5 rounded-[7px] bg-[var(--studio-panel)] hover:bg-[var(--studio-hover)] border border-[var(--studio-border-strong)] text-[var(--studio-text)] text-[11px] flex items-center gap-1.5 cursor-pointer truncate"
+                    <span>Destino</span>
+                    <div
+                      title="El archivo se guarda en tu sesión del servidor DORY y se descarga automáticamente al finalizar."
+                      className="px-2 py-1.5 rounded-[7px] bg-[var(--studio-panel)]/60 border border-[var(--studio-border)] text-[var(--studio-text-secondary)] text-[11px] flex items-center gap-1.5 truncate"
                     >
                       <FolderOpen className="w-3.5 h-3.5 shrink-0 text-[var(--studio-text-muted)]" />
-                      <span className="truncate">{opts.outputDir ? opts.outputDir.split(/[\\/]/).pop() : "Servidor DORY"}</span>
-                    </button>
+                      <span className="truncate">Sesión DORY + descarga</span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1009,7 +999,9 @@ export function StudioExportModal(p: StudioExportModalProps) {
         {kind === "video" && p.project.quality === "whatsapp" && exportDur > 360 && (
           <div className="px-3 py-2 rounded-[8px] border border-amber-500/35 bg-amber-500/10 flex items-start gap-2 text-[11.5px] text-amber-200">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
-            <span>Más de 6 min reduce bastante la nitidez para caber en 16 MB. Prueba a recortar el tramo.</span>
+            <span>
+              Más de 6 min reduce la nitidez para caber en {Math.round(opts.maxSizeMb ?? 16)} MB. Prueba a recortar el tramo o subir el límite de peso.
+            </span>
           </div>
         )}
 

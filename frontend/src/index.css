@@ -91,6 +91,16 @@ body,
   --safe-right: env(safe-area-inset-right, 0px);
 }
 
+/* Keep technical details, errors, inputs, and explicit copy areas selectable */
+code,
+pre,
+[role="alert"],
+.select-text,
+input,
+textarea {
+  user-select: text;
+}
+
 /* Prevent iOS Safari auto-zoom on focused text inputs, textareas and selects */
 @media (max-width: 767px) {
   .studio-shell input[type="text"],
@@ -343,6 +353,8 @@ body,
   *::before,
   *::after {
     scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-property: opacity, color, background-color, border-color !important;
     transition-duration: 120ms !important;
   }

@@ -8,6 +8,7 @@ import { Toast, type ToastAction, type ToastMessage } from "../components/ui/Toa
 import { getSafeWindow, safeListen } from "../lib/tauriWindow";
 import { StudioDragGhost } from "../components/StudioDragGhost";
 import { StudioExportModal } from "../components/StudioExportModal";
+import { StudioExportsModal } from "../components/StudioExportsModal";
 import { StudioInspector } from "../components/StudioInspector";
 import { StudioLeftPanel, type StudioLeftTab } from "../components/StudioLeftPanel";
 import { SubtitleProgressCard } from "../components/SubtitleProgressCard";
@@ -144,6 +145,10 @@ export function EditorStudioWindow() {
   const [projectFilePath, setProjectFilePath] = useState<string | null>(loadSavedProjectPath);
   const [past, setPast] = useState<StudioProject[]>([]);
   const [future, setFuture] = useState<StudioProject[]>([]);
+  const pastRef = useRef<StudioProject[]>([]);
+  const futureRef = useRef<StudioProject[]>([]);
+  const [exportsModalOpen, setExportsModalOpen] = useState(false);
+  const [colorScopeOverride, setColorScopeOverride] = useState<{ scope: "clip" | "project"; nonce: number } | null>(null);
   const clipboardClipsRef = useRef<StudioClip[]>([]);
   const [canPaste, setCanPaste] = useState(false);
   const copiedStyleRef = useRef<ClipStyleClipboard | null>(null);
@@ -406,6 +411,8 @@ export function EditorStudioWindow() {
               savedRevRef.current = resetRev;
               pastRevsRef.current = [];
               futureRevsRef.current = [];
+              pastRef.current = [];
+              futureRef.current = [];
               diskOnlyRef.current = false;
               savedSnapshotRef.current = JSON.stringify(EMPTY_STUDIO_PROJECT);
               projectRef.current = EMPTY_STUDIO_PROJECT;
@@ -470,7 +477,7 @@ export function EditorStudioWindow() {
       }
     })();
 
-    const unlisten = safeListen<number>("aura-export-progress", (e) => {
+    const unlisten = safeListen<number>("dory-export-progress", (e) => {
     const bp = batchProgressRef.current;
     if (bp.active) {
       setExportPct((prev) => Math.max(prev, Math.min(99, Math.round(bp.basePct + (e.payload / 100) * bp.weightPct))));
@@ -586,6 +593,31 @@ export function EditorStudioWindow() {
     return () => window.clearTimeout(timer);
   }, [project, notify]);
 
+  // Flush autosave immediately when the tab hides or unloads (mobile Safari / desktop close)
+  useEffect(() => {
+    const flushAutosave = () => {
+      if (!autosaveHydratedRef.current) return;
+      try {
+        const json = JSON.stringify(projectRef.current);
+        if (json.length < 2_500_000 && !diskOnlyRef.current) {
+          localStorage.setItem(AUTOSAVE_KEY, json);
+          if (activeSidRef.current) localStorage.setItem(AUTOSAVE_SID_KEY, activeSidRef.current);
+        }
+      } catch {
+        // Ignore quota errors on unload
+      }
+    };
+    const onVis = () => {
+      if (document.visibilityState === "hidden") flushAutosave();
+    };
+    window.addEventListener("pagehide", flushAutosave);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("pagehide", flushAutosave);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, []);
+
   const lastCommitRef = useRef<{ key: string; ts: number } | null>(null);
 
   const commitFn = useCallback((updater: (cur: StudioProject) => StudioProject, coalesceKey?: string) => {
@@ -600,13 +632,15 @@ export function EditorStudioWindow() {
       prevCommit.key === coalesceKey &&
       now - prevCommit.ts < 600;
     if (!shouldCoalesce) {
-      setPast((p) => [...p.slice(-29), cur]);
+      pastRef.current = [...pastRef.current.slice(-29), cur];
       pastRevsRef.current = [...pastRevsRef.current.slice(-29), contentRevRef.current];
+      setPast(pastRef.current);
     }
     contentRevRef.current = nextRevSeqRef.current++;
     lastCommitRef.current = coalesceKey ? { key: coalesceKey, ts: now } : null;
-    setFuture([]);
+    futureRef.current = [];
     futureRevsRef.current = [];
+    setFuture([]);
     projectEpochRef.current += 1;
     projectRef.current = next;
     setProject(next);
@@ -828,6 +862,8 @@ export function EditorStudioWindow() {
     const loadedRev = nextRevSeqRef.current++;
     contentRevRef.current = loadedRev;
     savedRevRef.current = loadedRev;
+    pastRef.current = [];
+    futureRef.current = [];
     pastRevsRef.current = [];
     futureRevsRef.current = [];
     diskOnlyRef.current = false;
@@ -869,6 +905,8 @@ export function EditorStudioWindow() {
     const resetRev = nextRevSeqRef.current++;
     contentRevRef.current = resetRev;
     savedRevRef.current = resetRev;
+    pastRef.current = [];
+    futureRef.current = [];
     pastRevsRef.current = [];
     futureRevsRef.current = [];
     diskOnlyRef.current = false;
@@ -960,36 +998,40 @@ export function EditorStudioWindow() {
   }, [playing, totalDur]);
 
   const undo = useCallback(() => {
-    if (past.length === 0) return;
+    if (pastRef.current.length === 0) return;
     lastCommitRef.current = null;
-    const prev = past[past.length - 1];
+    const prev = pastRef.current[pastRef.current.length - 1];
+    pastRef.current = pastRef.current.slice(0, -1);
+    futureRef.current = [projectRef.current, ...futureRef.current];
     const prevRev = pastRevsRef.current.pop();
     futureRevsRef.current.unshift(contentRevRef.current);
     contentRevRef.current = prevRev ?? nextRevSeqRef.current++;
     projectEpochRef.current += 1;
-    setFuture((f) => [projectRef.current, ...f]);
     projectRef.current = prev;
     setProject(prev);
-    setPast((p) => p.slice(0, -1));
+    setPast(pastRef.current);
+    setFuture(futureRef.current);
     pruneSelectionFor(prev);
     setDirty(contentRevRef.current !== savedRevRef.current);
-  }, [past, pruneSelectionFor]);
+  }, [pruneSelectionFor]);
 
   const redo = useCallback(() => {
-    if (future.length === 0) return;
+    if (futureRef.current.length === 0) return;
     lastCommitRef.current = null;
-    const next = future[0];
+    const next = futureRef.current[0];
+    futureRef.current = futureRef.current.slice(1);
+    pastRef.current = [...pastRef.current, projectRef.current];
     const nextRev = futureRevsRef.current.shift();
     pastRevsRef.current.push(contentRevRef.current);
     contentRevRef.current = nextRev ?? nextRevSeqRef.current++;
-    setPast((p) => [...p, projectRef.current]);
     projectEpochRef.current += 1;
     projectRef.current = next;
     setProject(next);
-    setFuture((f) => f.slice(1));
+    setPast(pastRef.current);
+    setFuture(futureRef.current);
     pruneSelectionFor(next);
     setDirty(contentRevRef.current !== savedRevRef.current);
-  }, [future, pruneSelectionFor]);
+  }, [pruneSelectionFor]);
 
   const splitSelected = useCallback(() => {
     const cur = projectRef.current;
@@ -1405,8 +1447,10 @@ export function EditorStudioWindow() {
       const typing = !isRange && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
       const anyModalOpen =
         exportModalOpen ||
+        exportsModalOpen ||
         shortcutsModalOpen ||
         slideshowModalOpen ||
+        thumbnailModalOpen ||
         confirmNewOpen ||
         confirmCloseOpen ||
         Boolean(pendingDropProject) ||
@@ -4293,11 +4337,13 @@ export function EditorStudioWindow() {
         playhead: getPlayhead(),
         syncLinked: linkedMode,
       });
-      setPast((p) => [...p.slice(-29), { ...cur, clips: beforeClips }]);
-      setFuture([]);
+      pastRef.current = [...pastRef.current.slice(-29), { ...cur, clips: beforeClips }];
+      futureRef.current = [];
       pastRevsRef.current = [...pastRevsRef.current.slice(-29), contentRevRef.current];
       contentRevRef.current = nextRevSeqRef.current++;
       futureRevsRef.current = [];
+      setPast(pastRef.current);
+      setFuture([]);
       projectEpochRef.current += 1;
       projectRef.current = synced.project;
       setProject(synced.project);
@@ -4314,11 +4360,13 @@ export function EditorStudioWindow() {
   const handleCommitClips = useCallback((beforeClips: StudioClip[], afterClips: StudioClip[]) => {
     lastCommitRef.current = null;
     const cur = projectRef.current;
-    setPast((p) => [...p.slice(-29), { ...cur, clips: beforeClips }]);
-    setFuture([]);
+    pastRef.current = [...pastRef.current.slice(-29), { ...cur, clips: beforeClips }];
+    futureRef.current = [];
     pastRevsRef.current = [...pastRevsRef.current.slice(-29), contentRevRef.current];
     contentRevRef.current = nextRevSeqRef.current++;
     futureRevsRef.current = [];
+    setPast(pastRef.current);
+    setFuture([]);
     const next = { ...cur, clips: afterClips };
     projectEpochRef.current += 1;
     projectRef.current = next;
@@ -4525,6 +4573,8 @@ export function EditorStudioWindow() {
           hasWhisper={hasWhisper} hasOpencv={hasOpencv} hasBgModel={hasBgModel}
           onInstallOpencv={() => void installAiOpencv()}
           onInstallBgModel={() => void installAiBgModel()}
+          colorScopeOverride={colorScopeOverride}
+          onCancelSubtitles={() => void cancelActiveTask()}
           missingPaths={missingPaths}
           externalDropZone={extDropZone}
           onBeginDrag={beginDrag}
@@ -4583,11 +4633,13 @@ export function EditorStudioWindow() {
             const cur = projectRef.current;
             const beforeProj = { ...cur, blurRegions: (cur.blurRegions ?? []).map((r) => (r.id === id ? before : r)) };
             const afterProj = { ...cur, blurRegions: (cur.blurRegions ?? []).map((r) => (r.id === id ? { ...r, ...patch } : r)) };
-            setPast((p) => [...p.slice(-29), beforeProj]);
-            setFuture([]);
+            pastRef.current = [...pastRef.current.slice(-29), beforeProj];
+            futureRef.current = [];
             pastRevsRef.current = [...pastRevsRef.current.slice(-29), contentRevRef.current];
             contentRevRef.current = nextRevSeqRef.current++;
             futureRevsRef.current = [];
+            setPast(pastRef.current);
+            setFuture([]);
             projectEpochRef.current += 1;
             projectRef.current = afterProj;
             setProject(afterProj);
@@ -4600,11 +4652,13 @@ export function EditorStudioWindow() {
             const cur = projectRef.current;
             const beforeProj = { ...cur, clips: cur.clips.map((c) => (c.id === before.id ? before : c)) };
             const afterProj = { ...cur, clips: cur.clips.map((c) => (c.id === before.id ? { ...c, ...patch } : c)) };
-            setPast((p) => [...p.slice(-29), beforeProj]);
-            setFuture([]);
+            pastRef.current = [...pastRef.current.slice(-29), beforeProj];
+            futureRef.current = [];
             pastRevsRef.current = [...pastRevsRef.current.slice(-29), contentRevRef.current];
             contentRevRef.current = nextRevSeqRef.current++;
             futureRevsRef.current = [];
+            setPast(pastRef.current);
+            setFuture([]);
             projectEpochRef.current += 1;
             projectRef.current = afterProj;
             setProject(afterProj);
@@ -4670,7 +4724,10 @@ export function EditorStudioWindow() {
           onAutoReframe={() => void runAutoReframe()}
           onRemoveBg={() => void runBgRemove()}
           onAutoEnhanceClip={(id) => void handleAutoEnhanceClip(id)}
-          onOpenColorTab={() => setTab("color")}
+          onOpenColorTab={() => {
+            setColorScopeOverride({ scope: "clip", nonce: Date.now() });
+            setTab("color");
+          }}
           onDetectScenes={(id) => void detectScenesForClip(id)}
           onApplyTransitionToAll={applyTransitionToAllCuts}
           onAddBlurRegion={addBlurRegion}
@@ -4744,7 +4801,7 @@ export function EditorStudioWindow() {
           recentProjects={recentProjects}
           onSave={() => void saveProjectFile(false)}
           onSaveAs={() => void saveProjectFile(true)}
-          onOpenExportsFolder={() => void api.openExportsFolder()}
+          onOpenExportsFolder={() => setExportsModalOpen(true)}
           onOpenShortcuts={() => setShortcutsModalOpen(true)}
           onOpenExportModal={() => setExportModalOpen(true)}
           onMinimize={() => void win.minimize()}
@@ -4974,7 +5031,7 @@ export function EditorStudioWindow() {
         onOpenSlideshow={() => setSlideshowModalOpen(true)}
         onGenerateProxies={() => void generateLightProxies()}
         onDetectScenes={() => void detectScenesForClip()}
-        isRecordingVoice={isRecordingVoice} onToggleVoiceover={handleToggleVoiceover}
+        isRecordingVoice={isRecordingVoice} voiceCountdown={voiceCountdown} onToggleVoiceover={handleToggleVoiceover}
         onUndo={undo} onRedo={redo}
         onSetClipTransition={setClipTransition}
         onApplyTransitionToAll={applyTransitionToAllCuts}
@@ -5045,6 +5102,7 @@ export function EditorStudioWindow() {
         onExportAudio={(fmt) => void exportAudioClip(fmt)}
       />
       <StudioShortcutsModal open={shortcutsModalOpen} onClose={() => setShortcutsModalOpen(false)} />
+      <StudioExportsModal open={exportsModalOpen} onClose={() => setExportsModalOpen(false)} />
       <StudioSlideshowModal
         open={slideshowModalOpen}
         photoCount={collectSlideshowImages(project.clips, selectedClipIds, lockedTrackIds).length}

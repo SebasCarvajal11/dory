@@ -5,7 +5,9 @@ import {
   buildTranscriptText,
   getOverlappingSubtitles,
   nextSubtitleTrackLabel,
+  replaceTextInSubtitles,
 } from "./studioCaptions";
+import { analyzeImageDataForAutoEnhance } from "./studioColor";
 import {
   applyRangesToProject,
   closeGapOnTrack,
@@ -281,5 +283,36 @@ describe("spatial & reframe helpers", () => {
     ];
     expect(buildTranscriptText(clips, "Demo", new Set(["s2"]))).toContain("Visible");
     expect(buildTranscriptText(clips, "Demo", new Set(["s2"]))).not.toContain("Oculto");
+  });
+
+  it("replaceTextInSubtitles drops ghost clips when replacement empties the subtitle", () => {
+    const clips = [
+      makeClip({ id: "s1a", kind: "subtitle", trackId: "s1", timelineStart: 0, duration: 2, text: "muletilla" }),
+      makeClip({ id: "s1b", kind: "subtitle", trackId: "s1", timelineStart: 2, duration: 2, text: "Hola muletilla" }),
+    ];
+    const res = replaceTextInSubtitles(clips, "muletilla", "");
+    expect(res.totalMatches).toBe(2);
+    expect(res.changedClips).toBe(2);
+    expect(res.clips.map((c) => c.id)).toEqual(["s1b"]);
+    expect(res.clips[0].text.trim()).toBe("Hola");
+  });
+
+  it("analyzeImageDataForAutoEnhance keeps p05=0 on dark frames with >5% pure black pixels", () => {
+    // 100 pixels: 10 pure black (luma 0), 90 dark gray (luma 40)
+    // Buggy p05===0 check would skip luma 0 and falsely pick p05=40, collapsing dynRange
+    const data = new Uint8ClampedArray(100 * 4);
+    for (let i = 0; i < 100; i++) {
+      const v = i < 10 ? 0 : 40;
+      data[i * 4] = v;
+      data[i * 4 + 1] = v;
+      data[i * 4 + 2] = v;
+      data[i * 4 + 3] = 255;
+    }
+    const res = analyzeImageDataForAutoEnhance(data);
+    // dynRange = (40 - 0)/255 = 0.15686 -> contrast = 1 + (0.72 - 0.15686)*0.45 ≈ 1.25 -> clamped 1.24
+    // More importantly, brightness must lift significantly (>0.1) and shadows must lift (>0.15)
+    expect(res.brightness).toBeGreaterThan(0.1);
+    expect(res.shadows).toBeGreaterThan(0.15);
+    expect(res.autoEnhanced).toBe(true);
   });
 });

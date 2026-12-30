@@ -55,23 +55,75 @@ function createTex(gl: WebGLRenderingContext): WebGLTexture | null {
   return t;
 }
 
-function packLutAtlas(lut: LutCubeAsset): Uint8Array {
-  const n = lut.size;
+function sampleLutTrilinear(
+  data: number[],
+  n: number,
+  rf: number,
+  gf: number,
+  bf: number
+): [number, number, number] {
+  const r = Math.max(0, Math.min(n - 1, rf));
+  const g = Math.max(0, Math.min(n - 1, gf));
+  const b = Math.max(0, Math.min(n - 1, bf));
+  const r0 = Math.floor(r), r1 = Math.min(n - 1, r0 + 1), fr = r - r0;
+  const g0 = Math.floor(g), g1 = Math.min(n - 1, g0 + 1), fg = g - g0;
+  const b0 = Math.floor(b), b1 = Math.min(n - 1, b0 + 1), fb = b - b0;
+  const at = (ri: number, gi: number, bi: number, ch: number) =>
+    data[(bi * n * n + gi * n + ri) * 3 + ch] ?? 0;
+  const out: [number, number, number] = [0, 0, 0];
+  for (let ch = 0; ch < 3; ch++) {
+    const c000 = at(r0, g0, b0, ch), c100 = at(r1, g0, b0, ch);
+    const c010 = at(r0, g1, b0, ch), c110 = at(r1, g1, b0, ch);
+    const c001 = at(r0, g0, b1, ch), c101 = at(r1, g0, b1, ch);
+    const c011 = at(r0, g1, b1, ch), c111 = at(r1, g1, b1, ch);
+    const c00 = c000 + (c100 - c000) * fr;
+    const c10 = c010 + (c110 - c010) * fr;
+    const c01 = c001 + (c101 - c001) * fr;
+    const c11 = c011 + (c111 - c011) * fr;
+    const c0 = c00 + (c10 - c00) * fg;
+    const c1 = c01 + (c11 - c01) * fg;
+    out[ch] = c0 + (c1 - c0) * fb;
+  }
+  return out;
+}
+
+function packLutAtlas(lut: LutCubeAsset, maxTexSize: number): { bytes: Uint8Array; size: number } {
+  const srcN = lut.size;
+  const maxSafeN = Math.max(2, Math.floor(Math.sqrt(Math.max(16, maxTexSize))));
+  // Downsample 65^3 (width 4225px > 4096 MAX_TEXTURE_SIZE) or larger LUTs cleanly to fit GPU limit
+  const n = srcN * srcN > maxTexSize ? Math.min(33, maxSafeN) : srcN;
   const out = new Uint8Array(n * n * n * 4);
-  for (let b = 0; b < n; b++) {
-    for (let g = 0; g < n; g++) {
-      for (let r = 0; r < n; r++) {
-        const srcIdx = (b * n * n + g * n + r) * 3;
-        const dstX = b * n + r;
-        const dstIdx = (g * n * n + dstX) * 4;
-        out[dstIdx] = Math.round((lut.data[srcIdx] ?? 0) * 255);
-        out[dstIdx + 1] = Math.round((lut.data[srcIdx + 1] ?? 0) * 255);
-        out[dstIdx + 2] = Math.round((lut.data[srcIdx + 2] ?? 0) * 255);
-        out[dstIdx + 3] = 255;
+  if (n === srcN) {
+    for (let b = 0; b < n; b++) {
+      for (let g = 0; g < n; g++) {
+        for (let r = 0; r < n; r++) {
+          const srcIdx = (b * n * n + g * n + r) * 3;
+          const dstX = b * n + r;
+          const dstIdx = (g * n * n + dstX) * 4;
+          out[dstIdx] = Math.round((lut.data[srcIdx] ?? 0) * 255);
+          out[dstIdx + 1] = Math.round((lut.data[srcIdx + 1] ?? 0) * 255);
+          out[dstIdx + 2] = Math.round((lut.data[srcIdx + 2] ?? 0) * 255);
+          out[dstIdx + 3] = 255;
+        }
+      }
+    }
+  } else {
+    const scale = (srcN - 1) / (n - 1);
+    for (let b = 0; b < n; b++) {
+      for (let g = 0; g < n; g++) {
+        for (let r = 0; r < n; r++) {
+          const [rv, gv, bv] = sampleLutTrilinear(lut.data, srcN, r * scale, g * scale, b * scale);
+          const dstX = b * n + r;
+          const dstIdx = (g * n * n + dstX) * 4;
+          out[dstIdx] = Math.round(Math.max(0, Math.min(1, rv)) * 255);
+          out[dstIdx + 1] = Math.round(Math.max(0, Math.min(1, gv)) * 255);
+          out[dstIdx + 2] = Math.round(Math.max(0, Math.min(1, bv)) * 255);
+          out[dstIdx + 3] = 255;
+        }
       }
     }
   }
-  return out;
+  return { bytes: out, size: n };
 }
 
 export function hexToRgbNorm(hex: string): [number, number, number] {
@@ -95,6 +147,7 @@ export class StudioWebglRenderer {
   private texLut: WebGLTexture;
   private buf: WebGLBuffer | null = null;
   private uploadedLut: LutCubeAsset | null = null;
+  private uploadedLutSize = 2;
   private lastMainEl: HTMLVideoElement | HTMLImageElement | null = null;
   private lastMainKey = "";
   private lastMaskEl: HTMLVideoElement | HTMLImageElement | null = null;
@@ -204,11 +257,14 @@ export class StudioWebglRenderer {
     }
 
     if (u.lutAsset && u.lutAsset !== this.uploadedLut) {
-      const n = u.lutAsset.size;
+      const maxTex = (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) || 4096;
+      const packed = packLutAtlas(u.lutAsset, maxTex);
+      const n = packed.size;
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, this.texLut);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, n * n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, packLutAtlas(u.lutAsset));
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, n * n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, packed.bytes);
       this.uploadedLut = u.lutAsset;
+      this.uploadedLutSize = n;
     }
 
     gl.uniform2f(this.locs.uTexSize, Math.max(1, srcW), Math.max(1, srcH));
@@ -227,7 +283,7 @@ export class StudioWebglRenderer {
     const dMin = u.lutAsset?.domainMin ?? [0, 0, 0];
     const dMax = u.lutAsset?.domainMax ?? [1, 1, 1];
     gl.uniform1f(this.locs.uLutOn, u.lutAsset ? 1 : 0);
-    gl.uniform1f(this.locs.uLutSize, u.lutAsset?.size ?? 2);
+    gl.uniform1f(this.locs.uLutSize, u.lutAsset ? this.uploadedLutSize : 2);
     gl.uniform3f(this.locs.uLutDomainMin, dMin[0], dMin[1], dMin[2]);
     gl.uniform3f(this.locs.uLutDomainMax, dMax[0], dMax[1], dMax[2]);
     gl.uniform1f(this.locs.uBrightness, u.brightness);

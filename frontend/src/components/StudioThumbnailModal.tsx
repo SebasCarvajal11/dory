@@ -35,10 +35,15 @@ export function StudioThumbnailModal({
   const [loading, setLoading] = useState(false);
   const [selectedTime, setSelectedTime] = useState<number>(currentPlayhead);
   const [error, setError] = useState<string | null>(null);
+  const playheadRef = { current: currentPlayhead };
+  const videoKey = project.clips
+    .filter((c) => c.kind === "video" && c.src)
+    .map((c) => `${c.id}:${c.src}:${c.timelineStart}:${c.duration}:${c.sourceStart}:${c.speed}:${c.reversed ? 1 : 0}`)
+    .join("|");
 
   useEffect(() => {
     if (!open) return;
-    setSelectedTime(currentPlayhead);
+    setSelectedTime(playheadRef.current);
     setError(null);
     let alive = true;
     const totalDur = getProjectDuration(project.clips);
@@ -46,14 +51,18 @@ export function StudioThumbnailModal({
     if (totalDur < 0.2 || videos.length === 0) {
       setCandidates([]);
       setLoading(false);
+      setError("Este proyecto no tiene clips de video para sugerir fotogramas. Puedes usar una imagen o añadir un video primero.");
       return;
     }
 
     const load = async () => {
       setLoading(true);
       const out: ThumbCandidate[] = [];
+      const seenTimes = new Set<number>();
       for (const frac of SAMPLE_FRACTIONS) {
         const tlTime = Math.max(0.05, Math.min(totalDur - 0.05, Number((totalDur * frac).toFixed(2))));
+        if (seenTimes.has(tlTime)) continue;
+        seenTimes.add(tlTime);
         const clip =
           videos.find((c) => tlTime >= c.timelineStart && tlTime < c.timelineStart + c.duration) ??
           videos[0];
@@ -81,7 +90,9 @@ export function StudioThumbnailModal({
     return () => {
       alive = false;
     };
-  }, [open, project.clips, currentPlayhead]);
+    // Depend on videoKey (not currentPlayhead) so scrubbing/playing never spawns 5 FFmpeg jobs
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, videoKey]);
 
   return (
     <Dialog

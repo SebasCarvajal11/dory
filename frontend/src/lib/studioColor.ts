@@ -214,10 +214,14 @@ export function analyzeImageDataForAutoEnhance(data: Uint8ClampedArray): StudioC
   const p95Target = used * 0.95;
   let acc = 0;
   let p05 = 0;
+  let p05Found = false;
   let p95 = 255;
   for (let v = 0; v < 256; v++) {
     acc += hist[v];
-    if (p05 === 0 && acc >= p05Target) p05 = v;
+    if (!p05Found && acc >= p05Target) {
+      p05 = v;
+      p05Found = true;
+    }
     if (acc >= p95Target) { p95 = v; break; }
   }
   const dynRange = Math.max(0.15, (p95 - p05) / 255);

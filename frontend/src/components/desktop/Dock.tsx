@@ -39,8 +39,25 @@ export function Dock({
     <>
       {hiddenWhenMaximized && (
         <div
-          className="fixed inset-x-0 bottom-0 z-[840] h-3"
+          className="fixed inset-x-0 bottom-0 z-[840] flex h-5 items-end justify-center pb-1"
           onMouseEnter={() => setDockRevealed(true)}
+        >
+          <button
+            type="button"
+            onClick={() => setDockRevealed((v) => !v)}
+            aria-label={dockRevealed ? "Ocultar Dock" : "Mostrar Dock"}
+            className="pointer-events-auto flex h-3.5 w-24 items-center justify-center rounded-full bg-white/15 backdrop-blur-sm transition hover:bg-white/28 md:bg-transparent md:hover:bg-white/15"
+          >
+            <span className="h-1 w-12 rounded-full bg-white/60 shadow-sm" />
+          </button>
+        </div>
+      )}
+      {hiddenWhenMaximized && dockRevealed && (
+        <button
+          type="button"
+          aria-label="Cerrar Dock"
+          onClick={() => setDockRevealed(false)}
+          className="fixed inset-0 z-[845] cursor-default bg-transparent [@media(hover:hover)]:hidden"
         />
       )}
       <div
@@ -57,7 +74,7 @@ export function Dock({
         }}
       >
         <nav
-          className="dory-dock no-scrollbar pointer-events-auto flex max-w-full items-end gap-1.5 overflow-x-auto rounded-[22px] px-2.5 pb-2 pt-2"
+          className="dory-dock no-scrollbar pointer-events-auto flex max-w-full items-end gap-1.5 overflow-x-auto [@media(hover:hover)]:overflow-visible rounded-[22px] px-2.5 pb-2 pt-2"
           style={{ marginBottom: "env(safe-area-inset-bottom, 0px)" }}
           aria-label="Dock de DORY"
         >
@@ -79,7 +96,10 @@ export function Dock({
                 </span>
                 <motion.button
                   type="button"
-                  onClick={() => onLaunchApp(app.id)}
+                  onClick={() => {
+                    if (hiddenWhenMaximized) setDockRevealed(false);
+                    onLaunchApp(app.id);
+                  }}
                   animate={{ scale, y: scale > 1 ? -(scale - 1) * 28 : 0 }}
                   transition={{ type: "spring", stiffness: 460, damping: 28 }}
                   className="relative rounded-2xl focus-visible:outline-sky-400"
@@ -106,12 +126,15 @@ export function Dock({
             className="group relative flex flex-col items-center"
             onMouseEnter={() => setHoverIdx(mainApps.length)}
           >
-            <span className="pointer-events-none absolute -top-9 whitespace-nowrap rounded-lg border border-white/15 bg-[#101624]/92 px-2.5 py-1 text-[11px] font-medium text-white opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100">
+            <span className="hidden [@media(hover:hover)]:block pointer-events-none absolute -top-9 whitespace-nowrap rounded-lg border border-white/15 bg-[#101624]/92 px-2.5 py-1 text-[11px] font-medium text-white opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100">
               Buscar (Ctrl+K)
             </span>
             <motion.button
               type="button"
-              onClick={onOpenSpotlight}
+              onClick={() => {
+                if (hiddenWhenMaximized) setDockRevealed(false);
+                onOpenSpotlight();
+              }}
               animate={{
                 scale: getScale(mainApps.length),
                 y: getScale(mainApps.length) > 1 ? -(getScale(mainApps.length) - 1) * 28 : 0,
@@ -129,12 +152,15 @@ export function Dock({
             className="group relative flex flex-col items-center"
             onMouseEnter={() => setHoverIdx(mainApps.length + 1)}
           >
-            <span className="pointer-events-none absolute -top-9 whitespace-nowrap rounded-lg border border-white/15 bg-[#101624]/92 px-2.5 py-1 text-[11px] font-medium text-white opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100">
+            <span className="hidden [@media(hover:hover)]:block pointer-events-none absolute -top-9 whitespace-nowrap rounded-lg border border-white/15 bg-[#101624]/92 px-2.5 py-1 text-[11px] font-medium text-white opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100">
               {systemApp.name}
             </span>
             <motion.button
               type="button"
-              onClick={() => onLaunchApp("system")}
+              onClick={() => {
+                if (hiddenWhenMaximized) setDockRevealed(false);
+                onLaunchApp("system");
+              }}
               animate={{
                 scale: getScale(mainApps.length + 1),
                 y:

@@ -216,22 +216,36 @@ export function replaceTextInSubtitles(
   const re = new RegExp(escapeRegExp(q), opts.matchCase ? "g" : "gi");
   let changedClips = 0;
   let totalMatches = 0;
-  const next = clips.map((c) => {
-    if (c.kind !== "subtitle" || locked.has(c.trackId) || !c.text) return c;
+  const next: StudioClip[] = [];
+  for (const c of clips) {
+    if (c.kind !== "subtitle" || locked.has(c.trackId) || !c.text) {
+      next.push(c);
+      continue;
+    }
     const hits = c.text.match(re);
-    if (!hits || hits.length === 0) return c;
+    if (!hits || hits.length === 0) {
+      next.push(c);
+      continue;
+    }
     const nextText = c.text.replace(re, () => replacement);
-    if (nextText === c.text) return c;
+    if (nextText === c.text) {
+      next.push(c);
+      continue;
+    }
     totalMatches += hits.length;
     changedClips += 1;
-    return {
+    // Drop ghost subtitle clips if replacing removed all visible text
+    if (!nextText.trim()) {
+      continue;
+    }
+    next.push({
       ...c,
       text: nextText,
       name: nextText.trim().slice(0, 24) || c.name,
       words: alignWordsAfterReplace(c, nextText),
       edited: true,
-    };
-  });
+    });
+  }
   return { clips: next, changedClips, totalMatches };
 }
 

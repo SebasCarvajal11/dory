@@ -166,7 +166,7 @@ export const WaveformBackdrop = memo(function WaveformBackdrop({
     const canvas = canvasRef.current;
     if (!canvas || peaks.length === 0 || clip.sourceDuration < 0.1) return;
     const h = compact ? 11 : 24;
-    const w = Math.max(16, Math.round(widthPx));
+    const w = Math.max(16, Math.min(4096, Math.round(widthPx)));
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const maxCanvasW = 4096;
     const drawW = Math.min(maxCanvasW, Math.round(w * dpr));
@@ -185,7 +185,7 @@ export const WaveformBackdrop = memo(function WaveformBackdrop({
     const barW = 2;
     const gap = 1;
     const step = barW + gap;
-    const count = Math.max(4, Math.floor(w / step));
+    const count = Math.max(4, Math.min(1024, Math.floor(w / step)));
 
     ctx.fillStyle = compact ? "rgba(125,224,186,0.75)" : "rgba(111,214,174,0.72)";
     for (let i = 0; i < count; i++) {
