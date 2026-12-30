@@ -7,14 +7,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::exec::{cache_dir, low_priority_command, try_acquire_heavy_job};
 use crate::core::ffmpeg_bin::find_ffmpeg;
+use crate::core::hw_caps::cpu_thread_count;
 use crate::core::job_control::{clear_active_pid, is_cancelled, set_active_pid, unique_stamp};
 use crate::core::models::SubtitleCue;
-use crate::core::python_runtime::{find_python_for_module, find_vocal_model};
+use crate::core::python_runtime::{find_vocal_model, probe_ai_runtime};
 use crate::state::emit_event;
 
 const SUBS_MARKER: &str = "DORY_SUBS_JSON:";
 const PROG_MARKER: &str = "DORY_SUBS_PROG:";
 pub const BEST_WHISPER_MODEL: &str = "large-v3-turbo";
+const MAX_WHISPER_CLIP_SECS: f64 = 600.0;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,7 +86,11 @@ pub async fn generate_auto_subtitles_batch(
         }
         let started_at = Instant::now();
         let _job = try_acquire_heavy_job("transcripción de subtítulos IA")?;
-        let py = find_python_for_module("faster_whisper")
+        // Reuse cached probe_ai_runtime() instead of spawning extra Python subprocesses
+        let probe = probe_ai_runtime();
+        let py = probe
+            .python_bin
+            .filter(|_| probe.has_whisper)
             .ok_or("Whisper no está instalado en el servidor.")?;
         let ffmpeg = find_ffmpeg().ok_or("FFmpeg no está instalado.")?;
         let cache = cache_dir();
@@ -93,7 +99,7 @@ pub async fn generate_auto_subtitles_batch(
         let mut early_errors: Vec<WhisperClipResult> = Vec::new();
 
         let vocal_model_path = find_vocal_model()
-            .filter(|_| find_python_for_module("onnxruntime").is_some())
+            .filter(|_| probe.has_onnxruntime)
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
         let use_vocal_sep = !vocal_model_path.is_empty();
@@ -105,6 +111,17 @@ pub async fn generate_auto_subtitles_batch(
                     let _ = fs::remove_file(w);
                 }
                 return Err("Transcripción cancelada.".to_string());
+            }
+            if cl.source_duration > MAX_WHISPER_CLIP_SECS {
+                early_errors.push(WhisperClipResult {
+                    id: cl.id.clone(),
+                    cues: Vec::new(),
+                    error: Some(format!(
+                        "El clip dura {:.0} s (máx. {:.0} s por clip para transcripción automática). Divide el clip en tramos más cortos.",
+                        cl.source_duration, MAX_WHISPER_CLIP_SECS
+                    )),
+                });
+                continue;
             }
             let pct = ((ci as f64 / total_clips.max(1) as f64) * 5.0).round() as u8;
             emit_sub_progress(
@@ -207,11 +224,7 @@ pub async fn generate_auto_subtitles_batch(
 
         let lang_arg = if language == "auto" { "" } else { language.as_str() };
         let mw = max_words.unwrap_or(0).to_string();
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .max(2)
-            .to_string();
+        let threads = cpu_thread_count().max(1).to_string();
 
         tracing::info!(
             model = BEST_WHISPER_MODEL,
@@ -237,7 +250,7 @@ pub async fn generate_auto_subtitles_batch(
         );
 
         let py_script = r#"
-import json, os, re, subprocess, sys, time, wave
+import gc, json, os, re, subprocess, sys, time, wave
 import numpy as np
 sys.stdout.reconfigure(encoding="utf-8")
 sys.stderr.reconfigure(encoding="utf-8")
@@ -313,69 +326,106 @@ def istft_np(spec, n_fft, hop, length):
     pad = n_fft // 2
     return y[pad:pad+length]
 
-def separate_vocals_mdx(stereo_44k, sess, on_step=None, n_fft=7680, hop=1024, dim_f=3072, dim_t=256, overlap=0.10):
-    orig_len = stereo_44k.shape[1]
+def separate_vocals_mdx_file(wav_path, sess, ffmpeg_bin, on_step=None, n_fft=7680, hop=1024, dim_f=3072, dim_t=256, overlap=0.10):
+    """Streams a stereo 44.1 kHz WAV in overlapping windows so peak RAM stays small even for long clips."""
     chunk_samples = hop * (dim_t - 1)
     step = max(1, int(chunk_samples * (1.0 - overlap)))
     n_bins = n_fft // 2 + 1
-    out = np.zeros_like(stereo_44k, dtype=np.float32)
-    weight = np.zeros(orig_len, dtype=np.float32)
     fade = np.hanning(chunk_samples).astype(np.float32)
     inp_name = sess.get_inputs()[0].name
     out_name = sess.get_outputs()[0].name
 
-    starts = list(range(0, max(1, orig_len - chunk_samples + step), step))
-    total_steps = len(starts)
-    t0 = time.time()
-    if on_step is not None:
-        on_step(0, total_steps, None)
-    for step_idx, st in enumerate(starts):
-        en = st + chunk_samples
-        if en > orig_len:
-            seg = np.pad(stereo_44k[:, st:orig_len], ((0, 0), (0, en - orig_len)))
-            valid_len = orig_len - st
-        else:
-            seg = stereo_44k[:, st:en]
-            valid_len = chunk_samples
-        sL = stft_np(seg[0], n_fft, hop)[:dim_f, :dim_t]
-        sR = stft_np(seg[1], n_fft, hop)[:dim_f, :dim_t]
-        if sL.shape[1] < dim_t:
-            p = dim_t - sL.shape[1]
-            sL = np.pad(sL, ((0, 0), (0, p)))
-            sR = np.pad(sR, ((0, 0), (0, p)))
-        x = np.stack([sL.real, sL.imag, sR.real, sR.imag], axis=0).astype(np.float32)[None, ...]
-        pred = sess.run([out_name], {inp_name: x})[0][0]
-        pL = np.zeros((n_bins, dim_t), dtype=np.complex64)
-        pR = np.zeros((n_bins, dim_t), dtype=np.complex64)
-        pL[:dim_f, :] = pred[0] + 1j * pred[1]
-        pR[:dim_f, :] = pred[2] + 1j * pred[3]
-        yL = istft_np(pL, n_fft, hop, chunk_samples)
-        yR = istft_np(pR, n_fft, hop, chunk_samples)
-        out[0, st:st+valid_len] += yL[:valid_len] * fade[:valid_len]
-        out[1, st:st+valid_len] += yR[:valid_len] * fade[:valid_len]
-        weight[st:st+valid_len] += fade[:valid_len]
+    with wave.open(wav_path, "rb") as wf:
+        orig_len = wf.getnframes()
+        starts = list(range(0, max(1, orig_len - chunk_samples + step), step))
+        total_steps = len(starts)
+        t0 = time.time()
         if on_step is not None:
-            elapsed = time.time() - t0
-            done = step_idx + 1
-            eta_sep = (elapsed / done) * (total_steps - done) if done > 0 else None
-            on_step(done, total_steps, eta_sep)
-    m = weight > 1e-6
-    out[:, m] /= weight[m]
-    return ((out[0] + out[1]) * 0.5).astype(np.float32)
+            on_step(0, total_steps, None)
 
-def resample_hq_to_16k(mono_44k, ffmpeg_bin):
-    proc = subprocess.run(
-        [
-            ffmpeg_bin, "-v", "error",
-            "-f", "f32le", "-ar", "44100", "-ac", "1", "-i", "pipe:0",
-            "-ar", "16000", "-ac", "1", "-f", "f32le", "pipe:1",
-        ],
-        input=mono_44k.astype(np.float32).tobytes(),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=True,
-    )
-    return np.frombuffer(proc.stdout, dtype=np.float32).copy()
+        tail_samples = chunk_samples - step
+        prev_tail_y = np.zeros(tail_samples, dtype=np.float32)
+        prev_tail_w = np.zeros(tail_samples, dtype=np.float32)
+        ff = subprocess.Popen(
+            [
+                ffmpeg_bin, "-v", "error",
+                "-f", "f32le", "-ar", "44100", "-ac", "1", "-i", "pipe:0",
+                "-ar", "16000", "-ac", "1", "-f", "f32le", "pipe:1",
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        import threading
+        out_chunks = []
+        def _drain_stdout():
+            while True:
+                b = ff.stdout.read(65536)
+                if not b:
+                    break
+                out_chunks.append(b)
+        reader = threading.Thread(target=_drain_stdout, daemon=True)
+        reader.start()
+
+        try:
+            for step_idx, st in enumerate(starts):
+                wf.setpos(min(st, orig_len))
+                raw = wf.readframes(chunk_samples)
+                arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+                if arr.size == 0:
+                    break
+                seg2 = arr.reshape(-1, 2).T
+                valid_len = seg2.shape[1]
+                if valid_len < chunk_samples:
+                    seg2 = np.pad(seg2, ((0, 0), (0, chunk_samples - valid_len)))
+                sL = stft_np(seg2[0], n_fft, hop)[:dim_f, :dim_t]
+                sR = stft_np(seg2[1], n_fft, hop)[:dim_f, :dim_t]
+                if sL.shape[1] < dim_t:
+                    p = dim_t - sL.shape[1]
+                    sL = np.pad(sL, ((0, 0), (0, p)))
+                    sR = np.pad(sR, ((0, 0), (0, p)))
+                x = np.stack([sL.real, sL.imag, sR.real, sR.imag], axis=0).astype(np.float32)[None, ...]
+                pred = sess.run([out_name], {inp_name: x})[0][0]
+                pL = np.zeros((n_bins, dim_t), dtype=np.complex64)
+                pR = np.zeros((n_bins, dim_t), dtype=np.complex64)
+                pL[:dim_f, :] = pred[0] + 1j * pred[1]
+                pR[:dim_f, :] = pred[2] + 1j * pred[3]
+                yL = istft_np(pL, n_fft, hop, chunk_samples)
+                yR = istft_np(pR, n_fft, hop, chunk_samples)
+                ym = ((yL + yR) * 0.5) * fade
+                wm = fade.copy()
+                if step_idx > 0 and tail_samples > 0:
+                    ov = min(tail_samples, valid_len)
+                    ym[:ov] += prev_tail_y[:ov]
+                    wm[:ov] += prev_tail_w[:ov]
+                emit_len = min(step, valid_len) if step_idx < total_steps - 1 else valid_len
+                if emit_len > 0:
+                    blk = ym[:emit_len].copy()
+                    mask = wm[:emit_len] > 1e-6
+                    blk[mask] /= wm[:emit_len][mask]
+                    ff.stdin.write(blk.astype(np.float32).tobytes())
+                if tail_samples > 0:
+                    prev_tail_y = ym[step:step+tail_samples].copy()
+                    prev_tail_w = wm[step:step+tail_samples].copy()
+                    if prev_tail_y.shape[0] < tail_samples:
+                        pad_n = tail_samples - prev_tail_y.shape[0]
+                        prev_tail_y = np.pad(prev_tail_y, (0, pad_n))
+                        prev_tail_w = np.pad(prev_tail_w, (0, pad_n))
+                if on_step is not None:
+                    elapsed = time.time() - t0
+                    done = step_idx + 1
+                    eta_sep = (elapsed / done) * (total_steps - done) if done > 0 else None
+                    on_step(done, total_steps, eta_sep)
+        finally:
+            if ff.stdin:
+                ff.stdin.close()
+            reader.join(timeout=120)
+            rc = ff.wait()
+            stderr_b = ff.stderr.read() if ff.stderr else b""
+        if rc != 0:
+            raise RuntimeError(f"FFmpeg resample falló: {stderr_b.decode('utf-8', 'ignore').strip()}")
+        raw_out = b"".join(out_chunks)
+        return np.frombuffer(raw_out, dtype=np.float32).copy()
 
 def sanitize_word(word_obj, max_sec, offset=0.0):
     wt = (word_obj.word or "").strip()
@@ -440,21 +490,51 @@ manifest_path, model_size, lang, max_words, vocal_model, ffmpeg_bin = (
 with open(manifest_path, "r", encoding="utf-8") as f:
     items = json.load(f)
 
-threads = max(2, int(os.environ.get("DORY_WHISPER_THREADS", os.cpu_count() or 4)))
+threads = max(1, int(os.environ.get("DORY_WHISPER_THREADS", os.cpu_count() or 2)))
 model_dir = os.environ.get("DORY_WHISPER_CACHE", "/data/cache/whisper")
 os.makedirs(model_dir, exist_ok=True)
 n_items = max(1, len(items))
 
-vocal_sess = None
-if vocal_model and os.path.isfile(vocal_model):
+# Phase 1: Run vocal separation across clips FIRST and free the ONNX session
+# BEFORE loading WhisperModel so Kim_Vocal_2 and large-v3-turbo never coexist in RAM!
+prepared_audio = {}
+prep_errors = {}
+use_vocal_cfg = bool(vocal_model and os.path.isfile(vocal_model))
+if use_vocal_cfg:
     emit_prog("loading", "Cargando separador vocal…", 7, 1, n_items, "Kim Vocal 2 ONNX")
     import onnxruntime as ort
     so = ort.SessionOptions()
     so.intra_op_num_threads = threads
     so.inter_op_num_threads = 1
     vocal_sess = ort.InferenceSession(vocal_model, sess_options=so, providers=["CPUExecutionProvider"])
+    for item_idx, item in enumerate(items):
+        cid = item["id"]
+        clip_num = item_idx + 1
+        base_pct = 8.0 + (item_idx / n_items) * 44.0
+        span_pct = 44.0 / n_items
+        try:
+            with wave.open(item["wav"], "rb") as wf:
+                ch = wf.getnchannels()
+                sr = wf.getframerate()
+                n_frames = wf.getnframes()
+            if ch == 2 and sr == 44100:
+                def on_sep_step(done, total, eta_sep):
+                    frac = done / max(1, total)
+                    pct = base_pct + frac * span_pct
+                    detail = f"Ventana {done}/{total}" if done > 0 else f"0/{total} ventanas"
+                    emit_prog("vocal_sep", "Limpiando música y ruido…", pct, clip_num, n_items, detail=detail, step_cur=done, step_tot=total, eta_sec=eta_sep)
+                t_sep = time.time()
+                prepared_audio[cid] = (separate_vocals_mdx_file(item["wav"], vocal_sess, ffmpeg_bin, on_step=on_sep_step), 0.28)
+                sys.stderr.write(f"[dory-whisper] vocal_sep clip={cid} elapsed={time.time()-t_sep:.1f}s\n")
+            else:
+                data, sr, ch = load_pcm16_wav(item["wav"])
+                prepared_audio[cid] = (data if ch == 1 else data.mean(axis=0).astype(np.float32), 0.18)
+        except Exception as exc:
+            prep_errors[cid] = str(exc)
+    del vocal_sess
+    gc.collect()
 
-emit_prog("loading", "Cargando Whisper Large v3 Turbo…", 9, 1, n_items, "Preparando transcripción")
+emit_prog("loading", "Cargando Whisper Large v3 Turbo…", 54 if use_vocal_cfg else 9, 1, n_items, "Preparando transcripción")
 model = WhisperModel(
     model_size,
     device="cpu",
@@ -469,43 +549,19 @@ total_cues_global = 0
 for item_idx, item in enumerate(items):
     cid = item["id"]
     clip_num = item_idx + 1
-    base_pct = 10.0 + (item_idx / n_items) * 88.0
-    span_pct = 88.0 / n_items
+    if cid in prep_errors:
+        results.append({"id": cid, "cues": [], "error": prep_errors[cid]})
+        continue
+    start_floor = 55.0 if use_vocal_cfg else 10.0
+    base_pct = start_floor + (item_idx / n_items) * (98.0 - start_floor)
+    span_pct = (98.0 - start_floor) / n_items
     try:
-        data, sr, ch = load_pcm16_wav(item["wav"])
-        has_sep = vocal_sess is not None and ch == 2 and sr == 44100
-        if has_sep:
-            dur_est = max(1.0, data.shape[1] / float(sr))
-            est_asr_tail = max(6.0, dur_est * 0.65)
-            sep_start, sep_end = base_pct, base_pct + span_pct * 0.56
-            vad_start, vad_end = sep_end, base_pct + span_pct * 0.61
+        if cid in prepared_audio:
+            audio, vad_th = prepared_audio.pop(cid)
+            vad_start, vad_end = base_pct, base_pct + span_pct * 0.10
             asr_start, asr_end = vad_end, base_pct + span_pct * 0.99
-
-            def on_sep_step(done, total, eta_sep):
-                frac = done / max(1, total)
-                pct = sep_start + frac * (sep_end - sep_start)
-                eta_tot = (eta_sep + est_asr_tail) if eta_sep is not None else None
-                detail = f"Ventana {done}/{total}" if done > 0 else f"0/{total} ventanas"
-                emit_prog(
-                    "vocal_sep",
-                    "Limpiando música y ruido…",
-                    pct,
-                    clip_num,
-                    n_items,
-                    detail=detail,
-                    step_cur=done,
-                    step_tot=total,
-                    cues_found=total_cues_global,
-                    eta_sec=eta_tot,
-                )
-
-            t_sep = time.time()
-            voc_44k = separate_vocals_mdx(data, vocal_sess, on_step=on_sep_step)
-            emit_prog("vad", "Optimizando audio para voz…", sep_end, clip_num, n_items, "Resample 16 kHz", cues_found=total_cues_global, eta_sec=est_asr_tail)
-            audio = resample_hq_to_16k(voc_44k, ffmpeg_bin)
-            vad_th = 0.28
-            sys.stderr.write(f"[dory-whisper] vocal_sep clip={cid} elapsed={time.time()-t_sep:.1f}s\n")
         else:
+            data, sr, ch = load_pcm16_wav(item["wav"])
             vad_start, vad_end = base_pct, base_pct + span_pct * 0.08
             asr_start, asr_end = vad_end, base_pct + span_pct * 0.99
             audio = data if ch == 1 else data.mean(axis=0).astype(np.float32)

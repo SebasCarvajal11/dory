@@ -171,7 +171,9 @@ pub async fn generate_preview_proxy(path: String) -> Result<String, String> {
             return Ok(out_path.to_string_lossy().to_string());
         }
         let ffmpeg = find_ffmpeg_bin().ok_or("FFmpeg no está instalado.")?;
-        let _guard = crate::core::exec::try_acquire_heavy_job("Creando copia ligera")?;
+        // Use the dedicated lightweight proxy pool instead of the global HEAVY_JOB mutex
+        // so generating proxies never blocks exports, Whisper, or other heavy work.
+        let _guard = crate::core::exec::try_acquire_proxy_slot()?;
         let hw = crate::core::hw_caps::hw_caps(&ffmpeg);
         let enc_args: Vec<&str> = if hw.has_h264_nvenc {
             vec!["-c:v", "h264_nvenc", "-preset", "p1", "-rc", "vbr", "-cq", "30", "-b:v", "0"]
@@ -210,22 +212,13 @@ pub async fn generate_preview_proxy(path: String) -> Result<String, String> {
                 .stderr(Stdio::null())
                 .spawn()
                 .map_err(|e| format!("Error creando copia ligera: {e}"))?;
-            if !set_active_pid(child.id()) {
-                let _ = child.wait();
-                return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Cancelado").to_string());
-            }
             let st = child.wait().map_err(|e| format!("Error creando copia ligera: {e}"))?;
-            clear_active_pid();
             Ok(st)
         };
         let mut status = run_proxy(&enc_args)?;
-        if used_hw && !is_cancelled() && (!status.success() || !tmp_path.exists()) {
+        if used_hw && (!status.success() || !tmp_path.exists()) {
             let _ = fs::remove_file(&tmp_path);
             status = run_proxy(&["-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-sc_threshold", "0"])?;
-        }
-        if is_cancelled() {
-            let _ = fs::remove_file(&tmp_path);
-            return Err("Creación de copia ligera cancelada.".to_string());
         }
         if !status.success() || !tmp_path.exists() {
             let _ = fs::remove_file(&tmp_path);
@@ -606,23 +599,21 @@ pub async fn extract_freeze_frame(path: String, time_sec: f64) -> Result<String,
     .map_err(|e| e.to_string())?
 }
 
-pub async fn save_voiceover_file(bytes: Vec<u8>, ext: String) -> Result<String, String> {
+/// Saves a streamed voiceover file (already written to disk) by transcoding it to AAC `.m4a`.
+pub async fn save_voiceover_from_path(raw_path: PathBuf) -> Result<String, String> {
     crate::core::session::spawn_blocking_in_session(move || {
-        if bytes.len() < 64 {
+        let len = fs::metadata(&raw_path).map(|m| m.len()).unwrap_or(0);
+        if len < 64 {
+            let _ = fs::remove_file(&raw_path);
             return Err("La grabación de voz está vacía.".to_string());
         }
-        let safe_ext = match ext.as_str() {
-            "m4a" | "mp4" | "ogg" | "wav" | "aac" | "webm" => ext.as_str(),
-            _ => "webm",
-        };
-        let cache_dir = studio_cache_root();
         let media_dir = studio_media_subdir("voiceovers");
         let stamp = unique_stamp();
-        let raw_path = cache_dir.join(format!("voice_{stamp}.{safe_ext}"));
         let out_path = unique_output_path(&media_dir, &format!("voiceover_{stamp}"), "m4a");
-        fs::write(&raw_path, &bytes).map_err(|e| format!("No se pudo guardar audio temporal: {e}"))?;
-
-        let ffmpeg = find_ffmpeg_bin().ok_or("FFmpeg no está instalado.")?;
+        let ffmpeg = find_ffmpeg_bin().ok_or_else(|| {
+            let _ = fs::remove_file(&raw_path);
+            "FFmpeg no está instalado.".to_string()
+        })?;
         let raw_str = raw_path.to_string_lossy().to_string();
         let out_str = out_path.to_string_lossy().to_string();
         let status = silent_command(&ffmpeg)

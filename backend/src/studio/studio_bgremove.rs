@@ -1,4 +1,6 @@
+use std::collections::HashSet;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::Stdio;
 
@@ -6,15 +8,16 @@ use serde::Serialize;
 
 use crate::core::exec::{low_priority_command, silent_command, try_acquire_heavy_job};
 use crate::core::ffmpeg_bin::{find_ffmpeg, find_ffprobe};
+use crate::core::hw_caps::cpu_thread_count;
 use crate::core::job_control::{
-    clear_active_pid, is_cancelled, set_active_pid, studio_media_subdir, unique_output_path,
-    unique_stamp,
+    clear_active_pid, is_cancelled, set_active_pid, studio_media_subdir, unique_stamp,
 };
-use crate::core::python_runtime::{
-    find_onnx_model, find_python_for_modules, find_python_for_opencv_haar,
-};
+use crate::core::python_runtime::{find_onnx_model, probe_ai_runtime};
+use crate::core::sha256::{sha256_bytes_hex, sha256_file_hex};
+use crate::state::emit_event;
 
 const MAX_BG_VIDEO_SECS: f64 = 90.0;
+const BG_PROG_MARKER: &str = "DORY_BG_PROG:";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,6 +25,54 @@ pub struct BgRemoveResult {
     pub mask_path: String,
     pub mode_used: String,
     pub is_image: bool,
+    #[serde(default)]
+    pub cached: bool,
+}
+
+fn emit_bg_progress(percent: u8, label: &str) {
+    emit_event(
+        "dory-bg-progress",
+        serde_json::json!({
+            "percent": percent.min(100),
+            "label": label,
+        }),
+    );
+}
+
+fn compute_mask_cache_key(path: &str, is_image: bool, source_start: f64, source_duration: f64, mode_used: &str) -> Option<String> {
+    let file_hash = sha256_file_hex(Path::new(path)).ok()?;
+    let ss_ms = (source_start.max(0.0) * 1000.0).round() as u64;
+    let dur_ms = (source_duration.max(0.0) * 1000.0).round() as u64;
+    let key_src = format!("{file_hash}|img={is_image}|mode={mode_used}|ss={ss_ms}|dur={dur_ms}");
+    let full = sha256_bytes_hex(key_src.as_bytes());
+    Some(full[..20].to_string())
+}
+
+/// Removes orphaned mask files from the session's `assets/bg_masks/` folder
+/// that are not referenced by `keep_paths`.
+pub fn cleanup_orphan_bg_masks(keep_paths: &[String]) -> u32 {
+    let out_dir = studio_media_subdir("bg_masks");
+    let keep: HashSet<String> = keep_paths
+        .iter()
+        .filter_map(|p| Path::new(p).file_name().and_then(|n| n.to_str()).map(|s| s.to_string()))
+        .collect();
+    let Ok(entries) = fs::read_dir(&out_dir) else {
+        return 0;
+    };
+    let mut removed = 0u32;
+    for e in entries.filter_map(Result::ok) {
+        let p = e.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !keep.contains(fname) && fs::remove_file(&p).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 fn probe_display_dims(path: &str) -> Option<(u32, u32)> {
@@ -92,22 +143,14 @@ fn remove_bg_sync(
     if !Path::new(path).exists() {
         return Err("El archivo no existe.".to_string());
     }
+    // Reuse cached probe_ai_runtime() instead of spawning extra Python subprocesses
+    let probe = probe_ai_runtime();
     let model_path = find_onnx_model();
-    let (py, use_onnx) = if model_path.is_some() {
-        if let Some(ort_py) = find_python_for_modules(&["onnxruntime", "cv2", "numpy"]) {
-            (ort_py, true)
-        } else if let Some(cv_py) = find_python_for_opencv_haar() {
-            (cv_py, false)
-        } else {
-            return Err("Python/OpenCV no está disponible en el servidor.".to_string());
-        }
-    } else {
-        (
-            find_python_for_opencv_haar()
-                .ok_or("Python/OpenCV no está disponible en el servidor.")?,
-            false,
-        )
-    };
+    let use_onnx = model_path.is_some() && probe.has_onnxruntime && probe.has_opencv_haar;
+    let py = probe
+        .python_bin
+        .filter(|_| probe.has_opencv_haar)
+        .ok_or("Python/OpenCV no está disponible en el servidor.")?;
     let model_arg = if use_onnx {
         model_path
             .as_ref()
@@ -117,13 +160,28 @@ fn remove_bg_sync(
         String::new()
     };
     let mode_used = if use_onnx { "onnx-u2net" } else { "portrait-grabcut" };
+    let ort_threads = cpu_thread_count().max(1);
 
-    let stamp = unique_stamp();
     let out_dir = studio_media_subdir("bg_masks");
+    let ext = if is_image { "png" } else { "mp4" };
+    let cache_key = compute_mask_cache_key(path, is_image, source_start, source_duration, mode_used)
+        .unwrap_or_else(unique_stamp);
+    let cached_path = out_dir.join(format!("{}_{cache_key}.{ext}", if is_image { "cutout" } else { "mask" }));
+    if cached_path.is_file() && fs::metadata(&cached_path).map(|m| m.len() > 256).unwrap_or(false) {
+        emit_bg_progress(100, "Recorte recuperado de caché");
+        return Ok(BgRemoveResult {
+            mask_path: cached_path.to_string_lossy().to_string(),
+            mode_used: mode_used.to_string(),
+            is_image,
+            cached: true,
+        });
+    }
+    let tmp_out = out_dir.join(format!(".tmp_{}_{}.{ext}", cache_key, unique_stamp()));
 
     if is_image {
-        let out_png = unique_output_path(&out_dir, &format!("cutout_{stamp}"), "png");
+        let out_png = tmp_out.clone();
         let out_str = out_png.to_string_lossy().to_string();
+        emit_bg_progress(15, "Recortando fondo de la imagen…");
         let py_script = r#"
 import sys, os
 import cv2
@@ -139,7 +197,7 @@ h, w = img.shape[:2]
 if model_path and os.path.exists(model_path):
     import onnxruntime as ort
     so = ort.SessionOptions()
-    so.intra_op_num_threads = max(1, (os.cpu_count() or 2) // 2)
+    so.intra_op_num_threads = max(1, int(os.environ.get("DORY_ORT_THREADS", "1")))
     so.inter_op_num_threads = 1
     sess = ort.InferenceSession(model_path, sess_options=so, providers=["CPUExecutionProvider"])
     inp_name = sess.get_inputs()[0].name
@@ -185,6 +243,7 @@ encoded.tofile(dst)
 "#;
         let mut child = low_priority_command(&py.to_string_lossy())
             .env("PYTHONIOENCODING", "utf-8")
+            .env("DORY_ORT_THREADS", ort_threads.to_string())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .args(["-c", py_script, path, &out_str, &model_arg])
@@ -210,10 +269,14 @@ encoded.tofile(dst)
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
+        let _ = fs::remove_file(&cached_path);
+        fs::rename(&out_png, &cached_path).map_err(|e| format!("Error guardando recorte: {e}"))?;
+        emit_bg_progress(100, "Recorte completado");
         return Ok(BgRemoveResult {
-            mask_path: out_str,
+            mask_path: cached_path.to_string_lossy().to_string(),
             mode_used: mode_used.to_string(),
             is_image: true,
+            cached: false,
         });
     }
 
@@ -225,12 +288,13 @@ encoded.tofile(dst)
     }
 
     let ffmpeg = find_ffmpeg().ok_or("FFmpeg no está instalado.")?;
-    let out_mask = unique_output_path(&out_dir, &format!("mask_{stamp}"), "mp4");
+    let out_mask = tmp_out;
     let (disp_w, disp_h) = probe_display_dims(path).unwrap_or((0, 0));
     let out_str = out_mask.to_string_lossy().to_string();
     let safe_dur = source_duration.max(0.5);
+    emit_bg_progress(5, "Iniciando recorte de fondo…");
     let py_script = r#"
-import math, sys, os, subprocess
+import math, sys, os, subprocess, threading
 import cv2
 import numpy as np
 
@@ -253,6 +317,7 @@ scale = min(1.0, 320.0 / max(1, orig_w))
 mw = max(64, int(orig_w * scale) // 2 * 2)
 mh = max(64, int(orig_h * scale) // 2 * 2)
 frame_bytes = mw * mh * 3
+total_frames = max(1, int(round(dur * fps)))
 
 use_onnx = bool(model_path and os.path.exists(model_path))
 sess = None
@@ -260,7 +325,7 @@ inp_name = None
 if use_onnx:
     import onnxruntime as ort
     so = ort.SessionOptions()
-    so.intra_op_num_threads = max(1, (os.cpu_count() or 2) // 2)
+    so.intra_op_num_threads = max(1, int(os.environ.get("DORY_ORT_THREADS", "1")))
     so.inter_op_num_threads = 1
     sess = ort.InferenceSession(model_path, sess_options=so, providers=["CPUExecutionProvider"])
     inp_name = sess.get_inputs()[0].name
@@ -282,9 +347,29 @@ enc_cmd = [
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", dst
 ]
 
-dec = subprocess.Popen(dec_cmd, stdout=subprocess.PIPE)
-enc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE)
+dec = subprocess.Popen(dec_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+enc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+
+dec_err_chunks = []
+enc_err_chunks = []
+def _drain(pipe, bag):
+    try:
+        while True:
+            b = pipe.read(4096)
+            if not b:
+                break
+            if len(bag) < 16:
+                bag.append(b)
+    except Exception:
+        pass
+t_dec = threading.Thread(target=_drain, args=(dec.stderr, dec_err_chunks), daemon=True)
+t_enc = threading.Thread(target=_drain, args=(enc.stderr, enc_err_chunks), daemon=True)
+t_dec.start()
+t_enc.start()
+
 prev_alpha = None
+done_frames = 0
+last_pct = -1
 try:
     while True:
         raw = dec.stdout.read(frame_bytes)
@@ -311,20 +396,31 @@ try:
             alpha = cv2.addWeighted(alpha, 0.72, prev_alpha, 0.28, 0)
         prev_alpha = alpha
         enc.stdin.write(alpha.tobytes())
+        done_frames += 1
+        pct = min(98, int((done_frames / total_frames) * 95) + 3)
+        if pct >= last_pct + 4:
+            last_pct = pct
+            sys.stderr.write(f"DORY_BG_PROG:{pct}|Procesando fotograma {done_frames}/{total_frames}\n")
+            sys.stderr.flush()
 finally:
     if dec.stdout: dec.stdout.close()
     if enc.stdin: enc.stdin.close()
     dec_rc = dec.wait()
     enc_rc = enc.wait()
+    t_dec.join(timeout=5)
+    t_enc.join(timeout=5)
 if dec_rc != 0:
-    raise RuntimeError(f"FFmpeg decode falló (código {dec_rc})")
+    msg = b"".join(dec_err_chunks).decode("utf-8", "ignore").strip()
+    raise RuntimeError(f"FFmpeg decode falló (código {dec_rc}): {msg}")
 if enc_rc != 0:
-    raise RuntimeError(f"FFmpeg encode falló (código {enc_rc})")
+    msg = b"".join(enc_err_chunks).decode("utf-8", "ignore").strip()
+    raise RuntimeError(f"FFmpeg encode falló (código {enc_rc}): {msg}")
 "#;
 
     let mut child = low_priority_command(&py.to_string_lossy())
         .env("PYTHONIOENCODING", "utf-8")
-        .stdout(Stdio::piped())
+        .env("DORY_ORT_THREADS", ort_threads.to_string())
+        .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .args([
             "-c", py_script, path, &out_str, &ffmpeg,
@@ -341,24 +437,41 @@ if enc_rc != 0:
         let _ = fs::remove_file(&out_mask);
         return Err("Recorte de fondo cancelado.".to_string());
     }
-    let out = child
-        .wait_with_output()
+    let mut err_lines: Vec<String> = Vec::new();
+    if let Some(se) = child.stderr.take() {
+        for line in BufReader::new(se).lines().map_while(Result::ok) {
+            if let Some(rest) = line.strip_prefix(BG_PROG_MARKER) {
+                let mut parts = rest.splitn(2, '|');
+                let pct = parts.next().and_then(|s| s.parse::<u8>().ok()).unwrap_or(0);
+                let label = parts.next().unwrap_or("Procesando recorte…");
+                emit_bg_progress(pct, label);
+            } else if !line.trim().is_empty() {
+                err_lines.push(line);
+            }
+        }
+    }
+    let status = child
+        .wait()
         .map_err(|e| format!("Error ejecutando recorte de video: {e}"))?;
     clear_active_pid();
     if is_cancelled() {
         let _ = fs::remove_file(&out_mask);
         return Err("Recorte de fondo cancelado.".to_string());
     }
-    if !out.status.success() || !out_mask.exists() {
+    if !status.success() || !out_mask.exists() {
         let _ = fs::remove_file(&out_mask);
         return Err(format!(
             "No se pudo quitar el fondo del video: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            err_lines.join("\n").trim()
         ));
     }
+    let _ = fs::remove_file(&cached_path);
+    fs::rename(&out_mask, &cached_path).map_err(|e| format!("Error guardando máscara de fondo: {e}"))?;
+    emit_bg_progress(100, "Recorte de fondo listo");
     Ok(BgRemoveResult {
-        mask_path: out_str,
+        mask_path: cached_path.to_string_lossy().to_string(),
         mode_used: mode_used.to_string(),
         is_image: false,
+        cached: false,
     })
 }

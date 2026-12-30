@@ -124,7 +124,7 @@ fn push_audio_mix_graph(
         }
         achain.push_str(&format!(",adelay={delay_ms}:all=1,aformat=sample_fmts=fltp:sample_rates={target_sr}:channel_layouts=stereo"));
         fc.push(format!("{achain}[{lbl}]"));
-        let is_sfx = c.kind == "audio" && c.name.starts_with("SFX ·");
+        let is_sfx = c.is_sfx_clip();
         if is_sfx {
             sfx_labels.push(format!("[{lbl}]"));
         } else if c.kind == "audio" && !c.is_voice {
@@ -244,7 +244,10 @@ fn measure_loudnorm_pass1(
         .stderr(Stdio::piped())
         .spawn()
         .ok()?;
-    set_active_pid(child.id());
+    if !set_active_pid(child.id()) {
+        let _ = child.wait();
+        return None;
+    }
     let stderr_text = child.stderr.take().map(|err| {
         let mut buf = String::new();
         for line in BufReader::new(err).lines().map_while(Result::ok) {
@@ -728,6 +731,53 @@ fn export_studio_sync(
     })
 }
 
+fn estimate_export_bytes(p: &StudioProject, mode: StudioExportMode, dur_secs: f64, w: u32, h: u32, fps: f64) -> u64 {
+    let opts = p.export_options.clone().unwrap_or_default();
+    let d = dur_secs.max(0.5);
+    match mode {
+        StudioExportMode::Thumbnail(_) => 4 * 1024 * 1024,
+        StudioExportMode::AudioWav => ((d * 48_000.0 * 2.0 * 3.0) as u64).max(2 * 1024 * 1024),
+        StudioExportMode::AudioFlac => ((d * 900_000.0 / 8.0) as u64).max(2 * 1024 * 1024),
+        StudioExportMode::AudioMp3 | StudioExportMode::AudioM4a => {
+            let kbps = opts.audio_export_bitrate_kbps.unwrap_or(256).clamp(128, 320) as f64;
+            ((d * kbps * 1000.0 / 8.0) as u64).max(1024 * 1024)
+        }
+        StudioExportMode::Gif => {
+            let gd = d.min(20.0);
+            ((gd * 1_500_000.0) as u64).max(2 * 1024 * 1024)
+        }
+        StudioExportMode::Mp4 => {
+            if p.quality == "whatsapp" {
+                let cap_mb = opts.max_size_mb.filter(|v| v.is_finite() && *v >= 2.0).unwrap_or(16.0);
+                return ((cap_mb * 1.15) * 1024.0 * 1024.0) as u64;
+            }
+            let px_factor = (w as f64 * h as f64) / (1920.0 * 1080.0);
+            let fps_factor = (fps / 30.0).clamp(0.75, 2.2);
+            let base_kbps = if let Some(manual) = opts.video_bitrate_kbps.filter(|&v| v >= 200) {
+                manual as f64
+            } else {
+                let q_kbps: f64 = match p.quality.as_str() {
+                    "master" => 22_000.0,
+                    "higher" => 14_000.0,
+                    "high" | "original" => 9_500.0,
+                    "compact" => 2_400.0,
+                    _ => 4_800.0,
+                };
+                q_kbps * px_factor * fps_factor
+            };
+            let codec_mult = match opts.codec.as_str() {
+                "prores" => 10.0,
+                "av1" => 0.65,
+                "hevc" => 0.75,
+                _ => 1.0,
+            };
+            let est = (d * ((base_kbps * codec_mult + 256.0) * 1000.0 / 8.0)) as u64;
+            // Add small safety headroom, clamped so short clips still check >= 8 MB
+            est.saturating_add(4 * 1024 * 1024).max(8 * 1024 * 1024)
+        }
+    }
+}
+
 fn export_studio_with_progress(
     p: StudioProject,
     mode: StudioExportMode,
@@ -739,10 +789,6 @@ fn export_studio_with_progress(
         StudioExportMode::Thumbnail(_) => "captura de miniatura",
         StudioExportMode::Mp4 => "exportación de video",
     })?;
-    if let Some(sid) = crate::core::session::current_sid() {
-        crate::core::session::check_storage_budget(&sid, 16 * 1024 * 1024)
-            .map_err(|(_, msg)| msg)?;
-    }
     let opts = p.export_options.clone().unwrap_or_default();
     let ffmpeg = find_ffmpeg_bin().ok_or("FFmpeg no está instalado.")?;
     let hidden_tracks: HashMap<&str, bool> = p.tracks.iter().map(|t| (t.id.as_str(), t.hidden)).collect();
@@ -871,6 +917,11 @@ fn export_studio_with_progress(
         }
         _ => target_dims(&p.aspect, &p.resolution, first_v1_dims),
     };
+    if let Some(sid) = crate::core::session::current_sid() {
+        let est_bytes = estimate_export_bytes(&p, mode, out_dur, w, h, fps_f64);
+        crate::core::session::check_storage_budget(&sid, est_bytes)
+            .map_err(|(_, msg)| msg)?;
+    }
     let is_upscaling = first_v1_dims.is_some_and(|(ow, oh)| w > ow + 16 || h > oh + 16);
 
     // Refuse to silently drop missing clips during export — fail clearly so users notice!
@@ -1901,54 +1952,157 @@ fn export_studio_with_progress(
         }
     }
 
+    let use_two_pass_whatsapp = matches!(mode, StudioExportMode::Mp4)
+        && p.quality == "whatsapp"
+        && opts.two_pass_whatsapp == Some(true)
+        && _enc_name == "libx264";
+    let mut passlog_prefix: Option<PathBuf> = None;
+
+    if use_two_pass_whatsapp {
+        let log_base = studio_cache_dir().join(format!("ffmpeg2pass-{stamp}"));
+        temp_files.push(PathBuf::from(format!("{}-0.log", log_base.display())));
+        temp_files.push(PathBuf::from(format!("{}-0.log.mbtree", log_base.display())));
+        passlog_prefix = Some(log_base);
+    }
+
     if is_cancelled() {
         return Err("Exportación cancelada.".to_string());
     }
 
-    let mut child = low_priority_command(&ffmpeg)
-        .args(&args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Error iniciando FFmpeg: {e}"))?;
-    if !set_active_pid(child.id()) {
-        let _ = child.wait();
-        let _ = fs::remove_file(&out_path);
-        on_progress(0u32);
-        return Err("Exportación cancelada.".to_string());
-    }
-
-    let stderr_handle = child.stderr.take().map(|err| {
-        std::thread::spawn(move || {
-            let mut lines: std::collections::VecDeque<String> = std::collections::VecDeque::with_capacity(25);
-            for line in BufReader::new(err).lines().map_while(Result::ok) {
-                if lines.len() >= 25 { lines.pop_front(); }
-                lines.push_back(line);
-            }
-            lines.into_iter().collect::<Vec<_>>().join("\n")
-        })
-    });
-
-    if let Some(stdout) = child.stdout.take() {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if is_cancelled() { break; }
-            if let Some(val) = line.strip_prefix("out_time_ms=") {
-                if let Ok(us) = val.trim().parse::<f64>() {
-                    let raw = ((us / 1_000_000.0) / out_dur).clamp(0.0, 1.0);
-                    let pct = if ran_loudnorm_pass1 {
-                        (12.0 + raw * 87.0).clamp(12.0, 99.0).round() as u32
-                    } else {
-                        (raw * 99.0).clamp(0.0, 99.0).round() as u32
-                    };
-                    on_progress(pct);
+    let run_ffmpeg_pass = |pass_args: &[String], pct_start: f64, pct_end: f64| -> Result<(std::process::ExitStatus, String), String> {
+        let mut child = low_priority_command(&ffmpeg)
+            .args(pass_args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Error iniciando FFmpeg: {e}"))?;
+        if !set_active_pid(child.id()) {
+            let _ = child.wait();
+            return Err("Exportación cancelada.".to_string());
+        }
+        let stderr_handle = child.stderr.take().map(|err| {
+            std::thread::spawn(move || {
+                let mut lines: std::collections::VecDeque<String> = std::collections::VecDeque::with_capacity(25);
+                for line in BufReader::new(err).lines().map_while(Result::ok) {
+                    if lines.len() >= 25 { lines.pop_front(); }
+                    lines.push_back(line);
+                }
+                lines.into_iter().collect::<Vec<_>>().join("\n")
+            })
+        });
+        if let Some(stdout) = child.stdout.take() {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if is_cancelled() { break; }
+                if let Some(val) = line.strip_prefix("out_time_ms=") {
+                    if let Ok(us) = val.trim().parse::<f64>() {
+                        let raw = ((us / 1_000_000.0) / out_dur).clamp(0.0, 1.0);
+                        let pct = (pct_start + raw * (pct_end - pct_start)).clamp(0.0, 99.0).round() as u32;
+                        on_progress(pct);
+                    }
                 }
             }
         }
-    }
+        let status = child.wait().map_err(|e| e.to_string())?;
+        clear_active_pid();
+        let stderr_log = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+        Ok((status, stderr_log))
+    };
 
-    let status = child.wait().map_err(|e| e.to_string())?;
-    clear_active_pid();
-    let stderr_log = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    let (status, stderr_log) = if let Some(ref log_base) = passlog_prefix {
+        // Real 2-pass libx264 encode: pass 1 measures frame complexity to `/dev/null` (no audio),
+        // pass 2 encodes final MP4 hitting the target WhatsApp/Discord/Email size accurately.
+        let p1_start = if ran_loudnorm_pass1 { 12.0 } else { 0.0 };
+        let p1_end = 48.0;
+        let p2_end = 99.0;
+        let log_str = log_base.to_string_lossy().to_string();
+        let null_sink = if cfg!(windows) { "NUL" } else { "/dev/null" };
+
+        let mut p1_args = args.clone();
+        // Replace final output path + append pass 1 flags before sink
+        p1_args.pop();
+        // Strip audio codec/map flags for fast pass 1 video analysis
+        let mut cleaned_p1: Vec<String> = Vec::with_capacity(p1_args.len() + 6);
+        let mut skip_next = false;
+        let mut idx = 0usize;
+        while idx < p1_args.len() {
+            if skip_next {
+                skip_next = false;
+                idx += 1;
+                continue;
+            }
+            let cur = &p1_args[idx];
+            if (cur == "-map" && p1_args.get(idx + 1).is_some_and(|n| n == "[aout]"))
+                || matches!(cur.as_str(), "-c:a" | "-b:a" | "-ar" | "-movflags")
+            {
+                skip_next = true;
+                idx += 1;
+                continue;
+            }
+            if cur == "-filter_complex" {
+                cleaned_p1.push(cur.clone());
+                if let Some(fg) = p1_args.get(idx + 1) {
+                    if fg.contains("[aout]") {
+                        cleaned_p1.push(format!("{fg};[aout]anullsink"));
+                    } else {
+                        cleaned_p1.push(fg.clone());
+                    }
+                    skip_next = true;
+                    idx += 1;
+                    continue;
+                }
+            }
+            cleaned_p1.push(cur.clone());
+            idx += 1;
+        }
+        cleaned_p1.extend([
+            "-an".into(),
+            "-pass".into(), "1".into(),
+            "-passlogfile".into(), log_str.clone(),
+            "-f".into(), "mp4".into(),
+            null_sink.into(),
+        ]);
+
+        let (st1, err1) = match run_ffmpeg_pass(&cleaned_p1, p1_start, p1_end) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = fs::remove_file(&out_path);
+                on_progress(0u32);
+                return Err(e);
+            }
+        };
+        if is_cancelled() {
+            let _ = fs::remove_file(&out_path);
+            on_progress(0u32);
+            return Err("Exportación cancelada.".to_string());
+        }
+        if !st1.success() {
+            let _ = fs::remove_file(&out_path);
+            let detail = err1.lines().last().unwrap_or("Error desconocido").trim();
+            return Err(format!("Error en pasada 1 de exportación: {detail}"));
+        }
+
+        let mut p2_args = args;
+        let out_arg = p2_args.pop().unwrap_or_else(|| out_path.to_string_lossy().to_string());
+        p2_args.extend(["-pass".into(), "2".into(), "-passlogfile".into(), log_str, out_arg]);
+        match run_ffmpeg_pass(&p2_args, p1_end, p2_end) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = fs::remove_file(&out_path);
+                on_progress(0u32);
+                return Err(e);
+            }
+        }
+    } else {
+        let p_start = if ran_loudnorm_pass1 { 12.0 } else { 0.0 };
+        match run_ffmpeg_pass(&args, p_start, 99.0) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = fs::remove_file(&out_path);
+                on_progress(0u32);
+                return Err(e);
+            }
+        }
+    };
     if is_cancelled() {
         let _ = fs::remove_file(&out_path);
         on_progress(0u32);
@@ -2036,6 +2190,8 @@ mod tests {
             muted: false,
             has_embedded_audio: kind == "video",
             is_voice: kind == "video",
+            is_sfx: false,
+            audio_role: None,
             scale: 1.0,
             pos_x: 50.0,
             pos_y: 50.0,

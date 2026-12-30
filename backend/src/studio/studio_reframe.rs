@@ -3,11 +3,57 @@ use std::process::Stdio;
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::exec::{low_priority_command, try_acquire_heavy_job};
+use crate::core::exec::{low_priority_command, silent_command, try_acquire_heavy_job};
+use crate::core::ffmpeg_bin::find_ffprobe;
 use crate::core::job_control::{clear_active_pid, is_cancelled, set_active_pid};
-use crate::core::python_runtime::find_python_for_opencv_haar;
+use crate::core::python_runtime::probe_ai_runtime;
 
 const REFRAME_MARKER: &str = "DORY_REFRAME_JSON:";
+
+/// Reads the container display rotation (degrees CW, 0/90/180/270) from ffprobe metadata
+/// (`side_data_list[].rotation` or `tags.rotate`). OpenCV ignores some mobile rotation tags.
+fn probe_video_rotation(path: &str) -> i32 {
+    let Some(ffprobe) = find_ffprobe() else { return 0 };
+    let Ok(out) = silent_command(&ffprobe)
+        .args([
+            "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream_side_data=rotation:stream_tags=rotate",
+            "-of", "json", path,
+        ])
+        .output()
+    else {
+        return 0;
+    };
+    if !out.status.success() {
+        return 0;
+    }
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+        return 0;
+    };
+    let Some(st) = val.get("streams").and_then(|v| v.as_array()).and_then(|a| a.first()) else {
+        return 0;
+    };
+    let tag_rot = st
+        .get("tags")
+        .and_then(|t| t.get("rotate"))
+        .and_then(|v| {
+            v.as_str()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .or_else(|| v.as_i64().map(|n| n as i32))
+        })
+        .unwrap_or(0);
+    if tag_rot != 0 {
+        return tag_rot.rem_euclid(360);
+    }
+    if let Some(arr) = st.get("side_data_list").and_then(|v| v.as_array()) {
+        for sd in arr {
+            if let Some(r) = sd.get("rotation").and_then(|v| v.as_f64()) {
+                return (-r.round() as i32).rem_euclid(360);
+            }
+        }
+    }
+    0
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,8 +137,13 @@ fn auto_reframe_sync(
         return Err("El video no existe.".to_string());
     }
     let _job = try_acquire_heavy_job("seguimiento de rostro")?;
-    let py = find_python_for_opencv_haar()
+    let probe = probe_ai_runtime();
+    let py = probe
+        .python_bin
+        .filter(|_| probe.has_opencv_haar)
         .ok_or("OpenCV con soporte de detección de rostros no está disponible en el servidor.")?;
+    let probed_rot = probe_video_rotation(path);
+    let effective_rot = ((rotation as i32) + probed_rot).rem_euclid(360) as u32;
     let safe_start = if source_start.is_finite() { source_start.max(0.0) } else { 0.0 };
     let safe_dur = if source_duration.is_finite() { source_duration.max(0.5) } else { 0.5 };
     let safe_speed = if speed.is_finite() { speed.clamp(0.5, 2.0) } else { 1.0 };
@@ -108,6 +159,8 @@ rot, flip_h = int(sys.argv[9]) % 360, sys.argv[10] == "1"
 cap = cv2.VideoCapture(path)
 if not cap.isOpened():
     raise RuntimeError("No se pudo abrir el video con OpenCV")
+if hasattr(cv2, "CAP_PROP_ORIENTATION_AUTO"):
+    cap.set(cv2.CAP_PROP_ORIENTATION_AUTO, 0)
 
 hc = cv2.data.haarcascades
 frontal = cv2.CascadeClassifier(os.path.join(hc, "haarcascade_frontalface_default.xml"))
@@ -203,22 +256,27 @@ if not found_any or not samples:
     sys.exit(0)
 
 alpha = 0.25
+deadzone = 2.2
 sx, sy = samples[0][1], samples[0][2]
 smoothed = []
 for ts, fx, fy in samples:
-    sx = alpha * fx + (1.0 - alpha) * sx
-    sy = alpha * fy + (1.0 - alpha) * sy
+    dx = fx - sx
+    dy = fy - sy
+    if (dx * dx + dy * dy) ** 0.5 >= deadzone:
+        sx = alpha * fx + (1.0 - alpha) * sx
+        sy = alpha * fy + (1.0 - alpha) * sy
     smoothed.append((round(ts, 2), round(sx, 1), round(sy, 1)))
 
 out = [smoothed[0]]
 for pt in smoothed[1:-1]:
-    if abs(pt[1] - out[-1][1]) >= 1.1 or abs(pt[2] - out[-1][2]) >= 1.1:
+    if abs(pt[1] - out[-1][1]) >= 1.6 or abs(pt[2] - out[-1][2]) >= 1.6:
         out.append(pt)
 if len(smoothed) > 1:
     out.append(smoothed[-1])
-if len(out) > 24:
-    step = (len(out) - 1) / 23.0
-    out = [out[round(i * step)] for i in range(24)]
+max_pts = min(64, max(24, int(round(dur_s / 3.0))))
+if len(out) > max_pts:
+    step = (len(out) - 1) / float(max_pts - 1)
+    out = [out[round(i * step)] for i in range(max_pts)]
 
 payload = [
     {
@@ -248,7 +306,7 @@ print("DORY_REFRAME_JSON:" + json.dumps(payload))
             &format!("{:.4}", crop_y.clamp(0.0, 0.9)),
             &format!("{:.4}", crop_w.clamp(0.08, 1.0)),
             &format!("{:.4}", crop_h.clamp(0.08, 1.0)),
-            &(rotation % 360).to_string(),
+            &effective_rot.to_string(),
             if flip_h { "1" } else { "0" },
         ])
         .spawn()
