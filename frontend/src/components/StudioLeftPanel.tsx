@@ -25,7 +25,6 @@ import {
   Trash2,
   Type,
   Upload,
-  Video,
   Volume2,
   X,
 } from "lucide-react";
@@ -72,7 +71,6 @@ interface StudioLeftPanelProps {
   mobileSheet?: boolean;
   onTabChange: (t: StudioLeftTab) => void;
   onAddMedia: (kind: "video" | "overlay" | "image" | "audio" | "text") => void;
-  onOpenRecorder?: () => void;
   onApplyRecipe?: (recipe: "tiktok" | "class" | "meme" | "clean-audio") => void;
   onImportFavorite?: (path: string, kind: "video" | "image" | "audio") => void;
   onAddTextPreset: (preset: GraphicTextPreset) => void;
@@ -379,14 +377,6 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                 <Music className="w-3.5 h-3.5 text-[#34d399] mb-1" />
                 <div className="text-[11.5px] font-medium text-white">Audio / Música</div>
               </button>
-              {p.onOpenRecorder && (
-                <button type="button" onClick={p.onOpenRecorder} className="col-span-2 px-2.5 py-2 rounded-[8px] border border-[var(--accent-border)] bg-[var(--accent-soft)] hover:brightness-110 text-left cursor-pointer transition flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-2 text-[11.5px] font-medium text-white">
-                    <Video className="w-3.5 h-3.5 text-[var(--accent)]" /> Grabar pantalla o cámara
-                  </span>
-                  <span className="text-[10px] text-[var(--studio-text-secondary)]">Dory</span>
-                </button>
-              )}
             </div>
 
             {p.onApplyRecipe && (

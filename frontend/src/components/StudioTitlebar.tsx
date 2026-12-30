@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ChevronDown, Download, FilePlus2, FolderOpen, Keyboard, Minus, PanelLeft, PanelRight, Save, Square, X } from "lucide-react";
+import { ChevronDown, Download, FilePlus2, FolderOpen, Keyboard, PanelLeft, PanelRight, Save, X } from "lucide-react";
 import { POPOVER_MOTION } from "../lib/motion";
 import { AuraMark } from "./ui/AuraMark";
 
@@ -27,10 +27,7 @@ interface StudioTitlebarProps {
   onOpenExportsFolder: () => void;
   onOpenShortcuts: () => void;
   onOpenExportModal: () => void;
-  onMinimize: () => void;
-  onToggleMaximize: () => void;
   onClose: () => void;
-  hideWindowControls?: boolean;
 }
 
 export function StudioTitlebar(p: StudioTitlebarProps) {
@@ -49,10 +46,10 @@ export function StudioTitlebar(p: StudioTitlebarProps) {
   }, [fileOpen]);
 
   return (
-    <header className="app-drag h-[46px] shrink-0 px-2.5 lg:px-3 flex items-center justify-between gap-2 border-b border-[var(--studio-border)] bg-[var(--studio-panel)] relative z-30">
+    <header className="h-[46px] shrink-0 px-2.5 lg:px-3 flex items-center justify-between gap-2 border-b border-[var(--studio-border)] bg-[var(--studio-panel)] relative z-30">
       <h1 className="sr-only">Dory Studio — Editor de video</h1>
-      <div className="app-no-drag flex items-center gap-1.5 lg:gap-2.5 min-w-0 flex-1">
-        <AuraMark variant="studio" />
+      <div className="flex items-center gap-1.5 lg:gap-2.5 min-w-0 flex-1">
+        <AuraMark />
         <span className="w-px h-4 bg-[var(--studio-border)] shrink-0" aria-hidden="true" />
         <div className="relative">
           <button
@@ -190,7 +187,7 @@ export function StudioTitlebar(p: StudioTitlebarProps) {
         )}
       </div>
 
-      <div className="app-no-drag flex items-center gap-1 lg:gap-1.5 shrink-0">
+      <div className="flex items-center gap-1 lg:gap-1.5 shrink-0">
         {p.isTablet && p.onToggleTabletDrawer && (
           <div className="flex items-center gap-1 mr-1">
             <button
@@ -245,30 +242,10 @@ export function StudioTitlebar(p: StudioTitlebarProps) {
           {p.busy === "export" || p.busy === "batch" ? `${p.exportPct}%` : p.hasRange ? "Exportar rango" : "Exportar"}
         </button>
         <span className="w-px h-4 bg-[var(--studio-border)] mx-0.5 lg:mx-1 shrink-0" aria-hidden="true" />
-        {!p.hideWindowControls && (
-          <>
-            <button
-              type="button"
-              aria-label="Minimizar ventana"
-              onClick={p.onMinimize}
-              className="w-8 h-8 lg:w-7 lg:h-7 rounded-[6px] flex items-center justify-center text-[var(--studio-text-secondary)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)] transition-colors cursor-pointer"
-            >
-              <Minus className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              aria-label="Maximizar o restaurar ventana"
-              onClick={p.onToggleMaximize}
-              className="w-8 h-8 lg:w-7 lg:h-7 rounded-[6px] flex items-center justify-center text-[var(--studio-text-secondary)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)] transition-colors cursor-pointer"
-            >
-              <Square className="w-2.5 h-2.5" />
-            </button>
-          </>
-        )}
         <button
           type="button"
-          aria-label={p.hideWindowControls ? "Volver al inicio" : "Cerrar Dory Studio"}
-          title={p.hideWindowControls ? "Volver al inicio" : "Cerrar Dory Studio"}
+          aria-label="Volver al inicio"
+          title="Volver al inicio"
           onClick={p.onClose}
           className="w-8 h-8 lg:w-7 lg:h-7 rounded-[6px] flex items-center justify-center text-[var(--studio-text-secondary)] hover:bg-[var(--danger-fill)] hover:text-white transition-colors cursor-pointer"
         >

@@ -60,7 +60,7 @@ export interface ActiveDragState {
   target: StudioDropTarget | null;
 }
 
-export function resolveDropTarget(clientX: number, clientY: number, altKey: boolean): StudioDropTarget | null {
+function resolveDropTarget(clientX: number, clientY: number, altKey: boolean): StudioDropTarget | null {
   const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
   if (!el) return null;
   const clipEl = el.closest<HTMLElement>("[data-clip-id]");

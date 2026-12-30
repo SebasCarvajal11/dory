@@ -171,10 +171,8 @@ export interface StudioLaunchIntent {
 
 export function EditorStudioWindow({
   launchIntent,
-  hideWindowControls = false,
 }: {
   launchIntent?: StudioLaunchIntent | null;
-  hideWindowControls?: boolean;
 } = {}) {
   const win = useMemo(() => getSafeWindow(), []);
   const toastTimerRef = useRef<number | null>(null);
@@ -291,7 +289,6 @@ export function EditorStudioWindow({
     count: number;
     editedCount: number;
   } | null>(null);
-  const allowCloseRef = useRef(false);
   // projectEpochRef is strictly monotonic for cancelling stale async tasks;
   // contentRevRef tracks content identity for O(1) dirty checks across undo/redo (no JSON.stringify).
   const projectEpochRef = useRef(0);
@@ -5051,7 +5048,6 @@ export function EditorStudioWindow({
       setConfirmCloseOpen(true);
       return;
     }
-    allowCloseRef.current = true;
     void win.close();
   }, [win]);
 
@@ -5060,7 +5056,6 @@ export function EditorStudioWindow({
     if (busyRef.current !== null) {
       await api.cancelHeavyJob().catch(() => {});
     }
-    allowCloseRef.current = true;
     void win.close();
   }, [win]);
 
@@ -5400,10 +5395,7 @@ export function EditorStudioWindow({
           onOpenExportsFolder={() => setExportsModalOpen(true)}
           onOpenShortcuts={() => setShortcutsModalOpen(true)}
           onOpenExportModal={() => setExportModalOpen(true)}
-          onMinimize={() => void win.minimize()}
-          onToggleMaximize={() => void win.toggleMaximize()}
           onClose={requestCloseStudio}
-          hideWindowControls={hideWindowControls}
         />
       )}
 

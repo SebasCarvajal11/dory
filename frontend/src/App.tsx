@@ -179,8 +179,6 @@ export function App() {
 
   useEffect(() => {
     registerHostWindowActions({
-      minimize: returnToHub,
-      toggleMaximize: () => {},
       close: returnToHub,
     });
   }, [returnToHub]);
@@ -217,7 +215,7 @@ export function App() {
                 </div>
               }
             >
-              <EditorStudioWindow launchIntent={launchIntent} hideWindowControls />
+              <EditorStudioWindow launchIntent={launchIntent} />
             </Suspense>
           </ErrorBoundary>
         </div>

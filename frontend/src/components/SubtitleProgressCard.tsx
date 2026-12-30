@@ -26,7 +26,7 @@ function stageRank(stage: string | undefined): number {
   }
 }
 
-export function formatDurationShort(sec: number): string {
+function formatDurationShort(sec: number): string {
   const s = Math.max(0, Math.round(sec));
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);

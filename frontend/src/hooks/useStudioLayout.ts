@@ -4,7 +4,7 @@ const LAYOUT_KEY = "aura_studio_layout_v1";
 const MIN_PREVIEW_W = 320;
 const MIN_SIDE_WIDTH = 230;
 
-export const DEFAULT_LAYOUT = {
+const DEFAULT_LAYOUT = {
   leftWidth: 280,
   rightWidth: 264,
   timelineHeight: 256,

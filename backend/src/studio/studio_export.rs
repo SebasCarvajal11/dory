@@ -2191,8 +2191,8 @@ mod tests {
             track_id: track_id.into(),
             kind: kind.into(),
             name: id.into(),
-            src: src.into(),
             text: String::new(),
+            src: src.into(),
             timeline_start: start,
             duration: dur,
             source_start: 0.0,
@@ -2203,9 +2203,6 @@ mod tests {
             source_video_bitrate_kbps: None,
             source_audio_bitrate_kbps: None,
             source_sample_rate: None,
-            source_channels: None,
-            source_video_codec: None,
-            source_audio_codec: None,
             source_pix_fmt: None,
             source_color_space: None,
             source_color_primaries: None,
@@ -2256,7 +2253,6 @@ mod tests {
             bg_mask_source_duration: None,
             color_adjust: None,
             stabilize: false,
-            fingerprint: None,
         }
     }
 
@@ -2279,11 +2275,11 @@ mod tests {
 
     fn base_tracks() -> Vec<StudioTrack> {
         vec![
-            StudioTrack { id: "v2".into(), kind: "video".into(), muted: false, solo: false, volume: 1.0, hidden: false },
-            StudioTrack { id: "v1".into(), kind: "video".into(), muted: false, solo: false, volume: 1.0, hidden: false },
-            StudioTrack { id: "a1".into(), kind: "audio".into(), muted: false, solo: false, volume: 1.0, hidden: false },
-            StudioTrack { id: "t1".into(), kind: "text".into(), muted: false, solo: false, volume: 1.0, hidden: false },
-            StudioTrack { id: "s1".into(), kind: "subtitle".into(), muted: false, solo: false, volume: 1.0, hidden: false },
+            StudioTrack { id: "v2".into(), muted: false, solo: false, volume: 1.0, hidden: false },
+            StudioTrack { id: "v1".into(), muted: false, solo: false, volume: 1.0, hidden: false },
+            StudioTrack { id: "a1".into(), muted: false, solo: false, volume: 1.0, hidden: false },
+            StudioTrack { id: "t1".into(), muted: false, solo: false, volume: 1.0, hidden: false },
+            StudioTrack { id: "s1".into(), muted: false, solo: false, volume: 1.0, hidden: false },
         ]
     }
 
@@ -2542,8 +2538,8 @@ mod tests {
         thumb_clip.transition_in = "dissolve".into();
         thumb_clip.transition_dur = 0.8;
         thumb_clip.keyframes = vec![
-            crate::core::studio_models::StudioKeyframe { id: "k1".into(), time: 0.0, prop: "opacity".into(), value: 0.2, easing: "linear".into() },
-            crate::core::studio_models::StudioKeyframe { id: "k2".into(), time: 2.0, prop: "opacity".into(), value: 1.0, easing: "linear".into() },
+            crate::core::studio_models::StudioKeyframe { time: 0.0, prop: "opacity".into(), value: 0.2, easing: "linear".into() },
+            crate::core::studio_models::StudioKeyframe { time: 2.0, prop: "opacity".into(), value: 1.0, easing: "linear".into() },
         ];
         let thumb_proj = base_project(&dir, base_tracks(), vec![thumb_clip]);
         let thumb_res = export_studio_with_progress(thumb_proj, StudioExportMode::Thumbnail(2.1), |_| {})
@@ -2646,10 +2642,10 @@ mod tests {
         mid.transition_in = "dissolve".into();
         mid.transition_dur = 1.0;
         mid.keyframes = vec![
-            crate::core::studio_models::StudioKeyframe { id: "k1".into(), time: 0.0, prop: "opacity".into(), value: 0.0, easing: "linear".into() },
-            crate::core::studio_models::StudioKeyframe { id: "k2".into(), time: 1.0, prop: "opacity".into(), value: 1.0, easing: "linear".into() },
-            crate::core::studio_models::StudioKeyframe { id: "k3".into(), time: 3.0, prop: "opacity".into(), value: 1.0, easing: "linear".into() },
-            crate::core::studio_models::StudioKeyframe { id: "k4".into(), time: 4.0, prop: "opacity".into(), value: 0.0, easing: "linear".into() },
+            crate::core::studio_models::StudioKeyframe { time: 0.0, prop: "opacity".into(), value: 0.0, easing: "linear".into() },
+            crate::core::studio_models::StudioKeyframe { time: 1.0, prop: "opacity".into(), value: 1.0, easing: "linear".into() },
+            crate::core::studio_models::StudioKeyframe { time: 3.0, prop: "opacity".into(), value: 1.0, easing: "linear".into() },
+            crate::core::studio_models::StudioKeyframe { time: 4.0, prop: "opacity".into(), value: 0.0, easing: "linear".into() },
         ];
         let mid_proj = base_project(&dir, base_tracks(), vec![mid]);
         let mid_thumb = export_studio_with_progress(mid_proj, StudioExportMode::Thumbnail(2.0), |_| {})

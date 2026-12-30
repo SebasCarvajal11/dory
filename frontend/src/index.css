@@ -168,43 +168,6 @@ textarea {
   font-variant-numeric: tabular-nums;
 }
 
-/* ==========================================================================
-   DORY macOS-Inspired Wallpapers (Pure CSS — Instant, Zero CDN)
-   ========================================================================== */
-
-.dory-wall-ocean {
-  background:
-    radial-gradient(65% 58% at 18% 22%, rgba(56, 189, 248, 0.42) 0%, transparent 62%),
-    radial-gradient(60% 55% at 84% 26%, rgba(37, 99, 235, 0.48) 0%, transparent 65%),
-    radial-gradient(75% 60% at 52% 90%, rgba(14, 165, 233, 0.34) 0%, transparent 62%),
-    radial-gradient(45% 42% at 72% 70%, rgba(16, 185, 129, 0.24) 0%, transparent 64%),
-    linear-gradient(155deg, #061326 0%, #0b2447 46%, #07192f 100%);
-}
-
-.dory-wall-forest {
-  background:
-    radial-gradient(62% 54% at 20% 24%, rgba(52, 211, 153, 0.36) 0%, transparent 62%),
-    radial-gradient(58% 54% at 82% 20%, rgba(20, 184, 166, 0.38) 0%, transparent 64%),
-    radial-gradient(70% 58% at 54% 92%, rgba(250, 204, 21, 0.14) 0%, transparent 62%),
-    linear-gradient(160deg, #051c1b 0%, #0a2e2c 48%, #071a1c 100%);
-}
-
-.dory-wall-sunset {
-  background:
-    radial-gradient(64% 58% at 18% 20%, rgba(251, 146, 60, 0.46) 0%, transparent 60%),
-    radial-gradient(58% 56% at 84% 28%, rgba(244, 63, 94, 0.44) 0%, transparent 62%),
-    radial-gradient(70% 60% at 50% 94%, rgba(245, 158, 11, 0.22) 0%, transparent 65%),
-    linear-gradient(155deg, #1b0e1e 0%, #3b172c 48%, #160c1f 100%);
-}
-
-.dory-wall-graphite {
-  background:
-    radial-gradient(65% 58% at 22% 18%, rgba(148, 163, 184, 0.20) 0%, transparent 60%),
-    radial-gradient(56% 54% at 82% 26%, rgba(59, 130, 246, 0.18) 0%, transparent 62%),
-    radial-gradient(72% 58% at 50% 96%, rgba(30, 41, 59, 0.65) 0%, transparent 65%),
-    linear-gradient(160deg, #090b10 0%, #121722 52%, #0a0c12 100%);
-}
-
 .dory-window {
   background: rgba(17, 21, 30, 0.94);
   backdrop-filter: blur(28px) saturate(150%);

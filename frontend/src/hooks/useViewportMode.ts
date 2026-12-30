@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-export type ViewportMode = "mobile" | "tablet" | "desktop";
+type ViewportMode = "mobile" | "tablet" | "desktop";
 
 function getMode(): ViewportMode {
   if (typeof window === "undefined") return "desktop";

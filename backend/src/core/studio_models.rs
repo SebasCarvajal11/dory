@@ -5,9 +5,6 @@ use crate::core::models::WordTiming;
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioKeyframe {
-    #[allow(dead_code)]
-    #[serde(default)]
-    pub id: String,
     pub time: f64,
     pub prop: String,
     pub value: f64,
@@ -21,8 +18,6 @@ fn default_ease() -> String { "ease-in-out".to_string() }
 #[serde(rename_all = "camelCase")]
 pub struct StudioTrack {
     pub id: String,
-    #[allow(dead_code)]
-    pub kind: String,
     pub muted: bool,
     #[serde(default)]
     pub solo: bool,
@@ -56,12 +51,6 @@ fn default_true() -> bool { true }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioBlurRegion {
-    #[allow(dead_code)]
-    #[serde(default)]
-    pub id: String,
-    #[allow(dead_code)]
-    #[serde(default)]
-    pub label: String,
     #[serde(default = "default_blur_mode")]
     pub mode: String,
     #[serde(default = "default_rect_shape")]
@@ -116,9 +105,6 @@ pub struct StudioClipColor {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioChapter {
-    #[allow(dead_code)]
-    #[serde(default)]
-    pub id: String,
     pub time: f64,
     #[serde(default)]
     pub label: String,
@@ -171,25 +157,9 @@ fn default_bit_depth() -> u8 { 8 }
 fn default_audio_codec() -> String { "aac".to_string() }
 fn default_audio_bitrate() -> u32 { 256 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct StudioMediaFingerprint {
-    #[serde(default)]
-    pub original_name: Option<String>,
-    #[serde(default)]
-    pub size_bytes: Option<u64>,
-    #[serde(default)]
-    pub duration_sec: Option<f64>,
-    #[serde(default)]
-    pub width: Option<u32>,
-    #[serde(default)]
-    pub height: Option<u32>,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioClip {
-    #[allow(dead_code)]
     pub id: String,
     pub track_id: String,
     pub kind: String,
@@ -217,15 +187,6 @@ pub struct StudioClip {
     pub source_audio_bitrate_kbps: Option<u32>,
     #[serde(default)]
     pub source_sample_rate: Option<u32>,
-    #[allow(dead_code)]
-    #[serde(default)]
-    pub source_channels: Option<u32>,
-    #[allow(dead_code)]
-    #[serde(default)]
-    pub source_video_codec: Option<String>,
-    #[allow(dead_code)]
-    #[serde(default)]
-    pub source_audio_codec: Option<String>,
     #[serde(default)]
     pub source_pix_fmt: Option<String>,
     #[serde(default)]
@@ -267,7 +228,6 @@ pub struct StudioClip {
     #[serde(default)]
     pub font_weight: Option<u32>,
     #[serde(default)]
-    #[allow(dead_code)]
     pub text_align: Option<String>,
     #[serde(default)]
     pub bg_color: Option<String>,
@@ -327,9 +287,6 @@ pub struct StudioClip {
     pub color_adjust: Option<StudioClipColor>,
     #[serde(default)]
     pub stabilize: bool,
-    #[allow(dead_code)]
-    #[serde(default)]
-    pub fingerprint: Option<StudioMediaFingerprint>,
 }
 
 fn default_one() -> f64 { 1.0 }

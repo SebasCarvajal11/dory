@@ -1,18 +1,14 @@
 // Web bridge replacing Tauri window/event/file-protocol APIs.
 // Connects directly to DORY's Rust Axum backend via HTTP Range URLs & SSE.
 
-export type UnlistenFn = () => void;
-export type EventCallback<T> = (event: { payload: T }) => void;
+type UnlistenFn = () => void;
+type EventCallback<T> = (event: { payload: T }) => void;
 
-export interface SafeWindowHandle {
-  minimize: () => Promise<void>;
-  toggleMaximize: () => Promise<void>;
+interface SafeWindowHandle {
   close: () => Promise<void>;
 }
 
 interface HostWindowActions {
-  minimize?: () => void;
-  toggleMaximize?: () => void;
   close?: () => void;
 }
 
@@ -24,12 +20,6 @@ export function registerHostWindowActions(actions: HostWindowActions) {
 
 export function getSafeWindow(): SafeWindowHandle {
   return {
-    minimize: async () => {
-      hostWindowActions.minimize?.();
-    },
-    toggleMaximize: async () => {
-      hostWindowActions.toggleMaximize?.();
-    },
     close: async () => {
       hostWindowActions.close?.();
     },

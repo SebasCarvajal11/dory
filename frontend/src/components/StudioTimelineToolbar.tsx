@@ -25,7 +25,6 @@ import {
   Trash2,
   Undo2,
   Unlink2,
-  Video,
   Wand2,
   X,
 } from "lucide-react";
@@ -104,7 +103,6 @@ interface StudioTimelineToolbarProps {
   onOpenSlideshow?: () => void;
   onGenerateProxies?: () => void;
   onDetectScenes?: () => void;
-  onOpenRecorder?: () => void;
   onToggleVoiceover: () => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -726,14 +724,6 @@ export function StudioTimelineToolbar(p: StudioTimelineToolbarProps) {
                   <Scissors className="w-3.5 h-3.5 text-[var(--studio-text-muted)]" />
                   {p.busyScenes ? "Detectando escenas…" : "Dividir por escenas"}
                 </button>
-              )}
-              {p.onOpenRecorder && (
-                <>
-                  <div className="h-px bg-[var(--studio-border)] my-1" role="separator" />
-                  <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); p.onOpenRecorder?.(); }} className="px-2.5 py-1.5 rounded-[6px] hover:bg-[var(--studio-hover)] text-[12px] text-[var(--studio-text)] flex items-center gap-2 cursor-pointer text-left">
-                    <Video className="w-3.5 h-3.5 text-[var(--accent)]" /> Grabar pantalla / cámara
-                  </button>
-                </>
               )}
             </motion.div>
           </>

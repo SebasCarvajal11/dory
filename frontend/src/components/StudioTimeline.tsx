@@ -152,7 +152,6 @@ interface StudioTimelineProps {
   onOpenSlideshow?: () => void;
   onGenerateProxies?: () => void;
   onDetectScenes?: () => void;
-  onOpenRecorder?: () => void;
   isRecordingVoice: boolean;
   voiceCountdown?: number | null;
   onToggleVoiceover: () => void;
@@ -1192,7 +1191,6 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
         onOpenSlideshow={props.onOpenSlideshow}
         onGenerateProxies={props.onGenerateProxies}
         onDetectScenes={props.onDetectScenes}
-        onOpenRecorder={props.onOpenRecorder}
         onToggleVoiceover={props.onToggleVoiceover}
         onUndo={props.onUndo}
         onRedo={props.onRedo}
