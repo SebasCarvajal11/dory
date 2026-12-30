@@ -1443,9 +1443,14 @@ export function StudioInspector(p: StudioInspectorProps) {
               <Navigation className="w-3 h-3" /> Ir al inicio del texto
             </button>
             {c.kind === "subtitle" && (
-              <button type="button" disabled={Boolean((project.tracks.find((t) => t.id === "v1") ?? project.tracks.find((t) => t.kind === "video"))?.locked)} onClick={() => p.onCutSubClip(c.id)} className="w-full py-1.5 rounded-[6px] bg-[#ff6b6b]/12 hover:bg-[#ff6b6b]/22 disabled:opacity-35 disabled:cursor-not-allowed border border-[#ff6b6b]/35 text-[11px] text-[#ffb0b0] flex items-center justify-center gap-1.5 cursor-pointer">
-                <Scissors className="w-3 h-3" /> Cortar esta frase del video
-              </button>
+              <div className="flex flex-col gap-1">
+                <button type="button" disabled={Boolean((project.tracks.find((t) => t.id === "v1") ?? project.tracks.find((t) => t.kind === "video"))?.locked)} onClick={() => p.onCutSubClip(c.id)} className="w-full py-1.5 rounded-[6px] bg-[#ff6b6b]/12 hover:bg-[#ff6b6b]/22 disabled:opacity-35 disabled:cursor-not-allowed border border-[#ff6b6b]/35 text-[11px] text-[#ffb0b0] flex items-center justify-center gap-1.5 cursor-pointer">
+                  <Scissors className="w-3 h-3" /> Recortar este tramo del video
+                </button>
+                <span className="text-[10px] text-white/45 text-center leading-tight">
+                  Corta también la imagen y el audio de este momento. Para borrar solo el texto usa «Eliminar».
+                </span>
+              </div>
             )}
             {c.kind === "text" && (() => {
               const installedFonts = p.fonts && p.fonts.length > 0 ? p.fonts : ["Segoe UI", "Arial", "Impact"];
@@ -1530,13 +1535,15 @@ export function StudioInspector(p: StudioInspectorProps) {
         <button type="button" disabled={trackLocked} onClick={p.onDuplicateClip} className="w-full py-1.5 rounded-[7px] border border-white/12 bg-white/5 hover:bg-white/10 disabled:opacity-35 text-[11.5px] font-medium text-white/90 flex items-center justify-center gap-1.5 cursor-pointer">
           <Copy className="w-3.5 h-3.5" /> Duplicar clip
         </button>
-        <div className="grid grid-cols-2 gap-1.5">
+        <div className={c.kind === "subtitle" ? "grid grid-cols-1 gap-1.5" : "grid grid-cols-2 gap-1.5"}>
           <button type="button" disabled={trackLocked} onClick={p.onDeleteClip} className="py-1.5 rounded-[7px] border border-[#ff6b6b]/35 bg-[#ff6b6b]/10 hover:bg-[#ff6b6b]/20 disabled:opacity-35 text-[11px] font-medium text-[#ff8585] flex items-center justify-center gap-1 cursor-pointer">
-            <Trash2 className="w-3 h-3" /> Eliminar
+            <Trash2 className="w-3 h-3" /> {c.kind === "subtitle" ? "Eliminar subtítulo" : "Eliminar"}
           </button>
-          <button type="button" disabled={trackLocked} onClick={p.onRippleDelete} title="Eliminar y cerrar hueco (Shift+Supr)" className="py-1.5 rounded-[7px] border border-[#ff6b6b]/35 bg-[#ff6b6b]/10 hover:bg-[#ff6b6b]/20 disabled:opacity-35 text-[11px] font-medium text-[#ffb0b0] cursor-pointer">
-            Cerrar hueco
-          </button>
+          {c.kind !== "subtitle" && (
+            <button type="button" disabled={trackLocked} onClick={p.onRippleDelete} title="Eliminar y cerrar hueco (Shift+Supr)" className="py-1.5 rounded-[7px] border border-[#ff6b6b]/35 bg-[#ff6b6b]/10 hover:bg-[#ff6b6b]/20 disabled:opacity-35 text-[11px] font-medium text-[#ffb0b0] cursor-pointer">
+              Cerrar hueco
+            </button>
+          )}
         </div>
       </div>
     </aside>

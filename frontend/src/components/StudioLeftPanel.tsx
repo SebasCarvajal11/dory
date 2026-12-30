@@ -91,7 +91,6 @@ interface StudioLeftPanelProps {
   onAutoSubs: () => void;
   fillerCount: number;
   onRemoveFillers: () => void;
-  onCutSubClip: (clipId: string) => void;
   onUpdateSubText?: (clipId: string, nextText: string) => void;
   onDeleteSubLine?: (clipId: string) => void;
   onClearSubs?: (trackId?: string) => void;
@@ -1116,24 +1115,14 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                               <Pencil className="w-3 h-3" />
                             </button>
                           )}
-                          <button
-                            type="button"
-                            disabled={v1Locked}
-                            onClick={() => p.onCutSubClip(c.id)}
-                            aria-label="Cortar frase del video"
-                            title={v1LockHint ?? "Cortar esta frase del video"}
-                            className="p-1 rounded hover:bg-[#ff6b6b]/20 disabled:opacity-30 text-white/45 hover:text-[#ff8585] cursor-pointer shrink-0"
-                          >
-                            <Scissors className="w-3 h-3" />
-                          </button>
                           {p.onDeleteSubLine && (
                             <button
                               type="button"
                               disabled={rowLocked}
                               onClick={() => p.onDeleteSubLine?.(c.id)}
                               aria-label="Eliminar línea de subtítulo"
-                              title={rowLocked ? "Pista bloqueada" : "Eliminar solo esta línea"}
-                              className="p-1 rounded hover:bg-[#ff6b6b]/20 disabled:opacity-30 text-white/40 hover:text-[#ff8585] cursor-pointer shrink-0"
+                              title={rowLocked ? "Pista bloqueada" : "Eliminar solo este subtítulo (no recorta el video)"}
+                              className="p-1 rounded hover:bg-[#ff6b6b]/20 disabled:opacity-30 text-white/45 hover:text-[#ff8585] cursor-pointer shrink-0"
                             >
                               <Trash2 className="w-3 h-3" />
                             </button>

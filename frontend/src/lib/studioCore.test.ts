@@ -14,6 +14,7 @@ import {
   compactTrackGaps,
   resolvePrimaryVideoTrackId,
   rippleCutRanges,
+  rippleDeleteClipsDetailed,
   sliceSubtitleContent,
   splitClipAtTime,
 } from "./studioHelpers";
@@ -312,5 +313,19 @@ describe("spatial & reframe helpers", () => {
     const res = analyzeImageDataForAutoEnhance(data);
     expect(res.contrast).toBeLessThanOrEqual(1.06);
     expect(res.autoEnhanced).toBe(true);
+  });
+
+  it("rippleDeleteClipsDetailed never shifts later subtitles out of sync when deleting a subtitle", () => {
+    const clips = [
+      makeClip({ id: "v1a", trackId: "v1", timelineStart: 0, duration: 10 }),
+      makeClip({ id: "s1a", kind: "subtitle", trackId: "s1", timelineStart: 0, duration: 2, text: "Uno" }),
+      makeClip({ id: "s1b", kind: "subtitle", trackId: "s1", timelineStart: 2, duration: 2, text: "Dos" }),
+      makeClip({ id: "s1c", kind: "subtitle", trackId: "s1", timelineStart: 4, duration: 2, text: "Tres" }),
+    ];
+    const res = rippleDeleteClipsDetailed(clips, new Set(["s1a"]), new Set(), 0, "v1");
+    expect(res.clips.find((c) => c.id === "v1a")?.duration).toBe(10);
+    expect(res.clips.find((c) => c.id === "s1a")).toBeUndefined();
+    expect(res.clips.find((c) => c.id === "s1b")?.timelineStart).toBe(2);
+    expect(res.clips.find((c) => c.id === "s1c")?.timelineStart).toBe(4);
   });
 });

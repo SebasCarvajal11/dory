@@ -598,9 +598,11 @@ export function rippleDeleteClipsDetailed(
     return { clips: next, globalRanges: merged };
   }
 
-  // Secondary tracks collapse strictly within their own lane without shifting V1 or unrelated tracks
+  // Subtitles are anchored to spoken time: collapsing a subtitle lane would desync every
+  // later line from the video/audio. Leave surviving subtitles at their exact timestamps.
   const rangesByTrack = new Map<string, [number, number][]>();
   for (const r of removed) {
+    if (r.kind === "subtitle") continue;
     const list = rangesByTrack.get(r.trackId) ?? [];
     list.push([r.timelineStart, r.timelineStart + r.duration]);
     rangesByTrack.set(r.trackId, list);
@@ -611,6 +613,7 @@ export function rippleDeleteClipsDetailed(
   }
   const next = remaining.map((c) => {
     const cleaned = cleanDangling(c);
+    if (cleaned.kind === "subtitle") return cleaned;
     const laneRanges = mergedByTrack.get(c.trackId);
     if (!laneRanges || lockedTrackIds.has(c.trackId)) return cleaned;
     let shift = 0;

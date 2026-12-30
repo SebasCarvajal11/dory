@@ -1431,6 +1431,7 @@ export function EditorStudioWindow({
         if (nextPh !== undefined) setPlayhead(nextPh);
         notify("Eliminado, hueco cerrado y pistas sincronizadas.");
       } else {
+        const onlySubs = cur.clips.filter((x) => dropIds.has(x.id)).every((x) => x.kind === "subtitle");
         commitFn((c) => ({
           ...c,
           clips: rippleDeleteClipsDetailed(
@@ -1441,7 +1442,11 @@ export function EditorStudioWindow({
             primaryId
           ).clips,
         }));
-        notify("Eliminado y hueco cerrado en su pista.");
+        notify(
+          onlySubs
+            ? "Subtítulo eliminado (el video y las demás líneas siguen sincronizadas)."
+            : "Eliminado y hueco cerrado en su pista."
+        );
       }
     } else {
       commitFn((c) => ({ ...c, clips: cleanRemoved(c.clips) }));
@@ -2795,10 +2800,20 @@ export function EditorStudioWindow({
       return notify(`Desbloquea la pista de video (${trObj.label}) antes de cortar frases.`, "error");
     }
     const ranges: [number, number][] = [[sub.timelineStart, sub.timelineStart + sub.duration]];
-    commitFn((c) => applyRippleCut(c, ranges, primaryTrack, Math.max(0.025, autoCutMicroFade)));
-    setPlayhead(remapBoundForRanges(getPlayhead(), ranges));
+    let nextPh: number | undefined;
+    commitFn((c) => {
+      const r = applyRangesToProject(c, ranges, {
+        primaryTrackId: primaryTrack,
+        microFadeSec: Math.max(0.025, autoCutMicroFade),
+        playhead: getPlayhead(),
+        syncLinked: linkedMode,
+      });
+      nextPh = r.nextPlayhead;
+      return r.project;
+    });
+    if (nextPh !== undefined) setPlayhead(nextPh);
     if (selectedClipId === clipId) selectSingleClip(null);
-    notify("Frase cortada con transición suave.");
+    notify("Tramo recortado del video con transición suave (Ctrl+Z para deshacer).");
   };
 
   const runAutoCut = async () => {
@@ -5141,7 +5156,6 @@ export function EditorStudioWindow({
           onCompareColorChange={setCompareColor}
           onLangChange={setSubLang} onMaxWordsChange={setMaxWords}
           onAutoSubs={() => runAutoSubs()} fillerCount={fillerRanges.length} onRemoveFillers={removeFillers}
-          onCutSubClip={cutSubClipFromVideo}
           onUpdateSubText={(clipId, nextText) => {
             const trimmed = nextText.trim();
             if (!trimmed) {
