@@ -1013,7 +1013,6 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
   // Auto-follow playhead during playback so the user always sees where they are
   useEffect(() => {
     if (!props.playing) return;
-    let lastScrollTarget = -1;
     let wasPausedForUser = false;
     const follow = () => {
       const scroller = scrollRef.current;
@@ -1034,19 +1033,16 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
         metrics.maxScroll = maxScroll;
         metrics.scrollLeft = scrollLeft;
         metrics.measuredAt = now;
-        lastScrollTarget = scrollLeft;
         wasPausedForUser = false;
       } else if (wasPausedForUser) {
-        const scrollLeft = scroller.scrollLeft;
-        metrics.scrollLeft = scrollLeft;
-        lastScrollTarget = scrollLeft;
+        metrics.scrollLeft = scroller.scrollLeft;
         wasPausedForUser = false;
       }
       const { viewW, maxScroll } = metrics;
       if (viewW < 60 || maxScroll <= 1) return;
       const px = liveStateRef.current.pxPerSec;
       const phX = getPlayhead() * px;
-      const curLeft = lastScrollTarget >= 0 ? lastScrollTarget : metrics.scrollLeft;
+      const curLeft = metrics.scrollLeft;
 
       let nextLeft: number | null = null;
       if (liveStateRef.current.props.isMobile) {
@@ -1066,8 +1062,7 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
         }
       }
 
-      if (nextLeft !== null && Math.abs(nextLeft - lastScrollTarget) >= 1) {
-        lastScrollTarget = nextLeft;
+      if (nextLeft !== null && Math.abs(nextLeft - curLeft) >= 1) {
         metrics.scrollLeft = nextLeft;
         scroller.scrollLeft = nextLeft;
       }

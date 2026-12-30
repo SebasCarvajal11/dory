@@ -41,7 +41,7 @@ import { formatTimecode } from "../lib/editorPresets";
 import { formatBytes } from "../lib/format";
 import { formatUiError } from "../lib/formatError";
 import { notifyDesktop } from "../lib/notify";
-import { getPlayhead, readMasterClock, setPlayhead } from "../lib/playheadStore";
+import { clearPendingExternalSeek, getPendingExternalSeek, getPlayhead, readMasterClock, setPlayhead } from "../lib/playheadStore";
 import {
   computeDropTimeFromClientX,
   computePosPctFromClient,
@@ -344,12 +344,12 @@ export function EditorStudioWindow({
       setMissingPaths(new Set());
       return;
     }
+    const startEpoch = projectEpochRef.current;
     // Non-blocking discovery of already-generated preview proxies on disk (survives reloads)
     const videoPaths = Array.from(
       new Set(proj.clips.filter((c) => c.kind === "video" && c.src).map((c) => c.src))
     );
     if (videoPaths.length > 0) {
-      const startEpoch = projectEpochRef.current;
       void api
         .lookupPreviewProxies(videoPaths)
         .then((found) => {
@@ -372,7 +372,7 @@ export function EditorStudioWindow({
     }
     // /api/media/exists returns the paths that DO exist; invert to find missing ones
     const existing = await api.checkFilesExist(paths).catch(() => null);
-    if (!existing) return;
+    if (!existing || projectEpochRef.current !== startEpoch) return;
     const existingSet = new Set(existing);
     const missing = paths.filter((p) => !existingSet.has(p));
     setMissingPaths(new Set(missing));
@@ -969,6 +969,7 @@ export function EditorStudioWindow({
     if (!playing) {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       bufferingSinceRef.current = null;
+      clearPendingExternalSeek();
       setPlaybackRate(1);
       return;
     }
@@ -999,6 +1000,13 @@ export function EditorStudioWindow({
           }
           bufferingSinceRef.current = null;
           if (Number.isFinite(master.time) && master.time >= 0 && master.time <= totalDur + 0.25) {
+            const extSeek = getPendingExternalSeek();
+            if (extSeek && Math.abs(master.time - curPh) > 0.45 && now - extSeek.at < 1200) {
+              // Avoid snapping a recent user seek / loop wrap back to stale media currentTime
+              rafRef.current = requestAnimationFrame(tick);
+              return;
+            }
+            if (extSeek) clearPendingExternalSeek();
             next = master.time;
           }
         } else {
@@ -1020,7 +1028,7 @@ export function EditorStudioWindow({
         setPlaying(false);
         return;
       }
-      setPlayhead(Math.max(0, next));
+      setPlayhead(Math.max(0, next), true);
       rafRef.current = requestAnimationFrame(tick);
     };
     rafRef.current = requestAnimationFrame(tick);

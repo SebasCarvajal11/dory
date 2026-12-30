@@ -128,6 +128,14 @@ function shouldUseWebglFx(
   return false;
 }
 
+function clampSeekTarget(el: HTMLMediaElement, target: number): number {
+  const safe = Math.max(0, Number.isFinite(target) ? target : 0);
+  if (Number.isFinite(el.duration) && el.duration > 0) {
+    return Math.min(Math.max(0, el.duration - 0.01), safe);
+  }
+  return safe;
+}
+
 function UpcomingPreloadVideo({
   clip,
   proxySrc,
@@ -218,6 +226,7 @@ function SyncedVideo({
   const revTargetRef = useRef(0);
   const playingRef = useRef(playing);
   playingRef.current = playing;
+  const clipSyncPendingRef = useRef(false);
   const lastPausedBlurKeyRef = useRef("");
   const [webglFailed, setWebglFailed] = useState(false);
   const [mediaError, setMediaError] = useState(false);
@@ -257,6 +266,7 @@ function SyncedVideo({
   useEffect(() => {
     setMediaError(false);
     playCooldownUntilRef.current = 0;
+    lastPausedBlurKeyRef.current = "";
   }, [videoSrc]);
   // Reset seek cooldown on clip cut or play state toggle so jump cuts seek immediately
   useEffect(() => {
@@ -264,6 +274,12 @@ function SyncedVideo({
     revLastSeekAtRef.current = 0;
     playCooldownUntilRef.current = 0;
     revPlayCooldownUntilRef.current = 0;
+    const el = ref.current;
+    if (el && (Math.abs(el.currentTime - targetRef.current) > 0.25 || el.ended)) {
+      clipSyncPendingRef.current = true;
+    } else {
+      clipSyncPendingRef.current = false;
+    }
   }, [clip.id, playing]);
 
   useEffect(() => {
@@ -292,16 +308,25 @@ function SyncedVideo({
   useEffect(() => {
     const ra = revAudRef.current;
     if (!ra || !revAudioSrc) return;
-    const syncToLatest = () => {
-      if (ra.readyState >= 1 && !ra.seeking && Math.abs(ra.currentTime - revTargetRef.current) > 0.04) {
-        ra.currentTime = revTargetRef.current;
+    const onLoaded = () => {
+      const clamped = clampSeekTarget(ra, revTargetRef.current);
+      if (ra.readyState >= 1 && !ra.seeking && Math.abs(ra.currentTime - clamped) > 0.04) {
+        ra.currentTime = clamped;
       }
     };
-    ra.addEventListener("loadedmetadata", syncToLatest);
-    ra.addEventListener("seeked", syncToLatest);
+    const onSeeked = () => {
+      // Only catch up on seeked while paused to avoid infinite seek storms during playback
+      if (playingRef.current) return;
+      const clamped = clampSeekTarget(ra, revTargetRef.current);
+      if (ra.readyState >= 1 && !ra.seeking && Math.abs(ra.currentTime - clamped) > 0.04) {
+        ra.currentTime = clamped;
+      }
+    };
+    ra.addEventListener("loadedmetadata", onLoaded);
+    ra.addEventListener("seeked", onSeeked);
     return () => {
-      ra.removeEventListener("loadedmetadata", syncToLatest);
-      ra.removeEventListener("seeked", syncToLatest);
+      ra.removeEventListener("loadedmetadata", onLoaded);
+      ra.removeEventListener("seeked", onSeeked);
     };
   }, [revAudioSrc]);
 
@@ -343,7 +368,18 @@ function SyncedVideo({
     const hasAud = !muted && clip.hasEmbeddedAudio;
     const priority = clip.trackId === "v1" ? (hasAud ? 10 : 7) : (hasAud ? 6 : 4);
     return registerMasterClock(`vid-${clip.id}`, priority, () => {
+      if (clipSyncPendingRef.current) {
+        const clampedTarget = clampSeekTarget(el, targetRef.current);
+        if (!el.seeking && !el.ended && el.readyState >= 3 && Math.abs(el.currentTime - clampedTarget) <= 0.35) {
+          clipSyncPendingRef.current = false;
+        } else {
+          // Hold playhead until reused <video> finishes seeking into the new clip (even if el.ended was true on prior clip)
+          if (el.paused && performance.now() < playCooldownUntilRef.current) return null;
+          return { time: getPlayhead(), buffering: true };
+        }
+      }
       if (el.ended) return null;
+      if (el.paused && performance.now() < playCooldownUntilRef.current) return null;
       if (el.seeking || el.readyState < 3) {
         return { time: getPlayhead(), buffering: true };
       }
@@ -365,13 +401,19 @@ function SyncedVideo({
     const el = ref.current;
     if (!el || !videoSrc) return;
     const onLoaded = () => {
-      if (el.readyState >= 1 && !el.seeking && Math.abs(el.currentTime - targetRef.current) > 0.03) {
-        el.currentTime = targetRef.current;
+      const clamped = clampSeekTarget(el, targetRef.current);
+      if (el.readyState >= 1 && !el.seeking && Math.abs(el.currentTime - clamped) > 0.03) {
+        el.currentTime = clamped;
       }
     };
     const onSeeked = () => {
-      if (!playingRef.current && el.readyState >= 1 && Math.abs(el.currentTime - targetRef.current) > 0.04) {
-        el.currentTime = targetRef.current;
+      const clamped = clampSeekTarget(el, targetRef.current);
+      if (clipSyncPendingRef.current && !el.ended && Math.abs(el.currentTime - clamped) <= 0.35) {
+        clipSyncPendingRef.current = false;
+      }
+      if (playingRef.current) return;
+      if (el.readyState >= 1 && !el.seeking && Math.abs(el.currentTime - clamped) > 0.04) {
+        el.currentTime = clamped;
       }
     };
     el.addEventListener("loadedmetadata", onLoaded);
@@ -465,7 +507,7 @@ function SyncedVideo({
     const canvas = blurCanvasRef?.current;
     const vid = ref.current;
     if (!canvas || !vid || vid.readyState < 2 || vid.seeking) return;
-    const key = `${vid.currentTime.toFixed(3)}|${blurFilter || ""}|${clip.cropX}|${clip.cropY}|${clip.cropW}|${clip.cropH}`;
+    const key = `${videoSrc || ""}|${canvas.width}x${canvas.height}|${vid.currentTime.toFixed(3)}|${blurFilter || ""}|${clip.cropX}|${clip.cropY}|${clip.cropW}|${clip.cropH}`;
     if (key === lastPausedBlurKeyRef.current) return;
     lastPausedBlurKeyRef.current = key;
     const ctx = canvas.getContext("2d");
@@ -621,6 +663,8 @@ function SyncedAudio({
   const playInFlightRef = useRef(false);
   const playCooldownUntilRef = useRef(0);
   const targetRef = useRef(0);
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
   const revAudioSrc = useReversedAudioSrc(clip, clip.reversed && !muted);
   const local = Math.max(0, playhead - clip.timelineStart);
   const target = clip.reversed
@@ -668,6 +712,7 @@ function SyncedAudio({
     if (!el || !playing || clip.reversed || muted) return;
     return registerMasterClock(`aud-${clip.id}`, clip.isVoice ? 8 : 3, () => {
       if (el.ended) return null;
+      if (el.paused && performance.now() < playCooldownUntilRef.current) return null;
       if (el.seeking || el.readyState < 3) {
         return { time: getPlayhead(), buffering: true };
       }
@@ -687,16 +732,25 @@ function SyncedAudio({
   useEffect(() => {
     const el = ref.current;
     if (!el || !audioSrc) return;
-    const syncToLatest = () => {
-      if (el.readyState >= 1 && !el.seeking && Math.abs(el.currentTime - targetRef.current) > 0.04) {
-        el.currentTime = targetRef.current;
+    const onLoaded = () => {
+      const clamped = clampSeekTarget(el, targetRef.current);
+      if (el.readyState >= 1 && !el.seeking && Math.abs(el.currentTime - clamped) > 0.04) {
+        el.currentTime = clamped;
       }
     };
-    el.addEventListener("loadedmetadata", syncToLatest);
-    el.addEventListener("seeked", syncToLatest);
+    const onSeeked = () => {
+      // Only catch up on seeked while paused to avoid infinite seek storms during playback
+      if (playingRef.current) return;
+      const clamped = clampSeekTarget(el, targetRef.current);
+      if (el.readyState >= 1 && !el.seeking && Math.abs(el.currentTime - clamped) > 0.04) {
+        el.currentTime = clamped;
+      }
+    };
+    el.addEventListener("loadedmetadata", onLoaded);
+    el.addEventListener("seeked", onSeeked);
     return () => {
-      el.removeEventListener("loadedmetadata", syncToLatest);
-      el.removeEventListener("seeked", syncToLatest);
+      el.removeEventListener("loadedmetadata", onLoaded);
+      el.removeEventListener("seeked", onSeeked);
     };
   }, [audioSrc]);
 

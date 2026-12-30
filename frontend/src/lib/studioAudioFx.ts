@@ -191,16 +191,22 @@ function attachFullFxChain(g: MediaAudioGraph, ctx: AudioContext): FullFxChain {
 
   const hp = ctx.createBiquadFilter();
   hp.type = "highpass";
+  hp.frequency.value = 10;
   const eqLow = ctx.createBiquadFilter();
   eqLow.type = "peaking";
+  eqLow.gain.value = 0;
   const eqHigh = ctx.createBiquadFilter();
   eqHigh.type = "peaking";
+  eqHigh.gain.value = 0;
   const fxHp = ctx.createBiquadFilter();
   fxHp.type = "highpass";
+  fxHp.frequency.value = 10;
   const fxLp = ctx.createBiquadFilter();
   fxLp.type = "lowpass";
+  fxLp.frequency.value = 20000;
   const fxMid = ctx.createBiquadFilter();
   fxMid.type = "peaking";
+  fxMid.gain.value = 0;
   const pitchDry = ctx.createGain();
   pitchDry.gain.value = 1;
   const pitchWet = ctx.createGain();
@@ -212,6 +218,10 @@ function attachFullFxChain(g: MediaAudioGraph, ctx: AudioContext): FullFxChain {
   const pitchWinB = ctx.createGain();
   pitchWinB.gain.value = 0;
   const comp = ctx.createDynamicsCompressor();
+  comp.threshold.value = 0;
+  comp.ratio.value = 1;
+  comp.attack.value = 0.015;
+  comp.release.value = 0.18;
   const delay = ctx.createDelay(0.5);
   delay.delayTime.value = 0.18;
   const feedback = ctx.createGain();

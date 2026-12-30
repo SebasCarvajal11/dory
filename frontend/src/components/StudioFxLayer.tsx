@@ -56,6 +56,8 @@ export function StudioFxCanvas({
   const maskLastSeekAtRef = useRef(0);
   const maskPlayInFlightRef = useRef(false);
   const maskPlayCooldownUntilRef = useRef(0);
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
 
   const maskSrc = isVideoMask ? convertFileSrc(clip.bgMaskPath || "") : "";
 
@@ -105,16 +107,32 @@ export function StudioFxCanvas({
     if (!isVideoMask) return;
     const mv = maskVidRef.current;
     if (!mv) return;
-    const syncToLatest = () => {
-      if (mv.readyState >= 1 && !mv.seeking && Math.abs(mv.currentTime - maskTargetRef.current) > 0.04) {
-        mv.currentTime = maskTargetRef.current;
+    const clampTarget = (t: number) => {
+      const safe = Math.max(0, Number.isFinite(t) ? t : 0);
+      if (Number.isFinite(mv.duration) && mv.duration > 0) {
+        return Math.min(Math.max(0, mv.duration - 0.01), safe);
+      }
+      return safe;
+    };
+    const onLoaded = () => {
+      const clamped = clampTarget(maskTargetRef.current);
+      if (mv.readyState >= 1 && !mv.seeking && Math.abs(mv.currentTime - clamped) > 0.04) {
+        mv.currentTime = clamped;
       }
     };
-    mv.addEventListener("loadedmetadata", syncToLatest);
-    mv.addEventListener("seeked", syncToLatest);
+    const onSeeked = () => {
+      // Only catch up on seeked while paused to avoid infinite seek storms during playback
+      if (playingRef.current) return;
+      const clamped = clampTarget(maskTargetRef.current);
+      if (mv.readyState >= 1 && !mv.seeking && Math.abs(mv.currentTime - clamped) > 0.04) {
+        mv.currentTime = clamped;
+      }
+    };
+    mv.addEventListener("loadedmetadata", onLoaded);
+    mv.addEventListener("seeked", onSeeked);
     return () => {
-      mv.removeEventListener("loadedmetadata", syncToLatest);
-      mv.removeEventListener("seeked", syncToLatest);
+      mv.removeEventListener("loadedmetadata", onLoaded);
+      mv.removeEventListener("seeked", onSeeked);
     };
   }, [isVideoMask, maskSrc]);
 

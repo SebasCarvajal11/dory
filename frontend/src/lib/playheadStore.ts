@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 
 let currentSec = 0;
 let rafId = 0;
+let pendingExternalSeek: { target: number; at: number } | null = null;
 const listeners = new Set<() => void>();
 
 type MasterClockReader = {
@@ -21,13 +22,27 @@ export function getPlayhead(): number {
   return currentSec;
 }
 
-export function setPlayhead(nextSec: number): void {
+export function setPlayhead(nextSec: number, fromClock = false): void {
   const safe = Math.max(0, Number.isFinite(nextSec) ? nextSec : 0);
+  if (!fromClock && Math.abs(safe - currentSec) >= 0.05) {
+    pendingExternalSeek = {
+      target: safe,
+      at: typeof performance !== "undefined" ? performance.now() : Date.now(),
+    };
+  }
   if (Math.abs(safe - currentSec) < 0.0005) return;
   currentSec = safe;
   if (rafId === 0) {
     rafId = requestAnimationFrame(flushListeners);
   }
+}
+
+export function getPendingExternalSeek(): { target: number; at: number } | null {
+  return pendingExternalSeek;
+}
+
+export function clearPendingExternalSeek(): void {
+  pendingExternalSeek = null;
 }
 
 export function registerMasterClock(
