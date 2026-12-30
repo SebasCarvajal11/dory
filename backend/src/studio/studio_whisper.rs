@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::{BufRead, BufReader, Read};
 use std::process::Stdio;
 use std::time::Instant;
 
@@ -9,9 +10,51 @@ use crate::core::ffmpeg_bin::find_ffmpeg;
 use crate::core::job_control::{clear_active_pid, is_cancelled, set_active_pid, unique_stamp};
 use crate::core::models::SubtitleCue;
 use crate::core::python_runtime::{find_python_for_module, find_vocal_model};
+use crate::state::emit_event;
 
 const SUBS_MARKER: &str = "DORY_SUBS_JSON:";
+const PROG_MARKER: &str = "DORY_SUBS_PROG:";
 pub const BEST_WHISPER_MODEL: &str = "large-v3-turbo";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleProgressEvent {
+    pub stage: String,
+    pub label: String,
+    pub detail: Option<String>,
+    pub percent: u8,
+    pub clip_index: usize,
+    pub clip_count: usize,
+    pub step_current: Option<usize>,
+    pub step_total: Option<usize>,
+    pub cues_found: Option<usize>,
+    pub eta_seconds: Option<u32>,
+}
+
+fn emit_sub_progress(
+    stage: &str,
+    label: &str,
+    percent: u8,
+    clip_index: usize,
+    clip_count: usize,
+    detail: Option<String>,
+) {
+    emit_event(
+        "dory-subtitle-progress",
+        SubtitleProgressEvent {
+            stage: stage.to_string(),
+            label: label.to_string(),
+            detail,
+            percent: percent.min(100),
+            clip_index,
+            clip_count,
+            step_current: None,
+            step_total: None,
+            cues_found: None,
+            eta_seconds: None,
+        },
+    );
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,13 +98,27 @@ pub async fn generate_auto_subtitles_batch(
             .unwrap_or_default();
         let use_vocal_sep = !vocal_model_path.is_empty();
 
-        for cl in &clips {
+        let total_clips = clips.len();
+        for (ci, cl) in clips.iter().enumerate() {
             if is_cancelled() {
                 for (_, w) in &temp_wavs {
                     let _ = fs::remove_file(w);
                 }
                 return Err("Transcripción cancelada.".to_string());
             }
+            let pct = ((ci as f64 / total_clips.max(1) as f64) * 5.0).round() as u8;
+            emit_sub_progress(
+                "extract",
+                "Extrayendo audio…",
+                pct,
+                ci + 1,
+                total_clips,
+                if total_clips > 1 {
+                    Some(format!("Clip {}/{}", ci + 1, total_clips))
+                } else {
+                    Some("Preparando pista de sonido".to_string())
+                },
+            );
             let wav_path = cache.join(format!("sub_tmp_{}.wav", unique_stamp()));
             let wav_str = wav_path.to_string_lossy().to_string();
             // Place -ss AFTER -i for sample-accurate audio slicing on .mov/AAC clips.
@@ -159,10 +216,24 @@ pub async fn generate_auto_subtitles_batch(
             "Starting Whisper transcription batch"
         );
 
+        emit_sub_progress(
+            "loading",
+            "Cargando motores de IA…",
+            6,
+            1,
+            manifest.len(),
+            Some(if use_vocal_sep {
+                "Separador vocal + Whisper Large v3 Turbo".to_string()
+            } else {
+                "Whisper Large v3 Turbo".to_string()
+            }),
+        );
+
         let py_script = r#"
 import json, os, re, subprocess, sys, time, wave
 import numpy as np
 sys.stdout.reconfigure(encoding="utf-8")
+sys.stderr.reconfigure(encoding="utf-8")
 from faster_whisper import WhisperModel
 from faster_whisper.vad import get_speech_timestamps, VadOptions
 
@@ -170,6 +241,27 @@ MAX_WORD_DUR = 1.4
 PAUSE_SPLIT_SEC = 0.65
 MAX_CUE_DUR = 3.6
 SAMPLE_RATE = 16000
+
+def emit_prog(stage, label, pct, clip_idx, clip_cnt, detail=None, step_cur=None, step_tot=None, cues_found=None, eta_sec=None):
+    payload = {
+        "stage": stage,
+        "label": label,
+        "percent": int(max(0, min(100, round(pct)))),
+        "clipIndex": int(clip_idx),
+        "clipCount": int(clip_cnt),
+    }
+    if detail is not None:
+        payload["detail"] = detail
+    if step_cur is not None:
+        payload["stepCurrent"] = int(step_cur)
+    if step_tot is not None:
+        payload["stepTotal"] = int(step_tot)
+    if cues_found is not None:
+        payload["cuesFound"] = int(cues_found)
+    if eta_sec is not None and eta_sec >= 0:
+        payload["etaSeconds"] = int(round(eta_sec))
+    sys.stderr.write("DORY_SUBS_PROG:" + json.dumps(payload, ensure_ascii=False) + "\n")
+    sys.stderr.flush()
 
 HALLUC_RE = re.compile(
     r"(suscr[ií]bete|subt[ií]tulos?\s+(realizados?|por|de)|amara\.org|gracias\s+por\s+ver|dale\s+like|no\s+olvides\s+suscribirte|comunidad\s+de)",
@@ -214,7 +306,7 @@ def istft_np(spec, n_fft, hop, length):
     pad = n_fft // 2
     return y[pad:pad+length]
 
-def separate_vocals_mdx(stereo_44k, sess, n_fft=7680, hop=1024, dim_f=3072, dim_t=256, overlap=0.10):
+def separate_vocals_mdx(stereo_44k, sess, on_step=None, n_fft=7680, hop=1024, dim_f=3072, dim_t=256, overlap=0.10):
     orig_len = stereo_44k.shape[1]
     chunk_samples = hop * (dim_t - 1)
     step = max(1, int(chunk_samples * (1.0 - overlap)))
@@ -226,7 +318,11 @@ def separate_vocals_mdx(stereo_44k, sess, n_fft=7680, hop=1024, dim_f=3072, dim_
     out_name = sess.get_outputs()[0].name
 
     starts = list(range(0, max(1, orig_len - chunk_samples + step), step))
-    for st in starts:
+    total_steps = len(starts)
+    t0 = time.time()
+    if on_step is not None:
+        on_step(0, total_steps, None)
+    for step_idx, st in enumerate(starts):
         en = st + chunk_samples
         if en > orig_len:
             seg = np.pad(stereo_44k[:, st:orig_len], ((0, 0), (0, en - orig_len)))
@@ -251,6 +347,11 @@ def separate_vocals_mdx(stereo_44k, sess, n_fft=7680, hop=1024, dim_f=3072, dim_
         out[0, st:st+valid_len] += yL[:valid_len] * fade[:valid_len]
         out[1, st:st+valid_len] += yR[:valid_len] * fade[:valid_len]
         weight[st:st+valid_len] += fade[:valid_len]
+        if on_step is not None:
+            elapsed = time.time() - t0
+            done = step_idx + 1
+            eta_sep = (elapsed / done) * (total_steps - done) if done > 0 else None
+            on_step(done, total_steps, eta_sep)
     m = weight > 1e-6
     out[:, m] /= weight[m]
     return ((out[0] + out[1]) * 0.5).astype(np.float32)
@@ -335,15 +436,18 @@ with open(manifest_path, "r", encoding="utf-8") as f:
 threads = max(2, int(os.environ.get("DORY_WHISPER_THREADS", os.cpu_count() or 4)))
 model_dir = os.environ.get("DORY_WHISPER_CACHE", "/data/cache/whisper")
 os.makedirs(model_dir, exist_ok=True)
+n_items = max(1, len(items))
 
 vocal_sess = None
 if vocal_model and os.path.isfile(vocal_model):
+    emit_prog("loading", "Cargando separador vocal…", 7, 1, n_items, "Kim Vocal 2 ONNX")
     import onnxruntime as ort
     so = ort.SessionOptions()
     so.intra_op_num_threads = threads
     so.inter_op_num_threads = 1
     vocal_sess = ort.InferenceSession(vocal_model, sess_options=so, providers=["CPUExecutionProvider"])
 
+emit_prog("loading", "Cargando Whisper Large v3 Turbo…", 9, 1, n_items, "Preparando transcripción")
 model = WhisperModel(
     model_size,
     device="cpu",
@@ -354,22 +458,55 @@ model = WhisperModel(
 )
 
 results = []
-for item in items:
+total_cues_global = 0
+for item_idx, item in enumerate(items):
     cid = item["id"]
+    clip_num = item_idx + 1
+    base_pct = 10.0 + (item_idx / n_items) * 88.0
+    span_pct = 88.0 / n_items
     try:
         data, sr, ch = load_pcm16_wav(item["wav"])
-        if vocal_sess is not None and ch == 2 and sr == 44100:
+        has_sep = vocal_sess is not None and ch == 2 and sr == 44100
+        if has_sep:
+            dur_est = max(1.0, data.shape[1] / float(sr))
+            est_asr_tail = max(6.0, dur_est * 0.65)
+            sep_start, sep_end = base_pct, base_pct + span_pct * 0.56
+            vad_start, vad_end = sep_end, base_pct + span_pct * 0.61
+            asr_start, asr_end = vad_end, base_pct + span_pct * 0.99
+
+            def on_sep_step(done, total, eta_sep):
+                frac = done / max(1, total)
+                pct = sep_start + frac * (sep_end - sep_start)
+                eta_tot = (eta_sep + est_asr_tail) if eta_sep is not None else None
+                detail = f"Ventana {done}/{total}" if done > 0 else f"0/{total} ventanas"
+                emit_prog(
+                    "vocal_sep",
+                    "Limpiando música y ruido…",
+                    pct,
+                    clip_num,
+                    n_items,
+                    detail=detail,
+                    step_cur=done,
+                    step_tot=total,
+                    cues_found=total_cues_global,
+                    eta_sec=eta_tot,
+                )
+
             t_sep = time.time()
-            voc_44k = separate_vocals_mdx(data, vocal_sess)
+            voc_44k = separate_vocals_mdx(data, vocal_sess, on_step=on_sep_step)
+            emit_prog("vad", "Optimizando audio para voz…", sep_end, clip_num, n_items, "Resample 16 kHz", cues_found=total_cues_global, eta_sec=est_asr_tail)
             audio = resample_hq_to_16k(voc_44k, ffmpeg_bin)
             vad_th = 0.28
             sys.stderr.write(f"[dory-whisper] vocal_sep clip={cid} elapsed={time.time()-t_sep:.1f}s\n")
         else:
+            vad_start, vad_end = base_pct, base_pct + span_pct * 0.08
+            asr_start, asr_end = vad_end, base_pct + span_pct * 0.99
             audio = data if ch == 1 else data.mean(axis=0).astype(np.float32)
             vad_th = 0.18
 
         max_sec = max(0.2, len(audio) / float(SAMPLE_RATE))
 
+        emit_prog("vad", "Detectando tramos de voz…", vad_start + (vad_end - vad_start) * 0.4, clip_num, n_items, "Analizando pausas y voz", cues_found=total_cues_global)
         # Manual Silero VAD chunking preserves exact sample offsets and prevents
         # faster-whisper's internal vad_filter from collapsing long stretches of speech.
         vad_segs = get_speech_timestamps(
@@ -389,15 +526,47 @@ for item in items:
             else:
                 merged.append([st, en])
 
+        valid_chunks = [(a, b) for a, b in merged if (b - a) >= int(0.35 * SAMPLE_RATE)]
+        n_chunks = len(valid_chunks)
+        total_speech_samples = max(1, sum(b - a for a, b in valid_chunks))
+        emit_prog(
+            "vad",
+            "Tramos de voz detectados",
+            vad_end,
+            clip_num,
+            n_items,
+            detail=f"{n_chunks} tramo(s) con voz",
+            step_cur=0,
+            step_tot=n_chunks,
+            cues_found=total_cues_global,
+            eta_sec=max(4.0, (total_speech_samples / float(SAMPLE_RATE)) * 0.7) if n_chunks > 0 else 1,
+        )
+
         cues = []
         idx = 0
         last_norm = ""
         t_asr = time.time()
-        for a, b in merged:
-            if b - a < int(0.35 * SAMPLE_RATE):
-                continue
+        done_samples = 0
+        last_emit_ts = 0.0
+        for ck_idx, (a, b) in enumerate(valid_chunks):
+            chunk_len = b - a
             chunk = audio[a:b]
             off = a / float(SAMPLE_RATE)
+            elapsed_asr = time.time() - t_asr
+            rate = (done_samples / elapsed_asr) if (done_samples > 0 and elapsed_asr > 0.2) else (SAMPLE_RATE / 0.75)
+            eta_asr = max(0.0, (total_speech_samples - done_samples) / max(1.0, rate))
+            emit_prog(
+                "asr",
+                "Transcribiendo con IA…",
+                asr_start + (done_samples / total_speech_samples) * (asr_end - asr_start),
+                clip_num,
+                n_items,
+                detail=f"Tramo {ck_idx + 1}/{n_chunks}",
+                step_cur=ck_idx + 1,
+                step_tot=n_chunks,
+                cues_found=total_cues_global + len(cues),
+                eta_sec=eta_asr,
+            )
             kwargs = {
                 "beam_size": 5,
                 "best_of": 5,
@@ -434,6 +603,41 @@ for item in items:
                     e = max(s + 0.25, min(max_sec, round(off + float(seg.end), 2)))
                     cues.append({"id": f"cue-{idx}", "start": s, "end": e, "text": txt, "words": []})
 
+                now_ts = time.time()
+                if now_ts - last_emit_ts >= 0.4:
+                    last_emit_ts = now_ts
+                    inner = min(chunk_len, int(float(seg.end) * SAMPLE_RATE))
+                    cur_samples = min(total_speech_samples, done_samples + inner)
+                    elapsed_now = now_ts - t_asr
+                    rate_now = (cur_samples / elapsed_now) if elapsed_now > 0.2 else rate
+                    eta_now = max(0.0, (total_speech_samples - cur_samples) / max(1.0, rate_now))
+                    emit_prog(
+                        "asr",
+                        "Transcribiendo con IA…",
+                        asr_start + (cur_samples / total_speech_samples) * (asr_end - asr_start),
+                        clip_num,
+                        n_items,
+                        detail=f"Tramo {ck_idx + 1}/{n_chunks}",
+                        step_cur=ck_idx + 1,
+                        step_tot=n_chunks,
+                        cues_found=total_cues_global + len(cues),
+                        eta_sec=eta_now,
+                    )
+            done_samples += chunk_len
+
+        total_cues_global += len(cues)
+        emit_prog(
+            "asr",
+            "Transcribiendo con IA…",
+            asr_end,
+            clip_num,
+            n_items,
+            detail=f"{len(cues)} subtítulo(s) en clip",
+            step_cur=n_chunks,
+            step_tot=n_chunks,
+            cues_found=total_cues_global,
+            eta_sec=0 if clip_num == n_items else None,
+        )
         sys.stderr.write(f"[dory-whisper] asr clip={cid} chunks={len(merged)} cues={len(cues)} elapsed={time.time()-t_asr:.1f}s\n")
         for i in range(len(cues) - 1):
             if cues[i]["end"] > cues[i + 1]["start"]:
@@ -441,6 +645,7 @@ for item in items:
         results.append({"id": cid, "cues": cues, "error": None})
     except Exception as exc:
         results.append({"id": cid, "cues": [], "error": str(exc)})
+emit_prog("done", "Finalizando subtítulos…", 99, n_items, n_items, f"{total_cues_global} subtítulo(s) listos", cues_found=total_cues_global, eta_sec=0)
 print("DORY_SUBS_JSON:" + json.dumps(results, ensure_ascii=False))
 "#;
 
@@ -462,12 +667,36 @@ print("DORY_SUBS_JSON:" + json.dumps(results, ensure_ascii=False))
                 &ffmpeg,
             ])
             .spawn();
-        let output = match py_child {
-            Ok(child) => {
+        let run_res = match py_child {
+            Ok(mut child) => {
                 set_active_pid(child.id());
-                let res = child.wait_with_output();
+                let stdout_pipe = child.stdout.take();
+                let stderr_pipe = child.stderr.take();
+                let stdout_handle = std::thread::spawn(move || {
+                    let mut buf = String::new();
+                    if let Some(mut s) = stdout_pipe {
+                        let _ = s.read_to_string(&mut buf);
+                    }
+                    buf
+                });
+                let mut err_lines: Vec<String> = Vec::new();
+                if let Some(se) = stderr_pipe {
+                    for line in BufReader::new(se).lines().map_while(Result::ok) {
+                        if let Some(json_str) = line.strip_prefix(PROG_MARKER) {
+                            if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) {
+                                emit_event("dory-subtitle-progress", val);
+                            }
+                        } else if line.contains("[dory-whisper]") {
+                            tracing::info!(stage = %line, "Whisper stage metrics");
+                        } else if !line.trim().is_empty() {
+                            err_lines.push(line);
+                        }
+                    }
+                }
+                let status = child.wait();
                 clear_active_pid();
-                res
+                let stdout = stdout_handle.join().unwrap_or_default();
+                status.map(|st| (st, stdout, err_lines.join("\n")))
             }
             Err(e) => Err(e),
         };
@@ -478,19 +707,13 @@ print("DORY_SUBS_JSON:" + json.dumps(results, ensure_ascii=False))
         if is_cancelled() {
             return Err("Transcripción cancelada.".to_string());
         }
-        let output = output.map_err(|e| format!("No se pudieron generar los subtítulos: {e}"))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let (status, stdout, stderr) =
+            run_res.map_err(|e| format!("No se pudieron generar los subtítulos: {e}"))?;
+        if !status.success() {
+            let stderr = stderr.trim().to_string();
             tracing::error!(elapsed_ms = started_at.elapsed().as_millis() as u64, error = %stderr, "Whisper process failed");
             return Err(format!("Error generando subtítulos: {stderr}"));
         }
-        let py_stderr = String::from_utf8_lossy(&output.stderr);
-        for line in py_stderr.lines() {
-            if line.contains("[dory-whisper]") {
-                tracing::info!(stage = %line, "Whisper stage metrics");
-            }
-        }
-        let stdout = String::from_utf8_lossy(&output.stdout);
         let json_payload = stdout
             .lines()
             .rev()
@@ -500,6 +723,14 @@ print("DORY_SUBS_JSON:" + json.dumps(results, ensure_ascii=False))
             .map_err(|e| format!("No se pudieron leer los subtítulos: {e}"))?;
         let total_cues: usize = parsed.iter().map(|r| r.cues.len()).sum();
         let err_count = parsed.iter().filter(|r| r.error.is_some()).count();
+        emit_sub_progress(
+            "done",
+            "Subtítulos listos",
+            100,
+            manifest.len(),
+            manifest.len(),
+            Some(format!("{total_cues} subtítulo(s) generados")),
+        );
         tracing::info!(
             model = BEST_WHISPER_MODEL,
             elapsed_ms = started_at.elapsed().as_millis() as u64,

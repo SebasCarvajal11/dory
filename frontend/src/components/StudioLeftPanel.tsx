@@ -34,6 +34,8 @@ import { SPRING_DETENT } from "../lib/motion";
 import { Switch } from "./ui/Switch";
 import { PrecisionSlider } from "./ui/PrecisionSlider";
 import { MediaAssetThumb } from "./StudioClipMedia";
+import { SubtitleProgressCard } from "./SubtitleProgressCard";
+import type { SubtitleProgressPayload } from "../lib/api";
 import { FILTER_PRESETS, formatTimecode, SUBTITLE_PRESETS } from "../lib/editorPresets";
 import { countSubtitleMatches, formatSubMetaLabel } from "../lib/studioCaptions";
 import { DEFAULT_CLIP_COLOR, hasClipColorAdjust } from "../lib/studioColor";
@@ -61,6 +63,8 @@ interface StudioLeftPanelProps {
   fonts: string[];
   busy: string | null;
   busyAutoEnhance?: boolean;
+  subProgress?: SubtitleProgressPayload | null;
+  subElapsedSec?: number;
   subLang: string;
   maxWords: number;
   widthPx: number;
@@ -793,8 +797,18 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
             {subMode === "script" ? (
               <>
                 <button type="button" disabled={p.busy !== null} onClick={p.onAutoSubs} className="aura-btn-accent w-full py-2 text-[12px] flex items-center justify-center gap-1.5 cursor-pointer">
-                  <Sparkles className="w-3.5 h-3.5" /> {p.busy === "whisper" ? "Transcribiendo…" : "Generar automáticos"}
+                  <Sparkles className="w-3.5 h-3.5" />{" "}
+                  {p.busy === "whisper"
+                    ? `Generando… ${Math.max(0, Math.min(100, Math.round(p.subProgress?.percent ?? 0)))}%`
+                    : "Generar automáticos"}
                 </button>
+                {p.busy === "whisper" && (
+                  <SubtitleProgressCard
+                    progress={p.subProgress ?? null}
+                    elapsedSec={p.subElapsedSec ?? 0}
+                    compact
+                  />
+                )}
                 <div className="grid grid-cols-2 gap-1.5">
                   <select aria-label="Idioma de subtítulos" value={p.subLang} onChange={(e) => p.onLangChange(e.target.value)} className="px-2 py-1.5 rounded-[6px] bg-white/8 text-[11px] text-white">
                     <option value="es" className="bg-[#18181c]">Español (ES)</option>

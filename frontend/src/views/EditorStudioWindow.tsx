@@ -10,6 +10,7 @@ import { StudioDragGhost } from "../components/StudioDragGhost";
 import { StudioExportModal } from "../components/StudioExportModal";
 import { StudioInspector } from "../components/StudioInspector";
 import { StudioLeftPanel, type StudioLeftTab } from "../components/StudioLeftPanel";
+import { SubtitleProgressCard } from "../components/SubtitleProgressCard";
 import { StudioPreview } from "../components/StudioPreview";
 import { StudioShortcutsModal } from "../components/StudioShortcutsModal";
 import { StudioSlideshowModal } from "../components/StudioSlideshowModal";
@@ -33,7 +34,7 @@ import {
 } from "../hooks/useStudioDrag";
 import { useStudioLayout } from "../hooks/useStudioLayout";
 import { useStudioVoiceover } from "../hooks/useStudioVoiceover";
-import { api } from "../lib/api";
+import { api, type SubtitleProgressPayload } from "../lib/api";
 import { formatTimecode } from "../lib/editorPresets";
 import { formatBytes } from "../lib/format";
 import { formatUiError } from "../lib/formatError";
@@ -197,6 +198,8 @@ export function EditorStudioWindow() {
   const [proxyMap, setProxyMap] = useState<Record<string, string>>({});
   const [recentProjects, setRecentProjects] = useState<{ path: string; name: string; updatedAt: number }[]>([]);
   const [exportPct, setExportPct] = useState(0);
+  const [subProgress, setSubProgress] = useState<SubtitleProgressPayload | null>(null);
+  const [subElapsedSec, setSubElapsedSec] = useState(0);
   const [dirty, setDirty] = useState<boolean>(() => {
     try {
       const flagged = localStorage.getItem("aura-studio-autosave-dirty");
@@ -476,6 +479,16 @@ export function EditorStudioWindow() {
     }
   });
     const unlistenAi = safeListen<number>("aura-ai-install-progress", (e) => setExportPct(e.payload));
+    const unlistenSubProg = safeListen<SubtitleProgressPayload>("dory-subtitle-progress", (e) => {
+      const next = e.payload;
+      if (!next || typeof next.percent !== "number") return;
+      setSubProgress((prev) => {
+        if (!prev || next.stage === "extract" || next.clipIndex > prev.clipIndex) return next;
+        const clampedPct = Math.max(prev.percent, Math.min(100, next.percent));
+        return { ...next, percent: clampedPct };
+      });
+      setExportPct((prev) => (next.stage === "extract" ? Math.round(next.percent) : Math.max(prev, Math.round(next.percent))));
+    });
     const unlistenOpenProj = safeListen<string>("aura-open-project", (e) => {
       if (e.payload) openRecentRef.current(e.payload);
     });
@@ -495,10 +508,26 @@ export function EditorStudioWindow() {
       cancelled = true;
       void unlisten.then((fn) => fn());
       void unlistenAi.then((fn) => fn());
+      void unlistenSubProg.then((fn) => fn());
       void unlistenOpenProj.then((fn) => fn());
       void unlistenClose.then((fn) => fn());
     };
   }, [verifyMediaPaths, win]);
+
+  // Live elapsed timer so users always see whisper progress is actively advancing
+  useEffect(() => {
+    if (busy !== "whisper") {
+      setSubProgress(null);
+      setSubElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setSubElapsedSec(0);
+    const id = window.setInterval(() => {
+      setSubElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [busy]);
 
   // Mirror long-running export/AI progress into the Windows taskbar button
   useEffect(() => {
@@ -2583,6 +2612,9 @@ export function EditorStudioWindow() {
     if (targets.some((t) => t.reversed)) return notify("Desactiva Reversa antes de transcribir clips invertidos.", "error");
     const token = beginBusy("whisper");
     if (token === null) return;
+    setSubProgress(null);
+    setSubElapsedSec(0);
+    setExportPct(0);
     const startEpoch = projectEpochRef.current;
     const snapMap = new Map(
       targets.map((t) => [
@@ -4455,6 +4487,7 @@ export function EditorStudioWindow() {
         <StudioLeftPanel
           tab={tab} project={project} selectedClip={selectedClip} selectedTrackLocked={selectedTrackLocked}
           activeTrackId={activeTrackId} fonts={fonts} busy={busy} busyAutoEnhance={busyAutoEnhance}
+          subProgress={subProgress} subElapsedSec={subElapsedSec}
           subLang={subLang} maxWords={maxWords}
           widthPx={layout.leftWidth}
           mobileSheet={isSheet}
@@ -4732,25 +4765,35 @@ export function EditorStudioWindow() {
             className="overflow-hidden bg-[var(--studio-panel)] border-b border-[var(--studio-border)] shrink-0"
           >
             <div className="px-4 py-1.5 flex items-center gap-3">
-              <span className="text-[11.5px] font-medium text-[var(--studio-text)] shrink-0">{busyLabel[busy] ?? "Procesando…"}</span>
-              {busy === "export" || busy === "batch" || busy === "gif" || busy === "audio" || busy === "ai-opencv" || busy === "ai-bgmodel" || busy === "ai-whisper" ? (
-                <>
-                  <ProgressBar label="Progreso de tarea" percent={exportPct} color="var(--accent)" height={4} />
-                  <span className="font-mono text-[11.5px] font-semibold tabular w-9 text-right">{exportPct}%</span>
-                </>
+              {busy === "whisper" ? (
+                <SubtitleProgressCard
+                  progress={subProgress}
+                  elapsedSec={subElapsedSec}
+                  onCancel={() => void cancelActiveTask()}
+                />
               ) : (
-                <div className="flex-1 h-[4px] rounded-full overflow-hidden bg-[var(--studio-track)]">
-                  <div className="h-full w-2/5 rounded-full bg-[var(--accent)] animate-pulse" />
-                </div>
-              )}
-              {(busy === "export" || busy === "batch" || busy === "gif" || busy === "audio" || busy === "whisper" || busy === "autocut" || busy === "bgremove" || busy === "proxy" || busy === "scenes" || busy === "ai-whisper" || busy === "ai-opencv" || busy === "ai-bgmodel") && (
-                <button
-                  type="button"
-                  onClick={() => void cancelActiveTask()}
-                  className="px-2.5 py-0.5 rounded-[5px] border border-[var(--danger)]/45 bg-[var(--danger-soft)] hover:brightness-110 text-[11px] font-medium text-[var(--danger)] cursor-pointer shrink-0"
-                >
-                  Cancelar
-                </button>
+                <>
+                  <span className="text-[11.5px] font-medium text-[var(--studio-text)] shrink-0">{busyLabel[busy] ?? "Procesando…"}</span>
+                  {busy === "export" || busy === "batch" || busy === "gif" || busy === "audio" || busy === "ai-opencv" || busy === "ai-bgmodel" || busy === "ai-whisper" ? (
+                    <>
+                      <ProgressBar label="Progreso de tarea" percent={exportPct} color="var(--accent)" height={4} />
+                      <span className="font-mono text-[11.5px] font-semibold tabular w-9 text-right">{exportPct}%</span>
+                    </>
+                  ) : (
+                    <div className="flex-1 h-[4px] rounded-full overflow-hidden bg-[var(--studio-track)]">
+                      <div className="h-full w-2/5 rounded-full bg-[var(--accent)] animate-pulse" />
+                    </div>
+                  )}
+                  {(busy === "export" || busy === "batch" || busy === "gif" || busy === "audio" || busy === "autocut" || busy === "bgremove" || busy === "proxy" || busy === "scenes" || busy === "ai-whisper" || busy === "ai-opencv" || busy === "ai-bgmodel") && (
+                    <button
+                      type="button"
+                      onClick={() => void cancelActiveTask()}
+                      className="px-2.5 py-0.5 rounded-[5px] border border-[var(--danger)]/45 bg-[var(--danger-soft)] hover:brightness-110 text-[11px] font-medium text-[var(--danger)] cursor-pointer shrink-0"
+                    >
+                      Cancelar
+                    </button>
+                  )}
+                </>
               )}
             </div>
           </motion.div>

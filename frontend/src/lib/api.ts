@@ -56,6 +56,19 @@ export interface HealthInfo {
   activeJob: string | null;
 }
 
+export interface SubtitleProgressPayload {
+  stage: "extract" | "loading" | "vocal_sep" | "vad" | "asr" | "done" | string;
+  label: string;
+  detail?: string;
+  percent: number;
+  clipIndex: number;
+  clipCount: number;
+  stepCurrent?: number;
+  stepTotal?: number;
+  cuesFound?: number;
+  etaSeconds?: number;
+}
+
 export interface SessionInfo {
   sessionId: string;
   usedBytes: number;
