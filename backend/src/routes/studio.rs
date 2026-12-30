@@ -678,11 +678,11 @@ pub async fn ai_status() -> Json<serde_json::Value> {
     let status = crate::core::session::spawn_blocking_in_session(|| {
         use crate::core::python_runtime::{
             available_ram_mb, find_onnx_model, find_python_bin, find_python_for_module,
-            find_vocal_model, recommended_whisper_model,
+            find_python_for_opencv_haar, find_vocal_model, recommended_whisper_model,
         };
         let py = find_python_bin();
         let has_whisper = find_python_for_module("faster_whisper").is_some();
-        let has_opencv = find_python_for_module("cv2").is_some();
+        let has_opencv = find_python_for_opencv_haar().is_some();
         let has_onnx = find_python_for_module("onnxruntime").is_some();
         let bg_model = find_onnx_model().is_some();
         let vocal_model = find_vocal_model().is_some();

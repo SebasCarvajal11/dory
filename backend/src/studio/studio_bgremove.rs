@@ -10,7 +10,9 @@ use crate::core::job_control::{
     clear_active_pid, is_cancelled, set_active_pid, studio_media_subdir, unique_output_path,
     unique_stamp,
 };
-use crate::core::python_runtime::{find_onnx_model, find_python_bin, find_python_for_module};
+use crate::core::python_runtime::{
+    find_onnx_model, find_python_for_module, find_python_for_opencv_haar,
+};
 
 const MAX_BG_VIDEO_SECS: f64 = 90.0;
 
@@ -94,15 +96,14 @@ fn remove_bg_sync(
     let (py, use_onnx) = if model_path.is_some() {
         if let Some(ort_py) = find_python_for_module("onnxruntime") {
             (ort_py, true)
-        } else if let Some(cv_py) = find_python_for_module("cv2") {
+        } else if let Some(cv_py) = find_python_for_opencv_haar() {
             (cv_py, false)
         } else {
             return Err("Python/OpenCV no está disponible en el servidor.".to_string());
         }
     } else {
         (
-            find_python_for_module("cv2")
-                .or_else(find_python_bin)
+            find_python_for_opencv_haar()
                 .ok_or("Python/OpenCV no está disponible en el servidor.")?,
             false,
         )

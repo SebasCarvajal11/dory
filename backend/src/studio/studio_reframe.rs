@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::exec::{low_priority_command, try_acquire_heavy_job};
 use crate::core::job_control::{clear_active_pid, is_cancelled, set_active_pid};
-use crate::core::python_runtime::find_python_for_module;
+use crate::core::python_runtime::find_python_for_opencv_haar;
 
 const REFRAME_MARKER: &str = "DORY_REFRAME_JSON:";
 
@@ -73,8 +73,8 @@ fn auto_reframe_sync(
         return Err("El video no existe.".to_string());
     }
     let _job = try_acquire_heavy_job("seguimiento de rostro")?;
-    let py = find_python_for_module("cv2")
-        .ok_or("OpenCV no está disponible en el servidor.")?;
+    let py = find_python_for_opencv_haar()
+        .ok_or("OpenCV con soporte de detección de rostros no está disponible en el servidor.")?;
     let safe_dur = source_duration.max(0.5);
     let safe_speed = speed.clamp(0.5, 2.0);
     let py_script = r#"
@@ -92,6 +92,8 @@ if not cap.isOpened():
 
 frontal = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
 profile = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_profileface.xml")
+if frontal.empty() or profile.empty():
+    raise RuntimeError("No se pudieron cargar los modelos de detección de rostro de OpenCV.")
 
 step_sec = 0.4 if dur_s <= 60 else (0.75 if dur_s <= 240 else 1.2)
 samples = []

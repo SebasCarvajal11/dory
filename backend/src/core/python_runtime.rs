@@ -36,17 +36,44 @@ pub fn find_python_bin() -> Option<PathBuf> {
     None
 }
 
-fn can_import(python: &Path, module: &str) -> bool {
+fn can_run_python_check(python: &Path, check_script: &str) -> bool {
     Command::new(python)
-        .args(["-c", &format!("import {module}")])
+        .args(["-c", check_script])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
 }
 
+fn can_import(python: &Path, module: &str) -> bool {
+    can_run_python_check(python, &format!("import {module}"))
+}
+
 pub fn find_python_for_module(module: &str) -> Option<PathBuf> {
     let py = find_python_bin()?;
     if can_import(&py, module) {
+        Some(py)
+    } else {
+        None
+    }
+}
+
+/// Checks that OpenCV is importable and actually provides `CascadeClassifier`
+/// along with the Haar cascade XML files required for face detection/tracking.
+pub fn find_python_for_opencv_haar() -> Option<PathBuf> {
+    let py = find_python_bin()?;
+    let check = r#"
+import os, sys, cv2
+hc = getattr(getattr(cv2, "data", None), "haarcascades", "")
+if not hasattr(cv2, "CascadeClassifier") or not hc:
+    sys.exit(1)
+for name in ("haarcascade_frontalface_default.xml", "haarcascade_profileface.xml"):
+    p = os.path.join(hc, name)
+    if not os.path.isfile(p) or os.path.getsize(p) == 0:
+        sys.exit(1)
+    if cv2.CascadeClassifier(p).empty():
+        sys.exit(1)
+"#;
+    if can_run_python_check(&py, check) {
         Some(py)
     } else {
         None

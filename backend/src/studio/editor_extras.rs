@@ -258,6 +258,23 @@ fn measure_voice_band_threshold(
     )))
 }
 
+fn format_silence_error(stderr: &str) -> String {
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("does not contain any stream")
+        || lower.contains("matches no streams")
+        || lower.contains("cannot find a matching stream")
+    {
+        return "Este clip no tiene pista de audio.".to_string();
+    }
+    let detail = stderr
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("Error desconocido")
+        .trim();
+    format!("No se pudieron analizar los silencios: {detail}")
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn detect_silence_smart_sync(
     path: &str,
@@ -336,8 +353,7 @@ pub fn detect_silence_smart_sync(
     }
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        let detail = err.lines().last().unwrap_or("Error desconocido").trim();
-        return Err(format!("No se pudieron analizar los silencios: {detail}"));
+        return Err(format_silence_error(&err));
     }
 
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -512,4 +528,34 @@ pub fn format_srt(cues: &[SubtitleCue]) -> String {
         .map(|(i, c)| format!("{}\n{} --> {}\n{}\n", i + 1, fmt(c.start), fmt(c.end), c.text))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_silence_error;
+
+    #[test]
+    fn formats_missing_audio_stream_in_plain_spanish() {
+        let ffmpeg_err = "Stream mapping:\nOutput file #0 does not contain any stream\n";
+        assert_eq!(
+            format_silence_error(ffmpeg_err),
+            "Este clip no tiene pista de audio."
+        );
+        assert_eq!(
+            format_silence_error("Stream specifier ':a' matches no streams."),
+            "Este clip no tiene pista de audio."
+        );
+    }
+
+    #[test]
+    fn keeps_last_non_empty_line_for_other_silence_errors() {
+        assert_eq!(
+            format_silence_error("line 1\nInvalid data found when processing input\n\n"),
+            "No se pudieron analizar los silencios: Invalid data found when processing input"
+        );
+        assert_eq!(
+            format_silence_error("   \n"),
+            "No se pudieron analizar los silencios: Error desconocido"
+        );
+    }
 }
