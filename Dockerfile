@@ -1,9 +1,9 @@
 # ── Stage 1: Build React/Vite frontend ──────────────────────────────────────
 FROM node:22-slim AS frontend-builder
-RUN corepack enable && corepack prepare pnpm@latest --activate
+RUN corepack enable && corepack prepare pnpm@11.1.1 --activate
 WORKDIR /app/frontend
-COPY frontend/package.json frontend/pnpm-lock.yaml* frontend/pnpm-workspace.yaml ./
-RUN pnpm install --no-frozen-lockfile
+COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile
 COPY frontend/ ./
 RUN pnpm build
 
@@ -13,9 +13,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config ca-certificates \
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /app/backend
-COPY backend/Cargo.toml backend/Cargo.lock* ./
+COPY backend/Cargo.toml backend/Cargo.lock ./
 COPY backend/src ./src
-RUN cargo build --release --locked 2>/dev/null || cargo build --release
+RUN cargo build --release --locked
 
 # ── Stage 3: Minimal runtime image with FFmpeg, fonts & AI engines ──────────
 FROM debian:bookworm-slim
@@ -26,11 +26,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && rm -rf /var/lib/apt/lists/* \
   && fc-cache -fv
 
-# Isolated Python AI runtime: Whisper (subtitles), OpenCV (reframe), ONNX U2Net (bg remove), Pillow (emojis)
+# Isolated Python AI runtime: Whisper (subtitles), OpenCV 4.x (reframe + Haar cascades),
+# ONNX U2Net (bg remove), Pillow (emojis). Pinned versions keep builds reproducible
+# and prevent OpenCV 5.x from dropping cv2.CascadeClassifier / Haar XML files.
 RUN python3 -m venv /opt/venv \
-  && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
+  && /opt/venv/bin/pip install --no-cache-dir pip==26.3.1 \
   && /opt/venv/bin/pip install --no-cache-dir \
-       numpy pillow opencv-python-headless onnxruntime faster-whisper
+       numpy==2.4.6 \
+       pillow==13.0.0 \
+       opencv-python-headless==4.14.0.94 \
+       onnxruntime==1.32.0 \
+       faster-whisper==1.2.1 \
+  && /opt/venv/bin/python -c "import os, cv2, numpy, PIL, onnxruntime, faster_whisper; hc = cv2.data.haarcascades; assert hasattr(cv2, 'CascadeClassifier'); assert all(os.path.isfile(os.path.join(hc, n)) and not cv2.CascadeClassifier(os.path.join(hc, n)).empty() for n in ('haarcascade_frontalface_default.xml', 'haarcascade_profileface.xml'))"
 
 # Pre-download lightweight U2Netp ONNX model (~4.5 MB) for instant background removal
 # and Kim_Vocal_2.onnx (~64 MB) for CapCut-grade vocal separation before Whisper subtitles.
