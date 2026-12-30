@@ -8,7 +8,7 @@ use crate::core::exec::{cache_dir, low_priority_command, try_acquire_heavy_job};
 use crate::core::ffmpeg_bin::find_ffmpeg;
 use crate::core::job_control::{clear_active_pid, is_cancelled, set_active_pid, unique_stamp};
 use crate::core::models::SubtitleCue;
-use crate::core::python_runtime::find_python_for_module;
+use crate::core::python_runtime::{find_python_for_module, find_vocal_model};
 
 const SUBS_MARKER: &str = "DORY_SUBS_JSON:";
 pub const BEST_WHISPER_MODEL: &str = "large-v3-turbo";
@@ -49,6 +49,12 @@ pub async fn generate_auto_subtitles_batch(
         let mut manifest: Vec<serde_json::Value> = Vec::new();
         let mut early_errors: Vec<WhisperClipResult> = Vec::new();
 
+        let vocal_model_path = find_vocal_model()
+            .filter(|_| find_python_for_module("onnxruntime").is_some())
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let use_vocal_sep = !vocal_model_path.is_empty();
+
         for cl in &clips {
             if is_cancelled() {
                 for (_, w) in &temp_wavs {
@@ -59,7 +65,7 @@ pub async fn generate_auto_subtitles_batch(
             let wav_path = cache.join(format!("sub_tmp_{}.wav", unique_stamp()));
             let wav_str = wav_path.to_string_lossy().to_string();
             // Place -ss AFTER -i for sample-accurate audio slicing on .mov/AAC clips.
-            // Use only a gentle 70 Hz high-pass filter (no dynaudnorm) to preserve natural voice/music dynamics.
+            // Extract stereo 44.1 kHz when MDX-Net vocal separation is active, otherwise mono 16 kHz.
             let mut ff_args = vec![
                 "-y".into(), "-hide_banner".into(), "-loglevel".into(), "error".into(),
                 "-i".into(), cl.path.clone(),
@@ -70,10 +76,11 @@ pub async fn generate_auto_subtitles_batch(
             if cl.source_duration > 0.1 {
                 ff_args.extend(["-t".into(), format!("{:.3}", cl.source_duration)]);
             }
+            let (channels, sample_rate) = if use_vocal_sep { ("2", "44100") } else { ("1", "16000") };
             ff_args.extend([
                 "-vn".into(),
                 "-af".into(), "highpass=f=70".into(),
-                "-ac".into(), "1".into(), "-ar".into(), "16000".into(),
+                "-ac".into(), channels.into(), "-ar".into(), sample_rate.into(),
                 "-sample_fmt".into(), "s16".into(), wav_str.clone(),
             ]);
             let (ok, err_msg) = match low_priority_command(&ffmpeg)
@@ -144,6 +151,7 @@ pub async fn generate_auto_subtitles_batch(
 
         tracing::info!(
             model = BEST_WHISPER_MODEL,
+            vocal_sep = use_vocal_sep,
             lang = if lang_arg.is_empty() { "auto" } else { lang_arg },
             max_words = %mw,
             clips = manifest.len(),
@@ -152,27 +160,121 @@ pub async fn generate_auto_subtitles_batch(
         );
 
         let py_script = r#"
-import json, os, sys, wave
+import json, os, re, subprocess, sys, time, wave
 import numpy as np
 sys.stdout.reconfigure(encoding="utf-8")
 from faster_whisper import WhisperModel
+from faster_whisper.vad import get_speech_timestamps, VadOptions
 
 MAX_WORD_DUR = 1.4
 PAUSE_SPLIT_SEC = 0.65
 MAX_CUE_DUR = 3.6
 SAMPLE_RATE = 16000
 
-def load_pcm16_mono(wav_path):
-    with wave.open(wav_path, "rb") as wf:
-        raw = wf.readframes(wf.getnframes())
-    return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+HALLUC_RE = re.compile(
+    r"(suscr[ií]bete|subt[ií]tulos?\s+(realizados?|por|de)|amara\.org|gracias\s+por\s+ver|dale\s+like|no\s+olvides\s+suscribirte|comunidad\s+de)",
+    re.IGNORECASE,
+)
 
-def sanitize_word(word_obj, max_sec):
+def load_pcm16_wav(wav_path):
+    with wave.open(wav_path, "rb") as wf:
+        ch = wf.getnchannels()
+        sr = wf.getframerate()
+        raw = wf.readframes(wf.getnframes())
+    data = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    if ch == 2:
+        data = data.reshape(-1, 2).T  # (2, N)
+    return data, sr, ch
+
+def stft_np(x, n_fft, hop):
+    win = np.hanning(n_fft + 1)[:-1].astype(np.float32)
+    pad = n_fft // 2
+    x_pad = np.pad(x, (pad, pad), mode="reflect")
+    n_frames = 1 + (len(x_pad) - n_fft) // hop
+    s0 = x_pad.strides[0]
+    frames = np.lib.stride_tricks.as_strided(
+        x_pad, shape=(n_frames, n_fft), strides=(s0 * hop, s0)
+    ) * win[None, :]
+    return np.fft.rfft(frames, n=n_fft, axis=1).T
+
+def istft_np(spec, n_fft, hop, length):
+    win = np.hanning(n_fft + 1)[:-1].astype(np.float32)
+    frames = np.fft.irfft(spec.T, n=n_fft, axis=1).astype(np.float32) * win[None, :]
+    n_frames = frames.shape[0]
+    total_len = n_fft + (n_frames - 1) * hop
+    y = np.zeros(total_len, dtype=np.float32)
+    wsum = np.zeros(total_len, dtype=np.float32)
+    w2 = win * win
+    for i in range(n_frames):
+        off = i * hop
+        y[off:off+n_fft] += frames[i]
+        wsum[off:off+n_fft] += w2
+    mask = wsum > 1e-8
+    y[mask] /= wsum[mask]
+    pad = n_fft // 2
+    return y[pad:pad+length]
+
+def separate_vocals_mdx(stereo_44k, sess, n_fft=7680, hop=1024, dim_f=3072, dim_t=256, overlap=0.10):
+    orig_len = stereo_44k.shape[1]
+    chunk_samples = hop * (dim_t - 1)
+    step = max(1, int(chunk_samples * (1.0 - overlap)))
+    n_bins = n_fft // 2 + 1
+    out = np.zeros_like(stereo_44k, dtype=np.float32)
+    weight = np.zeros(orig_len, dtype=np.float32)
+    fade = np.hanning(chunk_samples).astype(np.float32)
+    inp_name = sess.get_inputs()[0].name
+    out_name = sess.get_outputs()[0].name
+
+    starts = list(range(0, max(1, orig_len - chunk_samples + step), step))
+    for st in starts:
+        en = st + chunk_samples
+        if en > orig_len:
+            seg = np.pad(stereo_44k[:, st:orig_len], ((0, 0), (0, en - orig_len)))
+            valid_len = orig_len - st
+        else:
+            seg = stereo_44k[:, st:en]
+            valid_len = chunk_samples
+        sL = stft_np(seg[0], n_fft, hop)[:dim_f, :dim_t]
+        sR = stft_np(seg[1], n_fft, hop)[:dim_f, :dim_t]
+        if sL.shape[1] < dim_t:
+            p = dim_t - sL.shape[1]
+            sL = np.pad(sL, ((0, 0), (0, p)))
+            sR = np.pad(sR, ((0, 0), (0, p)))
+        x = np.stack([sL.real, sL.imag, sR.real, sR.imag], axis=0).astype(np.float32)[None, ...]
+        pred = sess.run([out_name], {inp_name: x})[0][0]
+        pL = np.zeros((n_bins, dim_t), dtype=np.complex64)
+        pR = np.zeros((n_bins, dim_t), dtype=np.complex64)
+        pL[:dim_f, :] = pred[0] + 1j * pred[1]
+        pR[:dim_f, :] = pred[2] + 1j * pred[3]
+        yL = istft_np(pL, n_fft, hop, chunk_samples)
+        yR = istft_np(pR, n_fft, hop, chunk_samples)
+        out[0, st:st+valid_len] += yL[:valid_len] * fade[:valid_len]
+        out[1, st:st+valid_len] += yR[:valid_len] * fade[:valid_len]
+        weight[st:st+valid_len] += fade[:valid_len]
+    m = weight > 1e-6
+    out[:, m] /= weight[m]
+    return ((out[0] + out[1]) * 0.5).astype(np.float32)
+
+def resample_hq_to_16k(mono_44k, ffmpeg_bin):
+    proc = subprocess.run(
+        [
+            ffmpeg_bin, "-v", "error",
+            "-f", "f32le", "-ar", "44100", "-ac", "1", "-i", "pipe:0",
+            "-ar", "16000", "-ac", "1", "-f", "f32le", "pipe:1",
+        ],
+        input=mono_44k.astype(np.float32).tobytes(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=True,
+    )
+    return np.frombuffer(proc.stdout, dtype=np.float32).copy()
+
+def sanitize_word(word_obj, max_sec, offset=0.0):
     wt = (word_obj.word or "").strip()
     if not wt:
         return None
-    ws = max(0.0, min(max_sec, round(float(word_obj.start), 2)))
-    we = max(ws + 0.05, min(max_sec, round(float(word_obj.end), 2)))
+    ws = max(0.0, min(max_sec, round(offset + float(word_obj.start), 2)))
+    we = max(ws + 0.05, min(max_sec, round(offset + float(word_obj.end), 2)))
     if we - ws > MAX_WORD_DUR:
         est = min(MAX_WORD_DUR, max(0.35, len(wt) * 0.15))
         we = min(max_sec, round(ws + est, 2))
@@ -224,13 +326,24 @@ def split_into_cues(words, max_words, start_idx):
         })
     return cues, idx
 
-manifest_path, model_size, lang, max_words = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+manifest_path, model_size, lang, max_words, vocal_model, ffmpeg_bin = (
+    sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5], sys.argv[6]
+)
 with open(manifest_path, "r", encoding="utf-8") as f:
     items = json.load(f)
 
 threads = max(2, int(os.environ.get("DORY_WHISPER_THREADS", os.cpu_count() or 4)))
 model_dir = os.environ.get("DORY_WHISPER_CACHE", "/data/cache/whisper")
 os.makedirs(model_dir, exist_ok=True)
+
+vocal_sess = None
+if vocal_model and os.path.isfile(vocal_model):
+    import onnxruntime as ort
+    so = ort.SessionOptions()
+    so.intra_op_num_threads = threads
+    so.inter_op_num_threads = 1
+    vocal_sess = ort.InferenceSession(vocal_model, sess_options=so, providers=["CPUExecutionProvider"])
+
 model = WhisperModel(
     model_size,
     device="cpu",
@@ -239,47 +352,89 @@ model = WhisperModel(
     num_workers=1,
     download_root=model_dir,
 )
+
 results = []
 for item in items:
     cid = item["id"]
     try:
-        audio = load_pcm16_mono(item["wav"])
+        data, sr, ch = load_pcm16_wav(item["wav"])
+        if vocal_sess is not None and ch == 2 and sr == 44100:
+            t_sep = time.time()
+            voc_44k = separate_vocals_mdx(data, vocal_sess)
+            audio = resample_hq_to_16k(voc_44k, ffmpeg_bin)
+            vad_th = 0.28
+            sys.stderr.write(f"[dory-whisper] vocal_sep clip={cid} elapsed={time.time()-t_sep:.1f}s\n")
+        else:
+            audio = data if ch == 1 else data.mean(axis=0).astype(np.float32)
+            vad_th = 0.18
+
         max_sec = max(0.2, len(audio) / float(SAMPLE_RATE))
-        # Verified on real ARM64 audio: VAD(0.35, pad=200) prevents hallucinations on music/silence
-        # and keeps exact speech alignment without hallucination_silence_threshold dropping real lines.
-        kwargs = {
-            "beam_size": 5,
-            "best_of": 5,
-            "temperature": (0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
-            "word_timestamps": True,
-            "condition_on_previous_text": False,
-            "vad_filter": True,
-            "vad_parameters": {
-                "threshold": 0.35,
-                "min_speech_duration_ms": 150,
-                "min_silence_duration_ms": 650,
-                "speech_pad_ms": 200,
-            },
-        }
-        if lang:
-            kwargs["language"] = lang
-        segments, _ = model.transcribe(audio, **kwargs)
+
+        # Manual Silero VAD chunking preserves exact sample offsets and prevents
+        # faster-whisper's internal vad_filter from collapsing long stretches of speech.
+        vad_segs = get_speech_timestamps(
+            audio,
+            VadOptions(
+                threshold=vad_th,
+                min_speech_duration_ms=150,
+                min_silence_duration_ms=550,
+                speech_pad_ms=200,
+            ),
+        )
+        merged = []
+        for seg in vad_segs:
+            st, en = int(seg["start"]), int(seg["end"])
+            if merged and (st - merged[-1][1]) <= int(1.4 * SAMPLE_RATE) and (en - merged[-1][0]) <= int(18.0 * SAMPLE_RATE):
+                merged[-1][1] = en
+            else:
+                merged.append([st, en])
+
         cues = []
         idx = 0
-        for seg in segments:
-            raw_words = [sw for w in (seg.words or []) if (sw := sanitize_word(w, max_sec)) is not None]
-            words = enforce_monotonic(raw_words, max_sec)
-            if words:
-                seg_cues, idx = split_into_cues(words, max_words, idx)
-                cues.extend(seg_cues)
-            else:
-                t = (seg.text or "").strip()
-                if t:
+        last_norm = ""
+        t_asr = time.time()
+        for a, b in merged:
+            if b - a < int(0.35 * SAMPLE_RATE):
+                continue
+            chunk = audio[a:b]
+            off = a / float(SAMPLE_RATE)
+            kwargs = {
+                "beam_size": 5,
+                "best_of": 5,
+                "temperature": (0.0, 0.2, 0.4, 0.6, 0.8),
+                "compression_ratio_threshold": 2.2,
+                "no_speech_threshold": 0.72,
+                "word_timestamps": True,
+                "condition_on_previous_text": False,
+                "vad_filter": False,
+            }
+            if lang:
+                kwargs["language"] = lang
+            segments, _ = model.transcribe(chunk, **kwargs)
+            for seg in segments:
+                txt = (seg.text or "").strip()
+                if not txt:
+                    continue
+                if seg.no_speech_prob > 0.72 or seg.avg_logprob < -1.15:
+                    continue
+                if HALLUC_RE.search(txt) and len(txt.split()) <= 6:
+                    continue
+                norm = re.sub(r"\W+", "", txt.lower())
+                if norm and norm == last_norm and len(txt.split()) >= 3:
+                    continue
+                last_norm = norm
+                raw_words = [sw for w in (seg.words or []) if (sw := sanitize_word(w, max_sec, off)) is not None]
+                words = enforce_monotonic(raw_words, max_sec)
+                if words:
+                    seg_cues, idx = split_into_cues(words, max_words, idx)
+                    cues.extend(seg_cues)
+                else:
                     idx += 1
-                    s = max(0.0, min(max_sec, round(float(seg.start), 2)))
-                    e = max(s + 0.25, min(max_sec, round(float(seg.end), 2)))
-                    cues.append({"id": f"cue-{idx}", "start": s, "end": e, "text": t, "words": []})
-        # Ensure consecutive cues never overlap
+                    s = max(0.0, min(max_sec, round(off + float(seg.start), 2)))
+                    e = max(s + 0.25, min(max_sec, round(off + float(seg.end), 2)))
+                    cues.append({"id": f"cue-{idx}", "start": s, "end": e, "text": txt, "words": []})
+
+        sys.stderr.write(f"[dory-whisper] asr clip={cid} chunks={len(merged)} cues={len(cues)} elapsed={time.time()-t_asr:.1f}s\n")
         for i in range(len(cues) - 1):
             if cues[i]["end"] > cues[i + 1]["start"]:
                 cues[i]["end"] = max(cues[i]["start"] + 0.1, round(cues[i + 1]["start"], 2))
@@ -296,7 +451,16 @@ print("DORY_SUBS_JSON:" + json.dumps(results, ensure_ascii=False))
             .env("OMP_WAIT_POLICY", "PASSIVE")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .args(["-c", py_script, &manifest_str, BEST_WHISPER_MODEL, lang_arg, &mw])
+            .args([
+                "-c",
+                py_script,
+                &manifest_str,
+                BEST_WHISPER_MODEL,
+                lang_arg,
+                &mw,
+                &vocal_model_path,
+                &ffmpeg,
+            ])
             .spawn();
         let output = match py_child {
             Ok(child) => {
@@ -319,6 +483,12 @@ print("DORY_SUBS_JSON:" + json.dumps(results, ensure_ascii=False))
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
             tracing::error!(elapsed_ms = started_at.elapsed().as_millis() as u64, error = %stderr, "Whisper process failed");
             return Err(format!("Error generando subtítulos: {stderr}"));
+        }
+        let py_stderr = String::from_utf8_lossy(&output.stderr);
+        for line in py_stderr.lines() {
+            if line.contains("[dory-whisper]") {
+                tracing::info!(stage = %line, "Whisper stage metrics");
+            }
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
         let json_payload = stdout

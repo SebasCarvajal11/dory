@@ -68,6 +68,20 @@ pub fn find_onnx_model() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+pub fn find_vocal_model() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("DORY_VOCAL_MODEL_PATH") {
+        let path = PathBuf::from(p.trim());
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let candidates = [
+        PathBuf::from("/opt/models/Kim_Vocal_2.onnx"),
+        crate::core::exec::data_dir().join("models").join("Kim_Vocal_2.onnx"),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
+}
+
 pub fn available_ram_mb() -> u64 {
     #[cfg(target_os = "linux")]
     {

@@ -33,10 +33,12 @@ RUN python3 -m venv /opt/venv \
        numpy pillow opencv-python-headless onnxruntime faster-whisper
 
 # Pre-download lightweight U2Netp ONNX model (~4.5 MB) for instant background removal
+# and Kim_Vocal_2.onnx (~64 MB) for CapCut-grade vocal separation before Whisper subtitles
 RUN mkdir -p /opt/models \
-  && curl -fsSL -o /opt/models/u2netp.onnx \
-     "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx" \
-  || true
+  && (curl -fsSL -o /opt/models/u2netp.onnx \
+     "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx" || true) \
+  && (curl -fsSL -L -o /opt/models/Kim_Vocal_2.onnx \
+     "https://huggingface.co/Blane187/all_public_uvr_models/resolve/main/Kim_Vocal_2.onnx" || true)
 
 WORKDIR /app
 COPY --from=backend-builder /app/backend/target/release/dory-backend /usr/local/bin/dory-backend
@@ -49,6 +51,7 @@ ENV DORY_PORT=8088 \
     DORY_STATIC_DIR=/app/static \
     DORY_PYTHON_BIN=/opt/venv/bin/python \
     DORY_BG_MODEL_PATH=/opt/models/u2netp.onnx \
+    DORY_VOCAL_MODEL_PATH=/opt/models/Kim_Vocal_2.onnx \
     DORY_WHISPER_CACHE=/data/cache/whisper \
     RUST_LOG=dory_backend=info,tower_http=info
 
