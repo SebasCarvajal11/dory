@@ -10,24 +10,10 @@ use crate::core::python_runtime::probe_ai_runtime;
 
 const REFRAME_MARKER: &str = "DORY_REFRAME_JSON:";
 
-/// Reads the container display rotation (degrees CW, 0/90/180/270) from ffprobe metadata
-/// (`side_data_list[].rotation` or `tags.rotate`). OpenCV ignores some mobile rotation tags.
-fn probe_video_rotation(path: &str) -> i32 {
-    let Some(ffprobe) = find_ffprobe() else { return 0 };
-    let Ok(out) = silent_command(&ffprobe)
-        .args([
-            "-v", "error", "-select_streams", "v:0",
-            "-show_entries", "stream_side_data=rotation:stream_tags=rotate",
-            "-of", "json", path,
-        ])
-        .output()
-    else {
-        return 0;
-    };
-    if !out.status.success() {
-        return 0;
-    }
-    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+/// Parses container display rotation (degrees CW, 0/90/180/270) from ffprobe JSON output
+/// (`side_data_list[].rotation` or `tags.rotate`).
+fn parse_rotation_from_ffprobe_json(stdout: &[u8]) -> i32 {
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(stdout) else {
         return 0;
     };
     let Some(st) = val.get("streams").and_then(|v| v.as_array()).and_then(|a| a.first()) else {
@@ -53,6 +39,26 @@ fn probe_video_rotation(path: &str) -> i32 {
         }
     }
     0
+}
+
+/// Reads the container display rotation (degrees CW, 0/90/180/270) from ffprobe metadata
+/// (`side_data_list[].rotation` or `tags.rotate`). OpenCV ignores some mobile rotation tags.
+fn probe_video_rotation(path: &str) -> i32 {
+    let Some(ffprobe) = find_ffprobe() else { return 0 };
+    let Ok(out) = silent_command(&ffprobe)
+        .args([
+            "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream_side_data=rotation:stream_tags=rotate",
+            "-of", "json", path,
+        ])
+        .output()
+    else {
+        return 0;
+    };
+    if !out.status.success() {
+        return 0;
+    }
+    parse_rotation_from_ffprobe_json(&out.stdout)
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -142,8 +148,8 @@ fn auto_reframe_sync(
         .python_bin
         .filter(|_| probe.has_opencv_haar)
         .ok_or("OpenCV con soporte de detección de rostros no está disponible en el servidor.")?;
-    let probed_rot = probe_video_rotation(path);
-    let effective_rot = ((rotation as i32) + probed_rot).rem_euclid(360) as u32;
+    let probed_rot = probe_video_rotation(path).rem_euclid(360) as u32;
+    let user_rot = rotation % 360;
     let safe_start = if source_start.is_finite() { source_start.max(0.0) } else { 0.0 };
     let safe_dur = if source_duration.is_finite() { source_duration.max(0.5) } else { 0.5 };
     let safe_speed = if speed.is_finite() { speed.clamp(0.5, 2.0) } else { 1.0 };
@@ -155,6 +161,7 @@ path = sys.argv[1]
 start_s, dur_s, speed = float(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4])
 cx0, cy0, cw0, ch0 = float(sys.argv[5]), float(sys.argv[6]), float(sys.argv[7]), float(sys.argv[8])
 rot, flip_h = int(sys.argv[9]) % 360, sys.argv[10] == "1"
+probed_rot = int(sys.argv[11]) % 360 if len(sys.argv) > 11 else 0
 
 cap = cv2.VideoCapture(path)
 if not cap.isOpened():
@@ -207,6 +214,12 @@ while t <= dur_s:
     ok, frame = cap.retrieve()
     if not ok or frame is None:
         break
+    if probed_rot == 90:
+        frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+    elif probed_rot == 180:
+        frame = cv2.rotate(frame, cv2.ROTATE_180)
+    elif probed_rot == 270:
+        frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
     fh0, fw0 = frame.shape[:2]
     if cx0 > 0.002 or cy0 > 0.002 or cw0 < 0.998 or ch0 < 0.998:
         x1 = max(0, min(fw0 - 2, int(fw0 * cx0)))
@@ -306,8 +319,9 @@ print("DORY_REFRAME_JSON:" + json.dumps(payload))
             &format!("{:.4}", crop_y.clamp(0.0, 0.9)),
             &format!("{:.4}", crop_w.clamp(0.08, 1.0)),
             &format!("{:.4}", crop_h.clamp(0.08, 1.0)),
-            &effective_rot.to_string(),
+            &user_rot.to_string(),
             if flip_h { "1" } else { "0" },
+            &probed_rot.to_string(),
         ])
         .spawn()
         .map_err(|e| format!("No se pudo iniciar el seguimiento de rostro: {e}"))?;
@@ -339,7 +353,19 @@ print("DORY_REFRAME_JSON:" + json.dumps(payload))
 
 #[cfg(test)]
 mod tests {
-    use super::format_reframe_error;
+    use super::{format_reframe_error, parse_rotation_from_ffprobe_json};
+
+    #[test]
+    fn parses_ffprobe_display_rotation_side_data_and_tags() {
+        let side_data = br#"{"streams":[{"side_data_list":[{"rotation":-90}]}]}"#;
+        assert_eq!(parse_rotation_from_ffprobe_json(side_data), 90);
+        let side_data_pos = br#"{"streams":[{"side_data_list":[{"rotation":90}]}]}"#;
+        assert_eq!(parse_rotation_from_ffprobe_json(side_data_pos), 270);
+        let tag_rot = br#"{"streams":[{"tags":{"rotate":"180"}}]}"#;
+        assert_eq!(parse_rotation_from_ffprobe_json(tag_rot), 180);
+        let none = br#"{"streams":[{}]}"#;
+        assert_eq!(parse_rotation_from_ffprobe_json(none), 0);
+    }
 
     #[test]
     fn hides_python_traceback_and_paths_in_reframe_errors() {

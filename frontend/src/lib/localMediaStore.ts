@@ -349,7 +349,29 @@ export class BlobUrlCache {
     return existing.url;
   }
 
-  release(key: string): void {
+  release(key: string, url?: string): void {
+    if (url) {
+      const existing = this.entries.get(key);
+      if (existing && existing.url === url) {
+        existing.refs = Math.max(0, existing.refs - 1);
+        existing.lastUsed = Date.now();
+        return;
+      }
+      for (let i = this.retired.length - 1; i >= 0; i--) {
+        const r = this.retired[i];
+        if (r.key !== key || r.url !== url) continue;
+        r.refs = Math.max(0, r.refs - 1);
+        if (r.refs === 0) {
+          this.retired.splice(i, 1);
+          try {
+            this.revokeUrl(r.url);
+          } catch {
+            // Ignore
+          }
+        }
+        return;
+      }
+    }
     const existing = this.entries.get(key);
     if (existing) {
       existing.refs = Math.max(0, existing.refs - 1);
@@ -688,7 +710,7 @@ export interface LocalMediaStore {
     fingerprint?: LocalMediaFingerprint
   ) => Promise<{ key: string; url: string; meta: LocalMediaMeta } | null>;
   peekLocalUrl: (key: string) => string | null;
-  releaseLocalUrl: (key: string) => void;
+  releaseLocalUrl: (key: string, url?: string) => void;
   invalidateLocalUrl: (key: string, force?: boolean) => boolean;
   revokeUnusedUrls: (keepKeys?: Set<string>) => number;
   relinkKey: (
@@ -1041,7 +1063,7 @@ export function createLocalMediaStore(
     getMediaFile,
     acquireLocalUrl,
     peekLocalUrl: (k) => urlCache.peek(k),
-    releaseLocalUrl: (k) => urlCache.release(k),
+    releaseLocalUrl: (k, url) => urlCache.release(k, url),
     invalidateLocalUrl: (k, force) => urlCache.invalidate(k, force),
     revokeUnusedUrls: (keepKeys) => urlCache.revokeUnused(keepKeys),
     relinkKey,

@@ -28,6 +28,30 @@ use crate::core::studio_models::{
 use crate::core::exec::{low_priority_command, try_acquire_heavy_job};
 
 const MAX_REVERSED_SECS: f64 = 45.0;
+/// Safe upper bound (~1.5 GB) for FFmpeg's in-memory `reverse` frame buffer so 4K/60fps/10-bit
+/// clips never OOM-kill the container.
+const MAX_REVERSED_BUFFER_BYTES: f64 = 1_500_000_000.0;
+
+/// Computes safe `(max_w, max_h)` dimensions for FFmpeg's `reverse` filter so decoded frames
+/// stay within `MAX_REVERSED_BUFFER_BYTES`. Returns `Err` if even downscaled to ~640p it would exceed budget.
+fn capped_reverse_dims(w: u32, h: u32, fps: f64, span_secs: f64, is_10bit: bool) -> Result<(u32, u32), String> {
+    let bpp = if is_10bit { 3.0 } else { 1.5 };
+    let safe_fps = fps.max(1.0);
+    let safe_span = span_secs.max(0.1);
+    let raw_bytes = (w as f64) * (h as f64) * bpp * safe_fps * safe_span;
+    if raw_bytes <= MAX_REVERSED_BUFFER_BYTES {
+        return Ok((w, h));
+    }
+    let scale = (MAX_REVERSED_BUFFER_BYTES / raw_bytes).sqrt().clamp(0.0, 1.0);
+    let cw = (((w as f64) * scale).floor() as u32 / 2) * 2;
+    let ch = (((h as f64) * scale).floor() as u32 / 2) * 2;
+    if cw.max(ch) < 640 || cw.min(ch) < 320 {
+        return Err(format!(
+            "El tramo en reversa ({safe_span:.1} s a {safe_fps:.0} fps) supera el límite seguro de memoria. Divídelo en tramos más cortos."
+        ));
+    }
+    Ok((cw, ch))
+}
 
 struct TempFilesGuard(Vec<PathBuf>);
 
@@ -1277,8 +1301,10 @@ fn export_studio_with_progress(
             } else {
                 "yuv420p"
             };
+            let is_10bit = rev_pix == "yuv420p10le";
+            let (rev_w, rev_h) = capped_reverse_dims(w, h, fps_f64, sl.span, is_10bit)?;
             // Apply crop/rotation BEFORE limiting size & reversing so portrait/rotated videos are never squashed
-            chain.push_str(&format!(",fps={fps_str},scale='min(iw,{w})':'min(ih,{h})':force_original_aspect_ratio=decrease:flags=lanczos,format={rev_pix},reverse,setpts=PTS-STARTPTS"));
+            chain.push_str(&format!(",fps={fps_str},scale='min(iw,{rev_w})':'min(ih,{rev_h})':force_original_aspect_ratio=decrease:flags=lanczos,format={rev_pix},reverse,setpts=PTS-STARTPTS"));
         }
         if let Some(ck) = chroma_filter_for(c) { chain.push(','); chain.push_str(&ck); }
 
@@ -2644,5 +2670,21 @@ mod tests {
         let mp3_res = export_studio_with_progress(mp3_proj, StudioExportMode::AudioMp3, |_| {})
             .expect("MP3 export with echo + mid-fade + loudnorm should succeed");
         assert!(mp3_res.size_bytes > 5_000, "MP3 unexpectedly tiny: {}", mp3_res.size_bytes);
+    }
+
+    #[test]
+    fn capped_reverse_dims_prevents_oom_on_high_res_or_60fps() {
+        // Short 720p 30fps stays at native dims
+        assert_eq!(capped_reverse_dims(1280, 720, 30.0, 10.0, false).unwrap(), (1280, 720));
+        // 4K 30fps 45s would be ~16.8 GB raw; must downscale strictly within 1.5 GB budget
+        let (cw, ch) = capped_reverse_dims(3840, 2160, 30.0, 45.0, false).unwrap();
+        assert!(cw <= 1280 && ch <= 720 && cw % 2 == 0 && ch % 2 == 0);
+        assert!((cw as f64) * (ch as f64) * 1.5 * 30.0 * 45.0 <= MAX_REVERSED_BUFFER_BYTES);
+        // 10-bit 1080p 60fps 45s would be ~16.8 GB raw and falls below 640p floor -> rejected cleanly
+        assert!(capped_reverse_dims(1920, 1080, 60.0, 45.0, true).is_err());
+        // 10-bit 1080p 60fps 20s caps cleanly within 1.5 GB budget
+        let (cw10, ch10) = capped_reverse_dims(1920, 1080, 60.0, 20.0, true).unwrap();
+        assert!(cw10 < 1920 && ch10 < 1080 && cw10 % 2 == 0 && ch10 % 2 == 0);
+        assert!((cw10 as f64) * (ch10 as f64) * 3.0 * 60.0 * 20.0 <= MAX_REVERSED_BUFFER_BYTES);
     }
 }

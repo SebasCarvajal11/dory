@@ -328,8 +328,13 @@ pub async fn check_storage_budget_async(
 
 const MAX_RATE_LIMIT_BUCKETS: usize = 10_000;
 
+struct RateBucket {
+    window: Duration,
+    hits: VecDeque<Instant>,
+}
+
 struct RateLimiter {
-    buckets: HashMap<String, VecDeque<Instant>>,
+    buckets: HashMap<String, RateBucket>,
 }
 
 impl RateLimiter {
@@ -345,11 +350,13 @@ impl RateLimiter {
 
     fn allow_at(&mut self, key: &str, limit: usize, window: Duration, now: Instant) -> bool {
         if self.buckets.len() >= MAX_RATE_LIMIT_BUCKETS && !self.buckets.contains_key(key) {
-            self.buckets.retain(|_, q| {
-                while q.front().map(|t| now.duration_since(*t) > window).unwrap_or(false) {
-                    q.pop_front();
+            // Prune each bucket against its OWN window so short-window bursts (e.g. 60s API)
+            // never wipe out long-window limits (e.g. 3600s session creation).
+            self.buckets.retain(|_, b| {
+                while b.hits.front().map(|t| now.duration_since(*t) > b.window).unwrap_or(false) {
+                    b.hits.pop_front();
                 }
-                !q.is_empty()
+                !b.hits.is_empty()
             });
             // If still at capacity after pruning expired buckets, evict the oldest active entries
             // instead of wiping the entire table (which would let attackers reset all limits).
@@ -358,7 +365,7 @@ impl RateLimiter {
                 let mut by_age: Vec<(String, Instant)> = self
                     .buckets
                     .iter()
-                    .map(|(k, q)| (k.clone(), q.back().copied().unwrap_or(now)))
+                    .map(|(k, b)| (k.clone(), b.hits.back().copied().unwrap_or(now)))
                     .collect();
                 by_age.sort_by_key(|(_, ts)| *ts);
                 for (k, _) in by_age.into_iter().take(to_evict) {
@@ -366,14 +373,18 @@ impl RateLimiter {
                 }
             }
         }
-        let q = self.buckets.entry(key.to_string()).or_default();
-        while q.front().map(|t| now.duration_since(*t) > window).unwrap_or(false) {
-            q.pop_front();
+        let b = self.buckets.entry(key.to_string()).or_insert_with(|| RateBucket {
+            window,
+            hits: VecDeque::new(),
+        });
+        b.window = window;
+        while b.hits.front().map(|t| now.duration_since(*t) > window).unwrap_or(false) {
+            b.hits.pop_front();
         }
-        if q.len() >= limit {
+        if b.hits.len() >= limit {
             return false;
         }
-        q.push_back(now);
+        b.hits.push_back(now);
         true
     }
 }
@@ -1230,5 +1241,21 @@ mod tests {
             assert!(p.exists(), "should keep real file {}", p.display());
         }
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rate_limiter_preserves_long_window_buckets_on_short_window_prune() {
+        let mut rl = RateLimiter::new();
+        let t0 = Instant::now();
+        assert!(rl.allow_at("new_session_ip:1.2.3.4", 1, Duration::from_secs(3600), t0));
+        // Fill table to MAX_RATE_LIMIT_BUCKETS with expired 60s API buckets at t0
+        for i in 0..MAX_RATE_LIMIT_BUCKETS {
+            assert!(rl.allow_at(&format!("api_sid:s{i}"), 5, Duration::from_secs(60), t0));
+        }
+        // Trigger prune at t1 = t0 + 120s with a 60s window:
+        // expired 60s buckets are removed, while the 3600s bucket must stay active.
+        let t1 = t0 + Duration::from_secs(120);
+        assert!(rl.allow_at("api_sid:trigger", 5, Duration::from_secs(60), t1));
+        assert!(!rl.allow_at("new_session_ip:1.2.3.4", 1, Duration::from_secs(3600), t1));
     }
 }

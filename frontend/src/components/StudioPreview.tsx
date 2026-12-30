@@ -78,7 +78,9 @@ const SUPPORTS_CTX_FILTER = (() => {
   try {
     const c = document.createElement("canvas");
     const ctx = c.getContext("2d");
-    return Boolean(ctx && "filter" in ctx);
+    if (!ctx || !("filter" in ctx)) return false;
+    ctx.filter = "blur(4px)";
+    return ctx.filter === "blur(4px)" || ctx.filter !== "none";
   } catch {
     return false;
   }
@@ -277,6 +279,7 @@ function SyncedVideo({
   proxySrc,
   onProxyError,
   localUrl,
+  localUrlMap,
   onLocalUrlError,
   isLocalOnly = false,
   isMissing = false,
@@ -303,6 +306,7 @@ function SyncedVideo({
   proxySrc?: string;
   onProxyError?: (src: string, badProxyPath: string) => void;
   localUrl?: string;
+  localUrlMap?: Record<string, string>;
   onLocalUrlError?: (src: string, badLocalUrl: string) => void;
   isLocalOnly?: boolean;
   isMissing?: boolean;
@@ -337,7 +341,7 @@ function SyncedVideo({
     ? getAnimatedClipState(clip, Math.max(0, local)).volume
     : clip.volume;
   const envVol = computeAudioEnvelope({ ...clip, volume: animVol }, playhead, ducked) * masterGain;
-  const revAudioSrc = useReversedAudioSrc(clip, clip.reversed && !muted && clip.hasEmbeddedAudio, isLocalOnly);
+  const revAudioSrc = useReversedAudioSrc(clip, clip.reversed && !muted && clip.hasEmbeddedAudio, isLocalOnly, localUrlMap);
   const useLocal = Boolean(localUrl && !localFailed);
   const useProxy = Boolean(!useLocal && proxySrc && !proxyFailed && project.previewQuality && project.previewQuality !== "full");
   const serverVideoSrc = convertFileSrc(useProxy ? proxySrc! : clip.src) || undefined;
@@ -859,6 +863,7 @@ function SyncedAudio({
   ducked,
   masterGain,
   localUrl,
+  localUrlMap,
   onLocalUrlError,
   isLocalOnly = false,
 }: {
@@ -871,6 +876,7 @@ function SyncedAudio({
   ducked: boolean;
   masterGain: number;
   localUrl?: string;
+  localUrlMap?: Record<string, string>;
   onLocalUrlError?: (src: string, badLocalUrl: string) => void;
   isLocalOnly?: boolean;
 }) {
@@ -885,7 +891,7 @@ function SyncedAudio({
   useEffect(() => {
     setLocalFailed(false);
   }, [clip.src, localUrl]);
-  const revAudioSrc = useReversedAudioSrc(clip, clip.reversed && !muted, isLocalOnly);
+  const revAudioSrc = useReversedAudioSrc(clip, clip.reversed && !muted, isLocalOnly, localUrlMap);
   const local = Math.max(0, playhead - clip.timelineStart);
   const target = clip.reversed
     ? Math.max(0, local * clip.speed)
@@ -1488,6 +1494,7 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
                     proxySrc={l.proxyMap?.[baseClip.src]}
                     onProxyError={l.onProxyError}
                     localUrl={l.localUrlMap?.[baseClip.src]}
+                    localUrlMap={l.localUrlMap}
                     onLocalUrlError={l.onLocalUrlError}
                     isLocalOnly={Boolean(l.localOnlyPaths?.has(baseClip.src))}
                     isMissing={Boolean(l.missingPaths?.has(baseClip.src))}
@@ -1705,6 +1712,7 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
                 proxySrc={l.proxyMap?.[ov.src]}
                 onProxyError={l.onProxyError}
                 localUrl={l.localUrlMap?.[ov.src]}
+                localUrlMap={l.localUrlMap}
                 onLocalUrlError={l.onLocalUrlError}
                 isLocalOnly={Boolean(l.localOnlyPaths?.has(ov.src))}
                 isMissing={Boolean(l.missingPaths?.has(ov.src))}
@@ -1978,6 +1986,7 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
             ducked={voiceActive && !a.isVoice && !isSfx}
             masterGain={masterGain * trackGainFor(a.trackId)}
             localUrl={l.localUrlMap?.[a.src]}
+            localUrlMap={l.localUrlMap}
             onLocalUrlError={l.onLocalUrlError}
             isLocalOnly={Boolean(l.localOnlyPaths?.has(a.src))}
           />

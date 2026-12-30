@@ -316,7 +316,7 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
   const selectedLocked = Boolean(selectedClip && tracks.find((t) => t.id === selectedClip.trackId)?.locked);
   const canDetach = Boolean(selectedClip && !selectedLocked && selectedClip.kind === "video" && selectedClip.hasEmbeddedAudio);
 
-  const rulerStep = pxPerSec >= 110 ? 1 : pxPerSec >= 45 ? 2 : pxPerSec >= 22 ? 5 : 10;
+  const rulerStep = pxPerSec >= 110 ? 1 : pxPerSec >= 45 ? 2 : pxPerSec >= 22 ? 5 : pxPerSec >= 10 ? 10 : pxPerSec >= 5 ? 30 : 60;
   const ticks = useMemo(() => {
     const minT = Math.max(0, Math.floor(viewRange.start / pxPerSec / rulerStep) * rulerStep);
     const maxT = Math.min(totalDur, Math.ceil(viewRange.end / pxPerSec / rulerStep) * rulerStep);

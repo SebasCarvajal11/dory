@@ -48,15 +48,14 @@ fn compute_mask_cache_key(path: &str, is_image: bool, source_start: f64, source_
     Some(full[..20].to_string())
 }
 
-/// Removes orphaned mask files from the session's `assets/bg_masks/` folder
-/// that are not referenced by `keep_paths`.
-pub fn cleanup_orphan_bg_masks(keep_paths: &[String]) -> u32 {
-    let out_dir = studio_media_subdir("bg_masks");
+/// Removes orphaned mask files from a `bg_masks` folder that are not referenced by `keep_paths`.
+/// Recent `.tmp_*` files (< 2 hours old) are skipped so active `bg/remove` jobs are never interrupted.
+fn cleanup_orphan_bg_masks_in_dir(out_dir: &Path, keep_paths: &[String]) -> u32 {
     let keep: HashSet<String> = keep_paths
         .iter()
         .filter_map(|p| Path::new(p).file_name().and_then(|n| n.to_str()).map(|s| s.to_string()))
         .collect();
-    let Ok(entries) = fs::read_dir(&out_dir) else {
+    let Ok(entries) = fs::read_dir(out_dir) else {
         return 0;
     };
     let mut removed = 0u32;
@@ -68,11 +67,27 @@ pub fn cleanup_orphan_bg_masks(keep_paths: &[String]) -> u32 {
         let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
+        if fname.starts_with(".tmp_") {
+            let is_stale = fs::metadata(&p)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .map(|d| d.as_secs() >= 7200)
+                .unwrap_or(false);
+            if !is_stale {
+                continue;
+            }
+        }
         if !keep.contains(fname) && fs::remove_file(&p).is_ok() {
             removed += 1;
         }
     }
     removed
+}
+
+pub fn cleanup_orphan_bg_masks(keep_paths: &[String]) -> u32 {
+    let out_dir = studio_media_subdir("bg_masks");
+    cleanup_orphan_bg_masks_in_dir(&out_dir, keep_paths)
 }
 
 fn probe_display_dims(path: &str) -> Option<(u32, u32)> {
@@ -474,4 +489,33 @@ if enc_rc != 0:
         is_image: false,
         cached: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn cleanup_preserves_keep_paths_and_active_tmp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "dory_bg_cleanup_{}_{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let keep_file = dir.join("mask_keep.mp4");
+        let orphan_file = dir.join("mask_orphan.mp4");
+        let active_tmp = dir.join(".tmp_abc_123.mp4");
+        fs::write(&keep_file, b"keep").unwrap();
+        fs::write(&orphan_file, b"orphan").unwrap();
+        fs::write(&active_tmp, b"working").unwrap();
+
+        let removed = cleanup_orphan_bg_masks_in_dir(&dir, &["assets/bg_masks/mask_keep.mp4".to_string()]);
+        assert_eq!(removed, 1);
+        assert!(keep_file.exists());
+        assert!(!orphan_file.exists());
+        assert!(active_tmp.exists(), "must not delete active .tmp_ mask file");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

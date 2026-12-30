@@ -358,14 +358,24 @@ def separate_vocals_mdx_file(wav_path, sess, ffmpeg_bin, on_step=None, n_fft=768
         )
         import threading
         out_chunks = []
+        err_chunks = []
         def _drain_stdout():
             while True:
                 b = ff.stdout.read(65536)
                 if not b:
                     break
                 out_chunks.append(b)
+        def _drain_stderr():
+            while True:
+                b = ff.stderr.read(4096)
+                if not b:
+                    break
+                if len(err_chunks) < 16:
+                    err_chunks.append(b)
         reader = threading.Thread(target=_drain_stdout, daemon=True)
+        err_reader = threading.Thread(target=_drain_stderr, daemon=True)
         reader.start()
+        err_reader.start()
 
         try:
             for step_idx, st in enumerate(starts):
@@ -417,11 +427,15 @@ def separate_vocals_mdx_file(wav_path, sess, ffmpeg_bin, on_step=None, n_fft=768
                     eta_sep = (elapsed / done) * (total_steps - done) if done > 0 else None
                     on_step(done, total_steps, eta_sep)
         finally:
-            if ff.stdin:
-                ff.stdin.close()
+            try:
+                if ff.stdin:
+                    ff.stdin.close()
+            except Exception:
+                pass
             reader.join(timeout=120)
+            err_reader.join(timeout=10)
             rc = ff.wait()
-            stderr_b = ff.stderr.read() if ff.stderr else b""
+            stderr_b = b"".join(err_chunks)
         if rc != 0:
             raise RuntimeError(f"FFmpeg resample falló: {stderr_b.decode('utf-8', 'ignore').strip()}")
         raw_out = b"".join(out_chunks)

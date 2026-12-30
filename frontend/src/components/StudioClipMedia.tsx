@@ -30,11 +30,15 @@ function putBounded<T>(cache: Map<string, T>, key: string, value: T) {
   cache.set(key, value);
 }
 
+const MAX_LOCAL_WAVEFORM_BYTES = 48 * 1024 * 1024;
+
 /** Extracts waveform peaks locally in the browser from a `blob:` URL (no server round-trip). */
 async function extractLocalWaveform(blobUrl: string, bins = 200): Promise<number[]> {
   try {
     const resp = await fetch(blobUrl);
-    const buf = await resp.arrayBuffer();
+    const blob = await resp.blob();
+    if (blob.size <= 0 || blob.size > MAX_LOCAL_WAVEFORM_BYTES) return [];
+    const buf = await blob.arrayBuffer();
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return [];
     const ctx = new AudioCtx();

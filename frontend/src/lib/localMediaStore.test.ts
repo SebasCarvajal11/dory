@@ -256,23 +256,24 @@ describe("BlobUrlCache ref counting and safe revocation", () => {
     expect(revoke).not.toHaveBeenCalled();
     expect(cache.retiredCount).toBe(1);
 
-    // Acquiring a fresh URL at the same key does not touch the retired one
+    // Acquiring a fresh URL at the same key while oldUrl is still retired
     const newUrl = cache.acquire("k", new Blob(["new"]));
     expect(newUrl).not.toBe(oldUrl);
 
-    // Wait: releasing active entry decrements active ref first, then retired on next releases
-    // Simulate direct detach release when no active replacement exists:
-    cache.release("k"); // active 1 -> 0
-    cache.detach("k"); // active removed immediately
-    expect(revoke).toHaveBeenCalledWith(newUrl);
-
-    // First release on retired key: refs 2 -> 1
-    cache.release("k");
+    // Releasing by specific oldUrl must decrement retired oldUrl (NOT active newUrl!)
+    cache.release("k", oldUrl); // retired 2 -> 1
+    expect(cache.getRefCount("k")).toBe(1);
     expect(revoke).not.toHaveBeenCalledWith(oldUrl);
-    // Second release on retired key: refs 1 -> 0 -> revoked immediately!
-    cache.release("k");
+    cache.release("k", oldUrl); // retired 1 -> 0 -> revoked immediately!
     expect(revoke).toHaveBeenCalledWith(oldUrl);
     expect(cache.retiredCount).toBe(0);
+    expect(cache.getRefCount("k")).toBe(1);
+
+    // Releasing active replacement by its URL drops it to 0 and revokeUnused frees it
+    cache.release("k", newUrl);
+    expect(cache.getRefCount("k")).toBe(0);
+    cache.revokeUnused();
+    expect(revoke).toHaveBeenCalledWith(newUrl);
   });
 });
 

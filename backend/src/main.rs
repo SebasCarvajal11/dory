@@ -78,6 +78,10 @@ async fn main() {
             "/media/upload/chunk",
             post(routes::media::upload_media_chunk).layer(DefaultBodyLimit::max(24 * 1024 * 1024)),
         )
+        .route(
+            "/media/upload/chunk/{upload_id}",
+            axum::routing::delete(routes::media::abort_media_chunk_upload),
+        )
         .route("/media/upload/complete", post(routes::media::complete_media_chunk_upload))
         .route("/media/precheck", post(routes::media::precheck_media))
         .route(

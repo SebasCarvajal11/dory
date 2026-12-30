@@ -264,49 +264,67 @@ async function uploadFileChunked(file: File, onCancelReady: (fn: () => void) => 
   const uploadId = `u_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
   const ctrl = new AbortController();
   onCancelReady(() => ctrl.abort());
-  for (let i = 0; i < totalChunks; i++) {
-    if (ctrl.signal.aborted) throw new Error("Subida cancelada.");
-    const start = i * CHUNK_SIZE_BYTES;
-    const end = Math.min(file.size, start + CHUNK_SIZE_BYTES);
-    const chunk = file.slice(start, end);
-    const pct = Math.min(98, Math.round((i / totalChunks) * 100));
+  try {
+    for (let i = 0; i < totalChunks; i++) {
+      if (ctrl.signal.aborted) throw new Error("Subida cancelada.");
+      const start = i * CHUNK_SIZE_BYTES;
+      const end = Math.min(file.size, start + CHUNK_SIZE_BYTES);
+      const chunk = file.slice(start, end);
+      const pct = Math.min(98, Math.round((i / totalChunks) * 100));
+      pendingUploadHandler?.({
+        label: `Subiendo ${file.name} (${i + 1}/${totalChunks})… ${pct}%`,
+        percent: pct,
+        fileName: file.name,
+        canCancel: true,
+      });
+      const resp = await fetch(`${getApiBase()}/api/media/upload/chunk`, {
+        method: "POST",
+        credentials: "same-origin",
+        signal: ctrl.signal,
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Upload-Id": uploadId,
+          "X-Chunk-Index": String(i),
+          "X-Chunk-Total": String(totalChunks),
+        },
+        body: chunk,
+      });
+      if (!resp.ok) {
+        const text = await resp.text().catch(() => "");
+        throw new Error(text || `Error HTTP ${resp.status}`);
+      }
+    }
     pendingUploadHandler?.({
-      label: `Subiendo ${file.name} (${i + 1}/${totalChunks})… ${pct}%`,
-      percent: pct,
+      label: `Verificando ${file.name}…`,
+      percent: 99,
       fileName: file.name,
       canCancel: true,
     });
-    const resp = await fetch(`${getApiBase()}/api/media/upload/chunk`, {
+    const completeResp = await fetch(`${getApiBase()}/api/media/upload/complete`, {
       method: "POST",
       credentials: "same-origin",
       signal: ctrl.signal,
-      headers: {
-        "Content-Type": "application/octet-stream",
-        "X-Upload-Id": uploadId,
-        "X-Chunk-Index": String(i),
-        "X-Chunk-Total": String(totalChunks),
-      },
-      body: chunk,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        uploadId,
+        fileName: file.name,
+        totalChunks,
+      }),
     });
-    if (!resp.ok) {
-      const text = await resp.text().catch(() => "");
-      throw new Error(text || `Error HTTP ${resp.status}`);
+    if (!completeResp.ok) {
+      const text = await completeResp.text().catch(() => "");
+      throw new Error(text || `Error HTTP ${completeResp.status}`);
     }
+    return (await completeResp.json()) as UploadedMediaItem;
+  } catch (err) {
+    // Immediately release partial chunks on the server so session quota is freed
+    void fetch(`${getApiBase()}/api/media/upload/chunk/${encodeURIComponent(uploadId)}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+      keepalive: true,
+    }).catch(() => {});
+    throw err;
   }
-  pendingUploadHandler?.({
-    label: `Verificando ${file.name}…`,
-    percent: 99,
-    fileName: file.name,
-    canCancel: false,
-  });
-  return reqJson<UploadedMediaItem>("/api/media/upload/complete", {
-    method: "POST",
-    body: JSON.stringify({
-      uploadId,
-      fileName: file.name,
-      totalChunks,
-    }),
-  });
 }
 
 export async function uploadFileToServer(file: File): Promise<UploadedMediaItem> {

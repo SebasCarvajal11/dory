@@ -410,7 +410,7 @@ export function EditorStudioWindow({
       }).catch(() => null);
       if (!acquired) return;
       if (failedLocalUrlsRef.current.has(acquired.url)) {
-        localMediaStore.releaseLocalUrl(acquired.key);
+        localMediaStore.releaseLocalUrl(acquired.key, acquired.url);
         return;
       }
       const prevKey = localKeysRef.current.get(relPath);
@@ -432,7 +432,7 @@ export function EditorStudioWindow({
       localKeysRef.current.delete(src);
       const stillReferenced = Array.from(localKeysRef.current.values()).includes(key);
       if (!stillReferenced) {
-        localMediaStore.releaseLocalUrl(key);
+        localMediaStore.releaseLocalUrl(key, badUrl);
         localMediaStore.invalidateLocalUrl(key, false);
       }
     }

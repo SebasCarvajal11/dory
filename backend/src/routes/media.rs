@@ -536,6 +536,26 @@ pub async fn complete_media_chunk_upload(
     }))
 }
 
+/// Deletes an aborted or failed chunked upload directory immediately so session quota is freed.
+pub async fn abort_media_chunk_upload(
+    axum::extract::Path(upload_id): axum::extract::Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if !is_valid_upload_id(&upload_id) {
+        return Err((StatusCode::BAD_REQUEST, "Identificador de subida inválido.".to_string()));
+    }
+    let chunk_dir = uploads_dir().join(".chunks").join(&upload_id);
+    let removed = spawn_blocking_in_session(move || {
+        if chunk_dir.is_dir() {
+            fs::remove_dir_all(&chunk_dir).is_ok()
+        } else {
+            false
+        }
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true, "removed": removed })))
+}
+
 struct PartialFileGuard {
     path: std::path::PathBuf,
     committed: bool,
