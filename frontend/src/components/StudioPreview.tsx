@@ -36,8 +36,6 @@ interface StudioPreviewProps {
   onOpenRelink?: (src?: string) => void;
   masterVolume: number;
   masterMuted: boolean;
-  dragOver?: boolean;
-  dragLabel?: string;
   internalDragOver?: boolean;
   onTogglePlay: () => void;
   onToggleLoop?: () => void;
@@ -2281,21 +2279,6 @@ export function StudioPreview(p: StudioPreviewProps) {
       }}
       className="relative flex-1 flex flex-col items-center justify-center p-1.5 md:p-4 min-w-0 min-h-0 bg-[var(--studio-recess)]"
     >
-      {p.dragOver && (
-        <div
-          className="pointer-events-none absolute inset-3 z-40 rounded-[12px] border border-[var(--accent)] backdrop-blur-[4px] flex flex-col items-center justify-center gap-2"
-          style={{ background: "color-mix(in srgb, var(--accent) 12%, rgba(9,10,13,0.72))" }}
-        >
-          <Upload className="w-6 h-6 text-[var(--accent)]" />
-          <p className="text-[13.5px] font-semibold text-[var(--studio-text)]">
-            {p.dragLabel || "Suelta tus archivos en el lienzo"}
-          </p>
-          <p className="font-mono text-[11.5px] text-[var(--studio-text-secondary)]">
-            Video · Imagen · Audio · Subtítulos · Filtros · Proyecto
-          </p>
-        </div>
-      )}
-
       {!hasAny ? (
         <div className="relative w-full max-w-[460px] aspect-[16/10] rounded-[12px] bg-[var(--studio-bg)] border border-[var(--studio-border)] shadow-[0_24px_60px_-20px_rgba(0,0,0,0.8)] p-8 flex flex-col items-center justify-center text-center">
           {/* Optical Viewfinder Corner Reticles */}

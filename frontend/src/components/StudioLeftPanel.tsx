@@ -115,7 +115,6 @@ interface StudioLeftPanelProps {
   micLevel?: number;
   micClipping?: boolean;
   busyVoiceover?: boolean;
-  onOpenColorTab?: () => void;
   colorScopeOverride?: { scope: "clip" | "project"; nonce: number } | null;
   onCancelSubtitles?: () => void;
   activeSid?: string | null;
@@ -125,7 +124,6 @@ interface StudioLeftPanelProps {
   missingPaths: Set<string>;
   localUrlMap?: Record<string, string>;
   localOnlyPaths?: Set<string>;
-  externalDropZone?: string | null;
   onBeginDrag: (e: React.PointerEvent, payload: StudioDragPayload) => void;
   onRemoveBinAsset: (src: string) => void;
   onRelinkAsset: (oldSrc: string, kind: "video" | "image" | "audio") => void;
@@ -361,9 +359,7 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
         {p.tab === "media" && (
           <div
             data-drop-zone="media-bin"
-            className={`flex flex-col gap-3 rounded-[9px] transition ${
-              p.externalDropZone === "media-bin" ? "ring-1 ring-[var(--accent)] bg-[var(--accent-soft)] p-1.5 -m-1.5" : ""
-            }`}
+            className="flex flex-col gap-3 rounded-[9px] transition"
           >
             <div className="text-[11px] font-semibold text-white/65">Importar</div>
             <div className="grid grid-cols-2 gap-1.5">
@@ -1288,9 +1284,7 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
             <div className="h-px bg-white/8 my-0.5" />
             <div
               data-drop-zone="color-lut"
-              className={`rounded-[8px] transition flex flex-col gap-1.5 ${
-                p.externalDropZone === "color-lut" ? "ring-1 ring-[var(--accent)] bg-[var(--accent-soft)] p-1.5 -m-1.5" : ""
-              }`}
+              className="rounded-[8px] transition flex flex-col gap-1.5"
             >
             <div className="text-[11px] font-semibold text-white/65 flex items-center justify-between">
               <span>Filtro de color (.cube / LUT)</span>

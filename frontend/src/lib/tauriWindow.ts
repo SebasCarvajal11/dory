@@ -8,15 +8,6 @@ export interface SafeWindowHandle {
   minimize: () => Promise<void>;
   toggleMaximize: () => Promise<void>;
   close: () => Promise<void>;
-  setProgressBar: (progressPct: number | null) => Promise<void>;
-  onCloseRequested: (handler: (event: { preventDefault: () => void }) => void) => Promise<UnlistenFn>;
-  onDragDropEvent: (
-    handler: EventCallback<{
-      type: string;
-      paths?: string[];
-      position?: { x: number; y: number };
-    }>
-  ) => Promise<UnlistenFn>;
 }
 
 interface HostWindowActions {
@@ -31,10 +22,6 @@ export function registerHostWindowActions(actions: HostWindowActions) {
   hostWindowActions = actions;
 }
 
-export function isTauriRuntime(): boolean {
-  return false;
-}
-
 export function getSafeWindow(): SafeWindowHandle {
   return {
     minimize: async () => {
@@ -46,9 +33,6 @@ export function getSafeWindow(): SafeWindowHandle {
     close: async () => {
       hostWindowActions.close?.();
     },
-    setProgressBar: async () => {},
-    onCloseRequested: async () => () => {},
-    onDragDropEvent: async () => () => {},
   };
 }
 
@@ -162,7 +146,7 @@ export function mediaCrossOrigin(url?: string | null): "anonymous" | undefined {
   return "anonymous";
 }
 
-export function getDownloadUrl(filePath: string): string {
+function getDownloadUrl(filePath: string): string {
   if (!filePath) return "";
   return `${getApiBase()}/api/media/file?path=${encodeURIComponent(filePath)}&download=true`;
 }

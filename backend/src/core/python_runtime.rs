@@ -49,12 +49,10 @@ fn can_run_python_check(python: &Path, check_script: &str) -> bool {
         .unwrap_or(false)
 }
 
-#[allow(dead_code)]
 fn can_import(python: &Path, module: &str) -> bool {
     can_run_python_check(python, &format!("import {module}"))
 }
 
-#[allow(dead_code)]
 pub fn find_python_for_module(module: &str) -> Option<PathBuf> {
     let py = find_python_bin()?;
     if can_import(&py, module) {

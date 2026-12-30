@@ -443,9 +443,6 @@ function pickLocalFile(accept: string): Promise<File | null> {
 }
 
 let lastExportsListCache: ExportListItem[] = [];
-export function getCachedExports(): ExportListItem[] {
-  return lastExportsListCache;
-}
 
 let sessionInitPromise: Promise<SessionInfo> | null = null;
 
@@ -509,9 +506,7 @@ export const api = {
     }),
   exportSrtFile: async (
     cues: SubtitleCue[],
-    _askPath = true,
-    suggestedName?: string | null,
-    _outputDir?: string | null
+    suggestedName?: string | null
   ): Promise<ActionResult> => {
     const res = await reqJson<{ ok: boolean; message: string; path: string }>(
       "/api/studio/srt/export",
@@ -561,8 +556,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify(opts),
     }),
-  openEditorWindow: async () => {},
-  openRecorderWindow: async () => {},
   openPath: async (path: string) => {
     if (path) triggerBrowserDownload(path);
   },
@@ -723,9 +716,6 @@ export const api = {
     );
     return res.message;
   },
-  takePendingOpenProject: async () => null,
-  openWindowsPrivacySettings: async (_page?: "microphone" | "webcam" | "sound") => {},
-  openLogsFolder: async () => {},
   getAuraCacheStats: () =>
     reqJson<{
       totalBytes: number;

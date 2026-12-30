@@ -35,11 +35,6 @@ export const EASE_ENTER: Transition = {
   ease: [0.16, 1, 0.3, 1],
 };
 
-export const VIEW_TRANSITION = {
-  initial: { opacity: 0, y: 4 },
-  animate: { opacity: 1, y: 0, transition: EASE_ENTER },
-};
-
 export const POPOVER_MOTION = {
   initial: { opacity: 0, scale: 0.96, y: -4 },
   animate: { opacity: 1, scale: 1, y: 0, transition: SPRING_SNAPPY },

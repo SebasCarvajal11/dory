@@ -31,7 +31,6 @@ import {
 import { useViewportMode } from "../hooks/useViewportMode";
 import {
   isPayloadCompatibleWithTrack,
-  resolveDropTarget,
   useStudioDrag,
   type StudioDragPayload,
   type StudioDropTarget,
@@ -268,7 +267,6 @@ export function EditorStudioWindow({
     } catch { /* ignore */ }
     return !loadSavedProjectPath() && hasAutosavedDraft();
   });
-  const savedSnapshotRef = useRef<string>(JSON.stringify(project));
   const openRecentRef = useRef<(path: string) => void>(() => {});
   const [confirmNewOpen, setConfirmNewOpen] = useState(false);
   const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
@@ -332,9 +330,6 @@ export function EditorStudioWindow({
   const [showGuides, setShowGuides] = useState(false);
   const [masterVolume, setMasterVolume] = useState(1);
   const [masterMuted, setMasterMuted] = useState(false);
-  const [dragOver, setDragOver] = useState(false);
-  const [extDropZone, setExtDropZone] = useState<string | null>(null);
-  const [extDropInd, setExtDropInd] = useState<TimelineDropIndicator | null>(null);
   const [pendingDropProject, setPendingDropProject] = useState<{ raw: string; path: string } | null>(null);
   const [pendingOpenAction, setPendingOpenAction] = useState<{ kind: "dialog" } | { kind: "recent"; path: string } | null>(null);
   const [serverMissingPaths, setServerMissingPaths] = useState<Set<string>>(new Set());
@@ -751,7 +746,6 @@ export function EditorStudioWindow({
             futureRevsRef.current = [];
             projectRef.current = recovered;
             setProject(recovered);
-            savedSnapshotRef.current = raw;
             const draftDirty = (() => {
               try {
                 const flagged = localStorage.getItem("aura-studio-autosave-dirty");
@@ -791,25 +785,12 @@ export function EditorStudioWindow({
       });
       setExportPct((prev) => (next.stage === "extract" ? Math.round(next.percent) : Math.max(prev, Math.round(next.percent))));
     });
-    void api.takePendingOpenProject().then((p) => {
-      if (p) openRecentRef.current(p);
-    }).catch(() => {});
-    const unlistenClose = win.onCloseRequested((ev) => {
-      if (
-        (dirtyRef.current || busyRef.current !== null || isRecordingVoiceRef.current) &&
-        !allowCloseRef.current
-      ) {
-        ev.preventDefault();
-        setConfirmCloseOpen(true);
-      }
-    });
     return () => {
       cancelled = true;
       void unlisten.then((fn) => fn());
       void unlistenSubProg.then((fn) => fn());
-      void unlistenClose.then((fn) => fn());
     };
-  }, [verifyMediaPaths, win]);
+  }, [verifyMediaPaths]);
 
   // Live elapsed timer so users always see whisper progress is actively advancing
   useEffect(() => {
@@ -825,21 +806,6 @@ export function EditorStudioWindow({
     }, 1000);
     return () => window.clearInterval(id);
   }, [busy]);
-
-  // Mirror long-running export/AI progress into the Windows taskbar button
-  useEffect(() => {
-    const showBar =
-      busy === "export" ||
-      busy === "batch" ||
-      busy === "whisper" ||
-      busy === "bgremove" ||
-      busy === "proxy";
-    if (!showBar) {
-      void win.setProgressBar(null);
-      return;
-    }
-    void win.setProgressBar(exportPct > 0 ? exportPct : 5);
-  }, [busy, exportPct, win]);
 
   useEffect(() => {
     try { localStorage.setItem("aura-studio-autosave-dirty", dirty ? "1" : "0"); } catch { /* ignore */ }
@@ -1189,7 +1155,6 @@ export function EditorStudioWindow({
       if (saved) {
         setProjectFilePath(saved);
         persistProjectPath(saved);
-        savedSnapshotRef.current = JSON.stringify(projectRef.current);
         savedRevRef.current = contentRevRef.current;
         setDirty(false);
         void api.recordRecentStudioProject(saved, projectRef.current.name || fileBaseName(saved))
@@ -1225,7 +1190,6 @@ export function EditorStudioWindow({
         .then(setRecentProjects)
         .catch(() => {});
     }
-    savedSnapshotRef.current = JSON.stringify(next);
     setProxyMap({});
     setPast([]); setFuture([]); selectSingleClip(null); setPlayhead(0); setCropMode(false); setDirty(false);
     await verifyMediaPaths(next);
@@ -1259,7 +1223,6 @@ export function EditorStudioWindow({
     pastRevsRef.current = [];
     futureRevsRef.current = [];
     diskOnlyRef.current = false;
-    savedSnapshotRef.current = JSON.stringify(EMPTY_STUDIO_PROJECT);
     setPlaying(false); setPlayhead(0); selectSingleClip(null); setCropMode(false);
     setProxyMap({});
     setPast([]); setFuture([]); setDirty(false); setServerMissingPaths(new Set());
@@ -2618,117 +2581,6 @@ export function EditorStudioWindow({
     };
   }, []);
 
-  useEffect(() => {
-    const drainQueue = async () => {
-      try {
-        const raw = localStorage.getItem("aura-studio-import-queue-v1");
-        if (!raw) return;
-        const paths = JSON.parse(raw) as unknown;
-        localStorage.removeItem("aura-studio-import-queue-v1");
-        if (!Array.isArray(paths) || paths.length === 0) return;
-        for (const p of paths) {
-          if (typeof p === "string" && p.trim()) {
-            await importMediaPath(p, { silent: paths.length > 1 });
-          }
-        }
-        notify(paths.length > 1 ? `${paths.length} grabaciones importadas.` : "Grabación importada desde Dory.");
-      } catch (e) {
-        notify(String(e), "error");
-      }
-    };
-    void drainQueue();
-    const onFocus = () => void drainQueue();
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [importMediaPath, notify]);
-
-  useEffect(() => {
-    const SUPPORTED = new Set([".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".srt", ".cube", ".json"]);
-    const unlistenPromise = win.onDragDropEvent(async (ev) => {
-      if (ev.payload.type === "leave") {
-        setDragOver(false);
-        setExtDropZone(null);
-        setExtDropInd(null);
-        return;
-      }
-      const dpr = window.devicePixelRatio || 1;
-      const cx = (ev.payload.position?.x ?? 0) / dpr;
-      const cy = (ev.payload.position?.y ?? 0) / dpr;
-      const target = resolveDropTarget(cx, cy, false);
-
-      if (ev.payload.type === "over" || ev.payload.type === "enter") {
-        setDragOver(target?.zone === "preview-canvas" || target?.zone === "preview-stage" || !target);
-        setExtDropZone(target?.zone ?? null);
-        if (target?.zone === "timeline-lane" && target.trackId) {
-          const pxEl = document.querySelector<HTMLElement>("[data-px-per-sec]");
-          const pxPerSec = Number(pxEl?.dataset.pxPerSec) || 64;
-          const timeSec = computeDropTimeFromClientX(cx, target.rect.left, pxPerSec);
-          setExtDropInd({
-            trackId: target.trackId,
-            timeSec,
-            valid: !target.trackLocked,
-            label: target.trackLocked ? "Bloqueada" : formatTimecode(timeSec),
-          });
-        } else {
-          setExtDropInd(null);
-        }
-        return;
-      }
-
-      if (ev.payload.type === "drop") {
-        setDragOver(false);
-        setExtDropZone(null);
-        setExtDropInd(null);
-        const paths = (ev.payload.paths ?? []).filter((p) => SUPPORTED.has(p.slice(p.lastIndexOf(".")).toLowerCase()));
-        if (paths.length === 0) return notify("Formato de archivo no soportado.", "error");
-
-        const pxEl = document.querySelector<HTMLElement>("[data-px-per-sec]");
-        const pxPerSec = Number(pxEl?.dataset.pxPerSec) || 64;
-        const dropOnLane = target?.zone === "timeline-lane" && target.trackId;
-        const dropOnCanvas = target?.zone === "preview-canvas";
-        let cursorTime = dropOnLane ? computeDropTimeFromClientX(cx, target.rect.left, pxPerSec) : undefined;
-        const canvasPos = dropOnCanvas ? computePosPctFromClient(cx, cy, target.rect) : undefined;
-        let okCount = 0;
-        let errCount = 0;
-
-        for (const p of paths) {
-          try {
-            const hasBase = projectRef.current.clips.some((c) => c.trackId === "v1");
-            const ext = p.slice(p.lastIndexOf(".")).toLowerCase();
-            const isVid = [".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"].includes(ext);
-            const forcedKind = dropOnCanvas && isVid && hasBase ? "overlay" : undefined;
-            const res = await importMediaPath(p, {
-              forcedKind,
-              targetTrackId: dropOnLane ? target.trackId : undefined,
-              timelineStart: cursorTime,
-              posX: canvasPos?.posX,
-              posY: canvasPos?.posY,
-              silent: paths.length > 1,
-            });
-            if (res.status === "imported") {
-              okCount += 1;
-              if (cursorTime !== undefined && res.duration > 0) cursorTime = Number((cursorTime + res.duration).toFixed(2));
-            } else {
-              errCount += 1;
-            }
-          } catch (e) {
-            errCount += 1;
-            notify(String(e), "error");
-          }
-        }
-        if (okCount > 0 && paths.length > 1) {
-          notify(errCount > 0 ? `${okCount} importado(s), ${errCount} omitido(s).` : `${okCount} archivo(s) importado(s).`);
-        } else if (okCount === 1 && errCount === 0 && paths.length === 1) {
-          const ext = paths[0].slice(paths[0].lastIndexOf(".")).toLowerCase();
-          if (ext !== ".cube" && ext !== ".json" && ext !== ".srt") {
-            notify(`Importado: ${fileBaseName(paths[0])}`);
-          }
-        }
-      }
-    });
-    return () => { void unlistenPromise.then((fn) => fn()); };
-  }, [win, importMediaPath, notify]);
-
   const fitAudioToVideo = useCallback((clipId: string) => {
     const cur = projectRef.current;
     const clip = cur.clips.find((c) => c.id === clipId && c.kind === "audio");
@@ -3468,7 +3320,7 @@ export function EditorStudioWindow({
       if (cues.length === 0) {
         return notify("No hay subtítulos visibles en el rango activo para exportar.", "info");
       }
-      const res = await api.exportSrtFile(cues, true);
+      const res = await api.exportSrtFile(cues);
       const cancelled = res.message.toLowerCase().includes("cancelad");
       const trackLabel = multiTrack ? cur.tracks.find((t) => t.id === activeSubId)?.label : null;
       notify(
@@ -3701,14 +3553,6 @@ export function EditorStudioWindow({
       setBusyScenes(false);
     }
   }, [selectedClipId, missingPaths, linkedMode, commitFn, beginBusy, endBusy, notify]);
-
-  const openRecorder = useCallback(async () => {
-    try {
-      await api.openRecorderWindow();
-    } catch (e) {
-      notify(String(e), "error");
-    }
-  }, [notify]);
 
   const handleProxyError = useCallback((src: string, badProxyPath: string) => {
     setProxyMap((prev) => {
@@ -4122,7 +3966,6 @@ export function EditorStudioWindow({
     pastRef.current = [];
     futureRef.current = [];
     diskOnlyRef.current = false;
-    savedSnapshotRef.current = JSON.stringify(EMPTY_STUDIO_PROJECT);
     projectRef.current = EMPTY_STUDIO_PROJECT;
     setProject(EMPTY_STUDIO_PROJECT);
     setPast([]);
@@ -4266,7 +4109,7 @@ export function EditorStudioWindow({
           try {
             const baseStem = (cur.exportOptions?.fileStem?.trim() || cur.name?.trim() || "Dory_Studio")
               .replace(/[\\/:*?"<>|]/g, "_");
-            await api.exportSrtFile(cues, false, `${baseStem}_Subtitulos`, cur.exportOptions?.outputDir ?? null);
+            await api.exportSrtFile(cues, `${baseStem}_Subtitulos`);
             done.push("SRT exportado");
           } catch (err) {
             failed.push("SRT");
@@ -4493,7 +4336,6 @@ export function EditorStudioWindow({
     gif: "Creando GIF…",
     audio: "Exportando audio…",
     thumbnail: "Guardando miniatura…",
-    "ai-whisper": "Instalando subtítulos automáticos…",
   };
 
   const applySubEmojis = () => {
@@ -5325,7 +5167,6 @@ export function EditorStudioWindow({
           missingPaths={missingPaths}
           localUrlMap={localUrlMap}
           localOnlyPaths={localOnlyPaths}
-          externalDropZone={extDropZone}
           onBeginDrag={beginDrag}
           onRemoveBinAsset={(src) => {
             const next = { ...projectRef.current, mediaBin: (projectRef.current.mediaBin ?? []).filter((a) => a.src !== src) };
@@ -5369,7 +5210,6 @@ export function EditorStudioWindow({
           missingPaths={missingPaths}
           onOpenRelink={(src) => openRelinkModal(src)}
           masterVolume={masterVolume} masterMuted={masterMuted}
-          dragOver={dragOver}
           internalDragOver={activeDrag?.target?.zone === "preview-canvas"}
           onTogglePlay={togglePlay}
           onToggleLoop={() => setLooping((v) => !v)}
@@ -5588,7 +5428,7 @@ export function EditorStudioWindow({
               ) : (
                 <>
                   <span className="text-[11.5px] font-medium text-[var(--studio-text)] shrink-0">{busyLabel[busy] ?? "Procesando…"}</span>
-                  {busy === "export" || busy === "batch" || busy === "gif" || busy === "audio" || busy === "ai-opencv" || busy === "ai-bgmodel" || busy === "ai-whisper" ? (
+                  {busy === "export" || busy === "batch" || busy === "gif" || busy === "audio" ? (
                     <>
                       <ProgressBar label="Progreso de tarea" percent={exportPct} color="var(--accent)" height={4} />
                       <span className="font-mono text-[11.5px] font-semibold tabular w-9 text-right">{exportPct}%</span>
@@ -5598,7 +5438,7 @@ export function EditorStudioWindow({
                       <div className="h-full w-2/5 rounded-full bg-[var(--accent)] animate-pulse" />
                     </div>
                   )}
-                  {(busy === "export" || busy === "batch" || busy === "gif" || busy === "audio" || busy === "autocut" || busy === "bgremove" || busy === "proxy" || busy === "scenes" || busy === "ai-whisper" || busy === "ai-opencv" || busy === "ai-bgmodel") && (
+                  {(busy === "export" || busy === "batch" || busy === "gif" || busy === "audio" || busy === "autocut" || busy === "bgremove" || busy === "proxy" || busy === "scenes") && (
                     <button
                       type="button"
                       onClick={() => void cancelActiveTask()}
@@ -5808,7 +5648,7 @@ export function EditorStudioWindow({
         autoCutStyle={autoCutStyle} autoCutAutoDb={autoCutAutoDb}
         autoCutLeadPad={autoCutLeadPad} autoCutTailPad={autoCutTailPad}
         autoCutMinKeep={autoCutMinKeep} autoCutMicroFade={autoCutMicroFade}
-        dropIndicator={extDropInd ?? internalDropIndicator}
+        dropIndicator={internalDropIndicator}
         onAutoCutDbChange={setAutoCutDb} onAutoCutMinSecChange={setAutoCutMinSec} onAutoCutPunchInChange={setAutoCutPunchIn}
         onAutoCutStyleChange={applyAutoCutStyle} onAutoCutAutoDbChange={setAutoCutAutoDb}
         onAutoCutLeadPadChange={setAutoCutLeadPad} onAutoCutTailPadChange={setAutoCutTailPad}
