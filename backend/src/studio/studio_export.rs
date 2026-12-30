@@ -900,6 +900,13 @@ fn export_studio_with_progress(
             }
         }
     }
+    if !matches!(mode, StudioExportMode::AudioMp3 | StudioExportMode::AudioM4a | StudioExportMode::AudioWav | StudioExportMode::AudioFlac) {
+        if let Some(wm) = p.watermark.as_ref().filter(|w| w.enabled && !w.path.trim().is_empty()) {
+            if !Path::new(&wm.path).exists() {
+                return Err("Falta el archivo de la marca de agua. Vuelve a subirla o desactívala antes de exportar.".to_string());
+            }
+        }
+    }
 
     let mut visual_clips: Vec<&StudioClip> = p.clips.iter().filter(|c| {
         matches!(c.kind.as_str(), "video" | "image")

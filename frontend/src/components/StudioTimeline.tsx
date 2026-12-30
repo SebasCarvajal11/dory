@@ -706,6 +706,10 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
     };
 
     const onMove = (e: PointerEvent) => {
+      if (e.pointerType === "mouse" && e.buttons === 0 && (dragRef.current || scrubbingRef.current || trackDragRef.current || marqueeRef.current)) {
+        onUp(e);
+        return;
+      }
       if (dragRef.current) {
         applyClipDragAt(e.clientX, e.clientY, e.shiftKey, e.altKey);
         startAutoScrollLoop();

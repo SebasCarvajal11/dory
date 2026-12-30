@@ -78,7 +78,7 @@ pub fn extract_emojis_and_strip(input: &str) -> (String, Vec<String>) {
             // Consume variation selector, skin tone modifiers, and ZWJ-joined emoji chains intact
             loop {
                 while i < chars.len() && (chars[i] == '\u{FE0F}' || is_skin_tone(chars[i])) {
-                    if is_skin_tone(chars[i]) {
+                    if is_skin_tone(chars[i]) || (chars[i] == '\u{FE0F}' && i + 1 < chars.len() && chars[i + 1] == '\u{200D}') {
                         seq.push(chars[i]);
                     }
                     i += 1;

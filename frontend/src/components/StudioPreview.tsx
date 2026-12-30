@@ -1456,6 +1456,7 @@ export function StudioPreview(p: StudioPreviewProps) {
     startDist: number;
     startScale: number;
     lastScale: number;
+    localT: number;
   } | null>(null);
   const cancelEditRef = useRef(false);
   const [stageSize, setStageSize] = useState({ w: 720, h: 480 });
@@ -1786,6 +1787,7 @@ export function StudioPreview(p: StudioPreviewProps) {
                     startDist: Math.hypot(dx, dy),
                     startScale,
                     lastScale: startScale,
+                    localT,
                   };
                 }
               }}
@@ -1801,8 +1803,7 @@ export function StudioPreview(p: StudioPreviewProps) {
                   );
                   st.lastScale = nextScale;
                   if (hasKeyframesFor(st.clip, "scale")) {
-                    const localT = Math.max(0, Math.min(st.clip.duration, getPlayhead() - st.clip.timelineStart));
-                    const nextKfs = upsertKeyframe(st.clip.keyframes, { time: localT, prop: "scale", value: nextScale });
+                    const nextKfs = upsertKeyframe(st.clip.keyframes, { time: st.localT, prop: "scale", value: nextScale });
                     p.onUpdateClipLive(st.clip.id, { keyframes: nextKfs });
                   } else {
                     p.onUpdateClipLive(st.clip.id, { scale: nextScale });
@@ -1815,8 +1816,7 @@ export function StudioPreview(p: StudioPreviewProps) {
                   canvasPinchRef.current = null;
                   if (Math.abs(st.lastScale - st.startScale) >= 0.01) {
                     if (hasKeyframesFor(st.clip, "scale")) {
-                      const localT = Math.max(0, Math.min(st.clip.duration, getPlayhead() - st.clip.timelineStart));
-                      const nextKfs = upsertKeyframe(st.clip.keyframes, { time: localT, prop: "scale", value: st.lastScale });
+                      const nextKfs = upsertKeyframe(st.clip.keyframes, { time: st.localT, prop: "scale", value: st.lastScale });
                       p.onCommitClipPatch(st.clip, { keyframes: nextKfs });
                     } else {
                       p.onCommitClipPatch(st.clip, { scale: st.lastScale });
@@ -1825,7 +1825,15 @@ export function StudioPreview(p: StudioPreviewProps) {
                 }
               }}
               onTouchCancel={() => {
+                const st = canvasPinchRef.current;
                 canvasPinchRef.current = null;
+                if (st) {
+                  if (hasKeyframesFor(st.clip, "scale")) {
+                    p.onUpdateClipLive(st.clip.id, { keyframes: st.clip.keyframes });
+                  } else {
+                    p.onUpdateClipLive(st.clip.id, { scale: st.clip.scale });
+                  }
+                }
               }}
               onPointerDown={(e) => {
                 if (e.target === e.currentTarget && !cropMode && !editingTextId) {

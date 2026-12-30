@@ -298,21 +298,19 @@ describe("spatial & reframe helpers", () => {
   });
 
   it("analyzeImageDataForAutoEnhance keeps p05=0 on dark frames with >5% pure black pixels", () => {
-    // 100 pixels: 10 pure black (luma 0), 90 dark gray (luma 40)
-    // Buggy p05===0 check would skip luma 0 and falsely pick p05=40, collapsing dynRange
+    // 100 pixels: 10 pure black (luma 0), 90 bright gray (luma 180)
+    // Buggy p05===0 check skipped luma 0 and falsely picked p05=180, collapsing dynRange
+    // to 0.15 and cranking contrast to 1.24 instead of ~1.04 (dynRange = 180/255 = 0.706).
     const data = new Uint8ClampedArray(100 * 4);
     for (let i = 0; i < 100; i++) {
-      const v = i < 10 ? 0 : 40;
+      const v = i < 10 ? 0 : 180;
       data[i * 4] = v;
       data[i * 4 + 1] = v;
       data[i * 4 + 2] = v;
       data[i * 4 + 3] = 255;
     }
     const res = analyzeImageDataForAutoEnhance(data);
-    // dynRange = (40 - 0)/255 = 0.15686 -> contrast = 1 + (0.72 - 0.15686)*0.45 ≈ 1.25 -> clamped 1.24
-    // More importantly, brightness must lift significantly (>0.1) and shadows must lift (>0.15)
-    expect(res.brightness).toBeGreaterThan(0.1);
-    expect(res.shadows).toBeGreaterThan(0.15);
+    expect(res.contrast).toBeLessThanOrEqual(1.06);
     expect(res.autoEnhanced).toBe(true);
   });
 });

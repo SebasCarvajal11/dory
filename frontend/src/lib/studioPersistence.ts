@@ -480,7 +480,7 @@ export function suggestProjectFilename(name: string | undefined): string {
     .replace(/\s+/g, "-")
     .slice(0, 48);
   const stem = clean || "mi-proyecto";
-  return stem.toLowerCase().endsWith(".aura.json") ? stem : `${stem}.aura.json`;
+  return stem.toLowerCase().endsWith(".dory.json") ? stem : `${stem}.dory.json`;
 }
 
 export function relinkMediaPath(

@@ -74,7 +74,7 @@ export function Dock({
         }}
       >
         <nav
-          className="dory-dock no-scrollbar pointer-events-auto flex max-w-full items-end gap-1.5 overflow-x-auto [@media(hover:hover)]:overflow-visible rounded-[22px] px-2.5 pb-2 pt-2"
+          className="dory-dock no-scrollbar pointer-events-auto flex max-w-full items-end gap-1.5 overflow-x-auto min-[640px]:[@media(hover:hover)]:overflow-visible rounded-[22px] px-2.5 pb-2 pt-2"
           style={{ marginBottom: "env(safe-area-inset-bottom, 0px)" }}
           aria-label="Dock de DORY"
         >

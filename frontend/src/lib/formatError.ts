@@ -11,7 +11,7 @@ export function formatUiError(err: unknown, fallback = "No se pudo completar la 
 
   const lower = clean.toLowerCase();
   if (lower.includes("__tauri_internals__") || lower.includes("reading 'invoke'") || lower.includes("undefined (reading 'metadata')")) {
-    return "Esta acción requiere ejecutar Aura en su ventana nativa de Windows.";
+    return "Esta acción requiere ejecutar Dory en su ventana nativa de Windows.";
   }
   if (lower.includes("access is denied") || lower.includes("acceso denegado") || lower.includes("os error 5") || lower.includes("elevation")) {
     return "Se requieren privilegios de Administrador. Elévala desde Ajustes e inténtalo de nuevo.";

@@ -130,6 +130,7 @@ export function StudioCropOverlay({ clip, locked = false, mediaBox, onChange, on
     window.addEventListener("blur", cancel);
     window.addEventListener("keydown", onKey, true);
     return () => {
+      cancel();
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", cancel);
@@ -141,13 +142,13 @@ export function StudioCropOverlay({ clip, locked = false, mediaBox, onChange, on
   const start = (e: React.PointerEvent, mode: HandleMode) => {
     if (e.button !== 0 || locked) return;
     e.stopPropagation();
+    const rect = boxRef.current?.getBoundingClientRect();
+    if (!rect || rect.width < 10 || rect.height < 10) return;
     try {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     } catch {
       // Synthetic pointer events may not support capture
     }
-    const rect = boxRef.current?.getBoundingClientRect();
-    if (!rect) return;
     dragRef.current = {
       mode,
       startX: e.clientX,

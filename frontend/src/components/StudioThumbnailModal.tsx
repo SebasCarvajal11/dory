@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Camera, Check, Loader2, X } from "lucide-react";
 import { Dialog } from "./ui/Dialog";
 import { api } from "../lib/api";
@@ -35,7 +35,8 @@ export function StudioThumbnailModal({
   const [loading, setLoading] = useState(false);
   const [selectedTime, setSelectedTime] = useState<number>(currentPlayhead);
   const [error, setError] = useState<string | null>(null);
-  const playheadRef = { current: currentPlayhead };
+  const playheadRef = useRef(currentPlayhead);
+  playheadRef.current = currentPlayhead;
   const videoKey = project.clips
     .filter((c) => c.kind === "video" && c.src)
     .map((c) => `${c.id}:${c.src}:${c.timelineStart}:${c.duration}:${c.sourceStart}:${c.speed}:${c.reversed ? 1 : 0}`)

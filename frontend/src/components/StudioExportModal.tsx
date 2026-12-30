@@ -465,7 +465,8 @@ export function StudioExportModal(p: StudioExportModalProps) {
                         fps: 30,
                         exportOptions: {
                           ...opts,
-                          codec: opts.codec === "prores" ? "h264" : opts.codec,
+                          codec: "h264",
+                          bitDepth: 8,
                           container: "mp4",
                           audioCodec: "aac",
                           maxSizeMb: 16,
@@ -484,7 +485,8 @@ export function StudioExportModal(p: StudioExportModalProps) {
                         fps: 30,
                         exportOptions: {
                           ...opts,
-                          codec: opts.codec === "prores" ? "h264" : opts.codec,
+                          codec: "h264",
+                          bitDepth: 8,
                           container: "mp4",
                           audioCodec: "aac",
                           maxSizeMb: 10,
@@ -503,7 +505,8 @@ export function StudioExportModal(p: StudioExportModalProps) {
                         fps: 30,
                         exportOptions: {
                           ...opts,
-                          codec: opts.codec === "prores" ? "h264" : opts.codec,
+                          codec: "h264",
+                          bitDepth: 8,
                           container: "mp4",
                           audioCodec: "aac",
                           maxSizeMb: 20,

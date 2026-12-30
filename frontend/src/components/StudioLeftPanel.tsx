@@ -118,6 +118,7 @@ interface StudioLeftPanelProps {
   onOpenColorTab?: () => void;
   colorScopeOverride?: { scope: "clip" | "project"; nonce: number } | null;
   onCancelSubtitles?: () => void;
+  activeSid?: string | null;
   hasWhisper?: boolean;
   hasOpencv?: boolean;
   hasBgModel?: boolean;
@@ -151,18 +152,18 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
   const [presetName, setPresetName] = useState("");
   const [subMode, setSubMode] = useState<"script" | "style">("script");
   const [textMode, setTextMode] = useState<"templates" | "stickers" | "logo">("templates");
-  const getFavStorageKey = () => {
+  const favKey = useMemo(() => {
+    if (p.activeSid) return `dory-studio-favs-${p.activeSid}`;
     try {
       const sid = localStorage.getItem(AUTOSAVE_SID_KEY) || "default";
       return `dory-studio-favs-${sid}`;
     } catch {
       return "dory-studio-favs-default";
     }
-  };
-  const [favKey] = useState(getFavStorageKey);
-  const [favorites, setFavorites] = useState<{ src: string; name: string; kind: "video" | "image" | "audio"; duration?: number }[]>(() => {
+  }, [p.activeSid]);
+  const readFavs = (key: string) => {
     try {
-      const raw = localStorage.getItem(getFavStorageKey());
+      const raw = localStorage.getItem(key);
       const parsed = raw ? JSON.parse(raw) : [];
       return Array.isArray(parsed)
         ? parsed.filter((x) => x && typeof x.src === "string" && typeof x.name === "string" && (x.kind === "video" || x.kind === "image" || x.kind === "audio"))
@@ -170,7 +171,11 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
     } catch {
       return [];
     }
-  });
+  };
+  const [favorites, setFavorites] = useState<{ src: string; name: string; kind: "video" | "image" | "audio"; duration?: number }[]>(() => readFavs(favKey));
+  useEffect(() => {
+    setFavorites(readFavs(favKey));
+  }, [favKey]);
   const toggleFavorite = (asset: { src: string; name: string; kind: "video" | "image" | "audio"; duration?: number }) => {
     setFavorites((prev) => {
       const exists = prev.some((x) => x.src === asset.src);
@@ -383,7 +388,7 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                   <span className="flex items-center gap-2 text-[11.5px] font-medium text-white">
                     <Video className="w-3.5 h-3.5 text-[var(--accent)]" /> Grabar pantalla o cámara
                   </span>
-                  <span className="text-[10px] text-[var(--studio-text-secondary)]">Aura</span>
+                  <span className="text-[10px] text-[var(--studio-text-secondary)]">Dory</span>
                 </button>
               )}
             </div>

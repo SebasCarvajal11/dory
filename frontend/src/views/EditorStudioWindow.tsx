@@ -148,6 +148,7 @@ export function EditorStudioWindow() {
   const pastRef = useRef<StudioProject[]>([]);
   const futureRef = useRef<StudioProject[]>([]);
   const [exportsModalOpen, setExportsModalOpen] = useState(false);
+  const [activeSid, setActiveSid] = useState<string | null>(null);
   const [colorScopeOverride, setColorScopeOverride] = useState<{ scope: "clip" | "project"; nonce: number } | null>(null);
   const clipboardClipsRef = useRef<StudioClip[]>([]);
   const [canPaste, setCanPaste] = useState(false);
@@ -397,6 +398,7 @@ export function EditorStudioWindow() {
         if (cancelled) return;
         if (sess.sessionId) {
           activeSidRef.current = sess.sessionId;
+          setActiveSid(sess.sessionId);
           const storedSid = (() => {
             try { return localStorage.getItem(AUTOSAVE_SID_KEY); } catch { return null; }
           })();
@@ -485,7 +487,6 @@ export function EditorStudioWindow() {
       setExportPct(e.payload);
     }
   });
-    const unlistenAi = safeListen<number>("aura-ai-install-progress", (e) => setExportPct(e.payload));
     const unlistenSubProg = safeListen<SubtitleProgressPayload>("dory-subtitle-progress", (e) => {
       const next = e.payload;
       if (!next || typeof next.percent !== "number") return;
@@ -495,9 +496,6 @@ export function EditorStudioWindow() {
         return { ...next, percent: clampedPct };
       });
       setExportPct((prev) => (next.stage === "extract" ? Math.round(next.percent) : Math.max(prev, Math.round(next.percent))));
-    });
-    const unlistenOpenProj = safeListen<string>("aura-open-project", (e) => {
-      if (e.payload) openRecentRef.current(e.payload);
     });
     void api.takePendingOpenProject().then((p) => {
       if (p) openRecentRef.current(p);
@@ -514,9 +512,7 @@ export function EditorStudioWindow() {
     return () => {
       cancelled = true;
       void unlisten.then((fn) => fn());
-      void unlistenAi.then((fn) => fn());
       void unlistenSubProg.then((fn) => fn());
-      void unlistenOpenProj.then((fn) => fn());
       void unlistenClose.then((fn) => fn());
     };
   }, [verifyMediaPaths, win]);
@@ -2189,7 +2185,7 @@ export function EditorStudioWindow() {
             await importMediaPath(p, { silent: paths.length > 1 });
           }
         }
-        notify(paths.length > 1 ? `${paths.length} grabaciones importadas.` : "Grabación importada desde Aura.");
+        notify(paths.length > 1 ? `${paths.length} grabaciones importadas.` : "Grabación importada desde Dory.");
       } catch (e) {
         notify(String(e), "error");
       }
@@ -2997,7 +2993,7 @@ export function EditorStudioWindow() {
       const hiddenIds = new Set(cur.tracks.filter((t) => t.hidden).map((t) => t.id));
       const text = buildTranscriptText(cur.clips, cur.name, hiddenIds);
       if (!text.trim()) return notify("No hay subtítulos para exportar como guion.", "info");
-      const base = (cur.name || "Aura_Guion").replace(/[\\/:*?"<>|]/g, "_").trim() || "Aura_Guion";
+      const base = (cur.name || "Dory_Guion").replace(/[\\/:*?"<>|]/g, "_").trim() || "Dory_Guion";
       const res = await api.exportTranscriptTxt(text, `${base}_guion.txt`);
       const cancelled = res.message.toLowerCase().includes("cancelad");
       notify(res.message, cancelled ? "info" : "ok");
@@ -3457,7 +3453,7 @@ export function EditorStudioWindow() {
         label: "Abrir carpeta",
         onClick: () => void api.openPath(res.path),
       });
-      void notifyDesktop("Aura Studio — Exportación lista", `${res.name} (${spec})`);
+      void notifyDesktop("Dory Studio — Exportación lista", `${res.name} (${spec})`);
       return true;
     } catch (e) {
       const msg = String(e);
@@ -3520,7 +3516,7 @@ export function EditorStudioWindow() {
         const { cues } = collectExportableSubtitleCues(cur, resolveSubtitleTrackId(cur));
         if (cues.length > 0) {
           try {
-            const baseStem = (cur.exportOptions?.fileStem?.trim() || cur.name?.trim() || "Aura_Studio")
+            const baseStem = (cur.exportOptions?.fileStem?.trim() || cur.name?.trim() || "Dory_Studio")
               .replace(/[\\/:*?"<>|]/g, "_");
             await api.exportSrtFile(cues, false, `${baseStem}_Subtitulos`, cur.exportOptions?.outputDir ?? null);
             done.push("SRT exportado");
@@ -3548,7 +3544,7 @@ export function EditorStudioWindow() {
           label: "Abrir carpeta",
           onClick: () => void (outDir ? api.openPath(outDir) : api.openExportsFolder()),
         });
-        void notifyDesktop("Aura Studio — Lote completado", `${done.length} archivo(s) exportados.`);
+        void notifyDesktop("Dory Studio — Lote completado", `${done.length} archivo(s) exportados.`);
       }
       return failed.length === 0;
     } finally {
@@ -3575,7 +3571,7 @@ export function EditorStudioWindow() {
         label: "Abrir carpeta",
         onClick: () => void api.openPath(res.path),
       });
-      void notifyDesktop("Aura Studio — GIF exportado", `${res.name} (${formatBytes(res.sizeBytes)})`);
+      void notifyDesktop("Dory Studio — GIF exportado", `${res.name} (${formatBytes(res.sizeBytes)})`);
       return true;
     } catch (e) {
       const msg = String(e);
@@ -3602,7 +3598,7 @@ export function EditorStudioWindow() {
         label: "Abrir carpeta",
         onClick: () => void api.openPath(res.path),
       });
-      void notifyDesktop("Aura Studio — Audio exportado", `${res.name} (${formatBytes(res.sizeBytes)})`);
+      void notifyDesktop("Dory Studio — Audio exportado", `${res.name} (${formatBytes(res.sizeBytes)})`);
       return true;
     } catch (e) {
       const msg = String(e);
@@ -4282,7 +4278,7 @@ export function EditorStudioWindow() {
       }));
       const modeLbl = res.modeUsed === "onnx-u2net" ? "alta precisión" : "modo rápido";
       notify(`Fondo quitado (${modeLbl}).`);
-      void notifyDesktop("Aura Studio — Recorte listo", `Fondo quitado (${modeLbl}).`);
+      void notifyDesktop("Dory Studio — Recorte listo", `Fondo quitado (${modeLbl}).`);
     } catch (e) { notify(String(e), "error"); }
     finally { endBusy(token); }
   };
@@ -4575,6 +4571,7 @@ export function EditorStudioWindow() {
           onInstallBgModel={() => void installAiBgModel()}
           colorScopeOverride={colorScopeOverride}
           onCancelSubtitles={() => void cancelActiveTask()}
+          activeSid={activeSid}
           missingPaths={missingPaths}
           externalDropZone={extDropZone}
           onBeginDrag={beginDrag}

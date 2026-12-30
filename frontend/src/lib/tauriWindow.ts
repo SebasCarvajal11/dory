@@ -54,8 +54,14 @@ export function getSafeWindow(): SafeWindowHandle {
 
 let sharedEventSource: EventSource | null = null;
 let eventSourceInitPromise: Promise<EventSource | null> | null = null;
+let sessionInitFn: (() => Promise<unknown>) | null = null;
+let fallbackSessionPromise: Promise<unknown> | null = null;
 const attachedEvents = new Set<string>();
 const eventListeners = new Map<string, Set<EventCallback<unknown>>>();
+
+export function registerSessionInitializer(fn: () => Promise<unknown>) {
+  sessionInitFn = fn;
+}
 
 export function getApiBase(): string {
   if (typeof window === "undefined") return "";
@@ -85,8 +91,19 @@ async function ensureEventSource(): Promise<EventSource | null> {
   if (!eventSourceInitPromise) {
     eventSourceInitPromise = (async () => {
       try {
-        // Ensure the session cookie exists BEFORE opening SSE so both share the same sid
-        await fetch(`${getApiBase()}/api/session`, { credentials: "same-origin" });
+        // Share the exact same singleton /api/session promise as api.ensureSession()
+        // so fresh browsers never mint two competing dory_sid cookies concurrently.
+        if (sessionInitFn) {
+          await sessionInitFn();
+        } else {
+          if (!fallbackSessionPromise) {
+            fallbackSessionPromise = fetch(`${getApiBase()}/api/session`, { credentials: "same-origin" }).catch((err) => {
+              fallbackSessionPromise = null;
+              throw err;
+            });
+          }
+          await fallbackSessionPromise;
+        }
       } catch {
         // Proceed anyway; EventSource may still retry
       }

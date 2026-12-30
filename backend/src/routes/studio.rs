@@ -570,6 +570,11 @@ pub struct SaveProjectReq {
     pub suggested_name: Option<String>,
 }
 
+fn is_internal_project_file(path: &Path) -> bool {
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    fname.eq_ignore_ascii_case("_autosave.dory.json") || fname.eq_ignore_ascii_case("_recents.json")
+}
+
 pub async fn save_project(Json(req): Json<SaveProjectReq>) -> Result<Json<String>, (StatusCode, String)> {
     let max_len = crate::core::session::max_project_bytes() as usize;
     if req.json.len() > max_len {
@@ -581,8 +586,7 @@ pub async fn save_project(Json(req): Json<SaveProjectReq>) -> Result<Json<String
     let proj_dir = projects_dir();
     let dest = if let Some(cp) = req.current_path.as_deref().filter(|s| !s.trim().is_empty()) {
         let canon = resolve_in_subdir_with_exts(cp, &proj_dir, &[".dory.json"], "el proyecto")?;
-        let fname = canon.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if fname == "_autosave.dory.json" || fname == "_recents.json" {
+        if is_internal_project_file(&canon) {
             return Err((
                 StatusCode::FORBIDDEN,
                 "No se puede sobrescribir un archivo interno de sesión.".to_string(),
@@ -627,6 +631,16 @@ pub async fn save_project(Json(req): Json<SaveProjectReq>) -> Result<Json<String
 
 pub async fn open_project(Json(req): Json<PathReq>) -> Result<Json<String>, (StatusCode, String)> {
     let canon = resolve_in_subdir_with_exts(&req.path, &projects_dir(), &[".dory.json", ".json"], "el proyecto")?;
+    if canon
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("_recents.json"))
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "No se puede abrir un archivo interno de sesión.".to_string(),
+        ));
+    }
     let txt = fs::read_to_string(&canon).map_err(|e| err_400(format!("Error abriendo proyecto: {e}")))?;
     Ok(Json(txt))
 }
@@ -641,6 +655,9 @@ pub async fn record_recent(Json(req): Json<RecordRecentReq>) -> Json<Vec<RecentP
     let Ok(canon) = resolve_in_subdir_with_exts(&req.path, &projects_dir(), &[".dory.json", ".json"], "el proyecto") else {
         return Json(load_recents_list());
     };
+    if is_internal_project_file(&canon) {
+        return Json(load_recents_list());
+    }
     let rel = to_relative_key(&canon);
     let safe_name = sanitize_filename_stem(&req.name, "Proyecto");
     let now = SystemTime::now()

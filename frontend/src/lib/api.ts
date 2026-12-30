@@ -9,7 +9,7 @@ import type {
   StudioExportResult,
   StudioProject,
 } from "../types/studio";
-import { getApiBase, triggerBrowserDownload } from "./tauriWindow";
+import { getApiBase, registerSessionInitializer, triggerBrowserDownload } from "./tauriWindow";
 
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   const fullUrl = url.startsWith("/api/") ? `${getApiBase()}${url}` : url;
@@ -31,9 +31,9 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 const ACCEPT_MAP: Record<"video" | "audio" | "image" | "srt" | "lut", string> = {
-  video: "video/*,.mp4,.mov,.mkv,.webm,.avi,.m4v",
+  video: "video/*,.mp4,.mov,.mkv,.webm,.avi,.m4v,.3gp",
   audio: "audio/*,.mp3,.wav,.m4a,.aac,.flac,.ogg,.opus",
-  image: "image/*,.png,.jpg,.jpeg,.webp,.gif,.bmp",
+  image: "image/*,.png,.jpg,.jpeg,.webp,.gif,.bmp,.heic,.heif",
   srt: ".srt,.vtt,text/plain",
   lut: ".cube",
 };
@@ -335,7 +335,6 @@ export const api = {
     }
     return res;
   },
-  pickExportFolder: async (_initialDir?: string | null): Promise<string | null> => null,
   loadLutCube: (path: string) =>
     reqJson<{
       size: number;
@@ -602,3 +601,5 @@ export const api = {
       }
     ),
 };
+
+registerSessionInitializer(() => api.ensureSession());
