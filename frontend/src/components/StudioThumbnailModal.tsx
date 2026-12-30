@@ -11,6 +11,7 @@ interface StudioThumbnailModalProps {
   project: StudioProject;
   currentPlayhead: number;
   busy: boolean;
+  onEnsurePathsOnServer?: (paths: string[]) => Promise<{ ok: boolean; pathMap: Map<string, string> }>;
   onClose: () => void;
   onSaveAtTime: (timeSec: number) => void;
 }
@@ -27,6 +28,7 @@ export function StudioThumbnailModal({
   project,
   currentPlayhead,
   busy,
+  onEnsurePathsOnServer,
   onClose,
   onSaveAtTime,
 }: StudioThumbnailModalProps) {
@@ -60,6 +62,13 @@ export function StudioThumbnailModal({
       setLoading(true);
       const out: ThumbCandidate[] = [];
       const seenTimes = new Set<number>();
+      let pathMap = new Map<string, string>();
+      if (onEnsurePathsOnServer) {
+        const videoPaths = Array.from(new Set(videos.map((v) => v.src)));
+        const syncRes = await onEnsurePathsOnServer(videoPaths).catch(() => null);
+        if (!alive) return;
+        if (syncRes?.pathMap) pathMap = syncRes.pathMap;
+      }
       for (const frac of SAMPLE_FRACTIONS) {
         const tlTime = Math.max(0.05, Math.min(totalDur - 0.05, Number((totalDur * frac).toFixed(2))));
         if (seenTimes.has(tlTime)) continue;
@@ -72,7 +81,8 @@ export function StudioThumbnailModal({
           ? clip.sourceStart + Math.max(0, clip.duration - local) * (clip.speed || 1)
           : clip.sourceStart + local * (clip.speed || 1);
         try {
-          const png = await api.extractFreezeFrame(clip.src, srcTime);
+          const resolvedSrc = pathMap.get(clip.src) ?? clip.src;
+          const png = await api.extractFreezeFrame(resolvedSrc, srcTime);
           if (!alive) return;
           const url = convertFileSrc(png);
           if (url) out.push({ timeSec: tlTime, url });

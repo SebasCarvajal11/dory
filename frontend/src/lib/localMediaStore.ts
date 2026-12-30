@@ -214,9 +214,94 @@ export function inferLocalMediaKind(
   return "video";
 }
 
+const MIME_BY_EXT: Record<string, string> = {
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  mkv: "video/x-matroska",
+  avi: "video/x-msvideo",
+  "3gp": "video/3gpp",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  flac: "audio/flac",
+  ogg: "audio/ogg",
+  opus: "audio/opus",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  bmp: "image/bmp",
+  heic: "image/heic",
+  heif: "image/heif",
+  cube: "text/plain",
+};
+
+function getFileExtension(nameOrPath: string): string {
+  const base = fileBaseName(nameOrPath);
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return "";
+  return base.slice(dot + 1).toLowerCase();
+}
+
+/** Ensures a File reconstructed from OPFS/IDB keeps a valid media extension for backend multipart uploads. */
+export function resolveUploadFileName(originalName: string, relPath: string): string {
+  const cleanOrig = fileBaseName((originalName || "").trim());
+  const origExt = getFileExtension(cleanOrig);
+  if (origExt && origExt !== "bin") return cleanOrig;
+  const cleanRel = fileBaseName((relPath || "").trim());
+  const relExt = getFileExtension(cleanRel);
+  if (relExt && relExt !== "bin") {
+    return cleanOrig ? `${cleanOrig}.${relExt}` : cleanRel;
+  }
+  return cleanOrig || cleanRel || "media.mp4";
+}
+
+/** Infers a safe MIME type for reconstructed OPFS/IDB File objects and blob: URLs. */
+export function inferMimeType(
+  nameOrPath: string,
+  fallbackMime?: string,
+  kind?: LocalMediaKind
+): string {
+  const cleanMime = (fallbackMime || "").trim();
+  if (cleanMime && cleanMime !== "application/octet-stream") return cleanMime;
+  const ext = getFileExtension(nameOrPath);
+  if (ext && MIME_BY_EXT[ext]) return MIME_BY_EXT[ext];
+  if (kind === "video") return "video/mp4";
+  if (kind === "audio") return "audio/mpeg";
+  if (kind === "image") return "image/png";
+  if (kind === "lut") return "text/plain";
+  return "application/octet-stream";
+}
+
+function isQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { name?: string; message?: string };
+  return (
+    e.name === "QuotaExceededError" ||
+    e.name === "NS_ERROR_DOM_QUOTA_REACHED" ||
+    Boolean(e.message && /quota/i.test(e.message))
+  );
+}
+
+function isPermanentOpfsError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { name?: string; message?: string };
+  return (
+    e.name === "NotSupportedError" ||
+    e.name === "SecurityError" ||
+    e.name === "TypeError" ||
+    Boolean(e.message && /createWritable unavailable|not supported|security/i.test(e.message))
+  );
+}
+
 /** Reference-counted cache of `blob:` object URLs so active `<video>`/`<img>` tags never lose their URL early. */
 export class BlobUrlCache {
   private entries = new Map<string, { url: string; refs: number; lastUsed: number }>();
+  private retired = new Map<string, string[]>();
   private createUrl: (blob: Blob) => string;
   private revokeUrl: (url: string) => void;
 
@@ -259,15 +344,59 @@ export class BlobUrlCache {
     existing.lastUsed = Date.now();
   }
 
-  invalidate(key: string, force = false): boolean {
+  /**
+   * Detaches a live entry when its backing file is overwritten at the same key.
+   * If no element holds it (refs === 0), revokes immediately; otherwise defers
+   * revocation until explicit clearAll/removeMedia so mounted tags never break.
+   */
+  detach(key: string): boolean {
     const existing = this.entries.get(key);
     if (!existing) return false;
+    this.entries.delete(key);
+    if (existing.refs <= 0) {
+      try {
+        this.revokeUrl(existing.url);
+      } catch {
+        // Ignore
+      }
+      return true;
+    }
+    const list = this.retired.get(key) ?? [];
+    list.push(existing.url);
+    this.retired.set(key, list);
+    return false;
+  }
+
+  invalidate(key: string, force = false): boolean {
+    const existing = this.entries.get(key);
+    if (!existing) {
+      if (force) {
+        const old = this.retired.get(key);
+        if (old) {
+          this.retired.delete(key);
+          for (const u of old) {
+            try { this.revokeUrl(u); } catch { /* Ignore */ }
+          }
+          return true;
+        }
+      }
+      return false;
+    }
     if (!force && existing.refs > 0) return false;
     this.entries.delete(key);
     try {
       this.revokeUrl(existing.url);
     } catch {
       // Ignore double-revoke or torn-down window errors
+    }
+    if (force) {
+      const old = this.retired.get(key);
+      if (old) {
+        this.retired.delete(key);
+        for (const u of old) {
+          try { this.revokeUrl(u); } catch { /* Ignore */ }
+        }
+      }
     }
     return true;
   }
@@ -289,7 +418,7 @@ export class BlobUrlCache {
   }
 
   revokeAll(): number {
-    const count = this.entries.size;
+    let count = this.entries.size;
     for (const entry of this.entries.values()) {
       try {
         this.revokeUrl(entry.url);
@@ -298,6 +427,13 @@ export class BlobUrlCache {
       }
     }
     this.entries.clear();
+    for (const urls of this.retired.values()) {
+      count += urls.length;
+      for (const u of urls) {
+        try { this.revokeUrl(u); } catch { /* Ignore */ }
+      }
+    }
+    this.retired.clear();
     return count;
   }
 }
@@ -607,8 +743,9 @@ export function createLocalMediaStore(
     }
 
     const key = normalizeLocalKey(cleanPath);
-    const kind = input.kind ?? inferLocalMediaKind(input.originalName || cleanPath, input.mimeType || file.type);
-    const mimeType = input.mimeType || file.type || (kind === "video" ? "video/mp4" : kind === "audio" ? "audio/mpeg" : kind === "image" ? "image/png" : "text/plain");
+    const resolvedName = resolveUploadFileName(input.originalName || "", cleanPath);
+    const kind = input.kind ?? inferLocalMediaKind(resolvedName, input.mimeType || file.type);
+    const mimeType = inferMimeType(resolvedName, input.mimeType || file.type, kind);
     const opfsName = buildOpfsFileName(key);
 
     // Avoid losing existing aliases when overwriting the same logical path.
@@ -619,10 +756,16 @@ export function createLocalMediaStore(
       try {
         await resolved.opfs.write(opfsName, file);
         backend = "opfs";
-      } catch {
-        // Safari/WebKit main-thread OPFS or private mode failure -> fall back to IndexedDB.
-        opfsWriteDisabled = true;
+      } catch (err) {
         await resolved.opfs.remove(opfsName).catch(() => {});
+        // Never shove the same huge file into IndexedDB on QuotaExceededError (risks Safari/WebKit OOM).
+        if (isQuotaError(err)) {
+          return null;
+        }
+        // Only disable OPFS permanently when main-thread OPFS writes are genuinely unsupported.
+        if (isPermanentOpfsError(err)) {
+          opfsWriteDisabled = true;
+        }
       }
     }
     if (!backend && resolved.idbBlobs) {
@@ -642,7 +785,7 @@ export function createLocalMediaStore(
       key,
       relPath: cleanPath,
       aliases: aliases.length > 0 ? aliases : undefined,
-      originalName: input.originalName || fileBaseName(cleanPath),
+      originalName: resolvedName,
       sizeBytes,
       mimeType,
       kind,
@@ -658,9 +801,17 @@ export function createLocalMediaStore(
       return null;
     }
 
-    // If the entry was updated on disk and no element is actively holding the old URL, drop it cleanly.
-    if (existing && (existing.sizeBytes !== record.sizeBytes || existing.storedAt !== record.storedAt)) {
-      urlCache.invalidate(key, false);
+    // If backing bytes or metadata changed at this exact key, detach any old URL so new callers
+    // receive a fresh blob: URL while active mounted elements keep playing safely until unmounted.
+    if (
+      existing &&
+      (existing.sizeBytes !== record.sizeBytes ||
+        existing.mimeType !== record.mimeType ||
+        existing.originalName !== record.originalName ||
+        existing.backend !== record.backend ||
+        existing.storedAt !== record.storedAt)
+    ) {
+      urlCache.detach(key);
     }
     if (existing && existing.backend !== record.backend) {
       await removeBackingOnly(existing);
@@ -669,37 +820,44 @@ export function createLocalMediaStore(
     return record;
   };
 
-  const getMediaFile: LocalMediaStore["getMediaFile"] = async (relPath, fingerprint) => {
-    if (!isSupported() || !resolved.meta) return null;
-    const index = await safeList();
-    const meta = findMatchingMeta(index, relPath, fingerprint);
-    if (!meta) return null;
+  const toTypedFile = (raw: Blob, meta: LocalMediaMeta): File => {
+    const safeName = resolveUploadFileName(meta.originalName, meta.relPath);
+    const safeMime = inferMimeType(safeName, meta.mimeType || raw.type, meta.kind);
+    if (raw instanceof File && raw.name === safeName && raw.type === safeMime) {
+      return raw;
+    }
+    return new File([raw], safeName, {
+      type: safeMime,
+      lastModified: meta.storedAt,
+    });
+  };
 
+  const readFileForMeta = async (meta: LocalMediaMeta): Promise<{ meta: LocalMediaMeta; file: File } | null> => {
     try {
       if (meta.backend === "opfs" && resolved.opfs && meta.opfsName) {
-        const file = await resolved.opfs.read(meta.opfsName);
-        if (file) return { meta, file };
+        const raw = await resolved.opfs.read(meta.opfsName);
+        if (raw) return { meta, file: toTypedFile(raw, meta) };
       } else if (meta.backend === "indexeddb" && resolved.idbBlobs) {
         const blob = await resolved.idbBlobs.get(meta.key);
-        if (blob) {
-          const file = blob instanceof File
-            ? blob
-            : new File([blob], meta.originalName || fileBaseName(meta.relPath), {
-                type: meta.mimeType || blob.type || "application/octet-stream",
-                lastModified: meta.storedAt,
-              });
-          return { meta, file };
-        }
+        if (blob) return { meta, file: toTypedFile(blob, meta) };
       }
     } catch {
       return null;
     }
 
     // Backing file was evicted by the browser: clean up stale metadata silently.
-    await resolved.meta.remove(meta.key).catch(() => {});
+    await resolved.meta?.remove(meta.key).catch(() => {});
     urlCache.invalidate(meta.key, false);
     emit();
     return null;
+  };
+
+  const getMediaFile: LocalMediaStore["getMediaFile"] = async (relPath, fingerprint) => {
+    if (!isSupported() || !resolved.meta) return null;
+    const index = await safeList();
+    const meta = findMatchingMeta(index, relPath, fingerprint);
+    if (!meta) return null;
+    return readFileForMeta(meta);
   };
 
   const acquireLocalUrl: LocalMediaStore["acquireLocalUrl"] = async (relPath, fingerprint) => {
@@ -713,7 +871,7 @@ export function createLocalMediaStore(
       const url = urlCache.acquire(meta.key, new Blob());
       return { key: meta.key, url, meta };
     }
-    const loaded = await getMediaFile(relPath, fingerprint);
+    const loaded = await readFileForMeta(meta);
     if (!loaded) return null;
     const url = urlCache.acquire(loaded.meta.key, loaded.file);
     if (!url) return null;

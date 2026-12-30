@@ -7,6 +7,59 @@ export interface LutCubeAsset {
   domainMax?: [number, number, number];
 }
 
+/** Parses a .cube 3D LUT text file locally (mirrors backend studio_filters::load_lut_cube). */
+export function parseLutCubeText(raw: string): LutCubeAsset | null {
+  let size = 0;
+  const data: number[] = [];
+  let domainMin: [number, number, number] = [0, 0, 0];
+  let domainMax: [number, number, number] = [1, 1, 1];
+  const parseVec3 = (rest: string): [number, number, number] | null => {
+    const parts = rest.trim().split(/\s+/);
+    if (parts.length < 3) return null;
+    const x = Number(parts[0]);
+    const y = Number(parts[1]);
+    const z = Number(parts[2]);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+    return [x, y, z];
+  };
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (trimmed.startsWith("LUT_3D_SIZE")) {
+      const n = Number(trimmed.slice("LUT_3D_SIZE".length).trim());
+      if (!Number.isInteger(n) || n < 2 || n > 65) return null;
+      size = n;
+      continue;
+    }
+    if (trimmed.startsWith("DOMAIN_MIN")) {
+      const v = parseVec3(trimmed.slice("DOMAIN_MIN".length));
+      if (v) domainMin = v;
+      continue;
+    }
+    if (trimmed.startsWith("DOMAIN_MAX")) {
+      const v = parseVec3(trimmed.slice("DOMAIN_MAX".length));
+      if (v) domainMax = v;
+      continue;
+    }
+    if (trimmed.startsWith("TITLE") || trimmed.startsWith("LUT_1D_")) continue;
+    const parts = trimmed.split(/\s+/);
+    if (parts.length < 3) continue;
+    const r = Number(parts[0]);
+    const g = Number(parts[1]);
+    const b = Number(parts[2]);
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) continue;
+    data.push(Math.max(0, Math.min(1, r)), Math.max(0, Math.min(1, g)), Math.max(0, Math.min(1, b)));
+  }
+  if (size === 0 || data.length !== size * size * size * 3) return null;
+  for (let i = 0; i < 3; i++) {
+    if (!Number.isFinite(domainMin[i]) || !Number.isFinite(domainMax[i]) || domainMax[i] <= domainMin[i]) {
+      domainMin[i] = 0;
+      domainMax[i] = 1;
+    }
+  }
+  return { size, data, domainMin, domainMax };
+}
+
 export interface StudioFxUniforms {
   crop: [number, number, number, number];
   flipH: boolean;

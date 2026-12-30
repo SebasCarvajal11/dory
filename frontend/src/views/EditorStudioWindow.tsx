@@ -391,10 +391,17 @@ export function EditorStudioWindow({
         sizeBytes: meta.sizeBytes || file.size,
         kind: meta.kind,
       }).catch(() => null);
-      if (!acquired || failedLocalUrlsRef.current.has(acquired.url)) return;
+      if (!acquired) return;
+      if (failedLocalUrlsRef.current.has(acquired.url)) {
+        localMediaStore.releaseLocalUrl(acquired.key);
+        return;
+      }
       const prevKey = localKeysRef.current.get(relPath);
       if (prevKey && prevKey !== acquired.key) {
         localMediaStore.releaseLocalUrl(prevKey);
+      } else if (prevKey === acquired.key) {
+        // Already holding a ref for this exact path/key; release the duplicate ref from acquireLocalUrl.
+        localMediaStore.releaseLocalUrl(acquired.key);
       }
       localKeysRef.current.set(relPath, acquired.key);
       setLocalUrlMap((prev) => (prev[relPath] === acquired.url ? prev : { ...prev, [relPath]: acquired.url }));
@@ -406,8 +413,11 @@ export function EditorStudioWindow({
     const key = localKeysRef.current.get(src);
     if (key) {
       localKeysRef.current.delete(src);
-      localMediaStore.releaseLocalUrl(key);
-      localMediaStore.invalidateLocalUrl(key, false);
+      const stillReferenced = Array.from(localKeysRef.current.values()).includes(key);
+      if (!stillReferenced) {
+        localMediaStore.releaseLocalUrl(key);
+        localMediaStore.invalidateLocalUrl(key, false);
+      }
     }
     setLocalUrlMap((prev) => {
       if (!(src in prev) || prev[src] !== badUrl) return prev;
@@ -917,12 +927,18 @@ export function EditorStudioWindow({
   const ensurePathsOnServer = useCallback(async (
     paths: string[],
     opts?: { silent?: boolean }
-  ): Promise<{ ok: boolean; pathMap: Map<string, string>; missingOnBoth: string[] }> => {
+  ): Promise<{ ok: boolean; pathMap: Map<string, string>; missingOnBoth: string[]; failedUploads: string[] }> => {
     const cur = projectRef.current;
     const fps = buildFingerprintMap(cur);
     const res = await syncLocalMediaPathsToServer(paths, fps);
     if (res.uploadedCount > 0 && !opts?.silent) {
       notify(`Sincronizado(s) ${res.uploadedCount} archivo(s) local(es) con el servidor.`, "info");
+    }
+    if (res.failedUploads.length > 0 && !opts?.silent) {
+      notify(
+        `No se pudo subir ${res.failedUploads.length} copia(s) local(es) al servidor. Revisa tu conexión e inténtalo de nuevo.`,
+        "error"
+      );
     }
     if (res.pathMap.size > 0) {
       setLocalUrlMap((prev) => {
@@ -930,7 +946,17 @@ export function EditorStudioWindow({
         for (const [oldP, newP] of res.pathMap.entries()) {
           if (next[oldP] && !next[newP]) next[newP] = next[oldP];
           const oldKey = localKeysRef.current.get(oldP);
-          if (oldKey) localKeysRef.current.set(newP, oldKey);
+          if (oldKey) {
+            // Move ownership from oldP -> newP so BlobUrlCache ref count stays balanced (1 ref = 1 entry).
+            const existingNewKey = localKeysRef.current.get(newP);
+            if (existingNewKey && existingNewKey !== oldKey) {
+              localMediaStore.releaseLocalUrl(oldKey);
+            } else {
+              localKeysRef.current.set(newP, oldKey);
+            }
+            localKeysRef.current.delete(oldP);
+          }
+          if (oldP !== newP) delete next[oldP];
         }
         return next;
       });
@@ -940,18 +966,20 @@ export function EditorStudioWindow({
       }
     }
     setServerMissingPaths((prev) => {
-      if (prev.size === 0 && res.missingOnBoth.length === 0) return prev;
+      if (prev.size === 0 && res.missingOnBoth.length === 0 && res.failedUploads.length === 0) return prev;
       const next = new Set(prev);
       for (const p of paths) {
-        if (!res.missingOnBoth.includes(p)) next.delete(p);
+        if (!res.missingOnBoth.includes(p) && !res.failedUploads.includes(p)) next.delete(p);
       }
       for (const m of res.missingOnBoth) next.add(m);
+      for (const f of res.failedUploads) next.add(f);
       return next;
     });
     return {
-      ok: res.missingOnBoth.length === 0,
+      ok: res.missingOnBoth.length === 0 && res.failedUploads.length === 0,
       pathMap: res.pathMap,
       missingOnBoth: res.missingOnBoth,
+      failedUploads: res.failedUploads,
     };
   }, [buildFingerprintMap, commitFn, notify]);
 
@@ -1478,11 +1506,19 @@ export function EditorStudioWindow({
       target.timelineStart + target.duration - nowT >= MIN_CLIP_DUR;
     const captureTlTime = canSplitAtPlayhead ? nowT : target.timelineStart + target.duration;
     try {
+      const syncRes = await ensurePathsOnServer([target.src]);
+      if (!syncRes.ok) {
+        if (syncRes.failedUploads.length === 0) {
+          notify("El archivo de este clip no está disponible en el servidor ni en este dispositivo.", "error");
+        }
+        return;
+      }
+      const mappedSrc = syncRes.pathMap.get(target.src) ?? target.src;
       const local = Math.max(0, Math.min(target.duration, captureTlTime - target.timelineStart));
       const frameTime = target.reversed
         ? target.sourceStart + Math.max(0, target.duration - local) * target.speed
         : target.sourceStart + local * target.speed;
-      const pngPath = await api.extractFreezeFrame(target.src, frameTime);
+      const pngPath = await api.extractFreezeFrame(mappedSrc, frameTime);
       const freezeDur = 2.5;
       const freezeClip: StudioClip = {
         id: makeClipId("frz"), trackId: target.trackId, kind: "image",
@@ -2504,8 +2540,16 @@ export function EditorStudioWindow({
 
   const pickWatermark = useCallback(async () => {
     try {
-      const path = await api.pickMediaFile("image");
-      if (!path) return;
+      const file = await pickLocalMediaFile("image");
+      if (!file) return;
+      const uploaded = await uploadFileToServer(file);
+      const path = uploaded.path;
+      cacheLocalFileAsync(path, file, {
+        originalName: uploaded.originalName || file.name,
+        kind: "image",
+        mimeType: file.type,
+        sizeBytes: uploaded.sizeBytes || file.size,
+      });
       const cur = projectRef.current.watermark;
       const wm: StudioWatermark = {
         path,
@@ -2521,7 +2565,7 @@ export function EditorStudioWindow({
     } catch (e) {
       notify(String(e), "error");
     }
-  }, [commitFn, verifyMediaPaths, notify]);
+  }, [cacheLocalFileAsync, commitFn, verifyMediaPaths, notify]);
 
   const updateWatermark = useCallback((patch: Partial<StudioWatermark> | null) => {
     commitFn(
@@ -2794,10 +2838,21 @@ export function EditorStudioWindow({
     if (lockedTrackIds.has(target.trackId)) return notify("La pista está bloqueada.", "error");
     const token = beginBusy("beats");
     if (token === null) return;
-    const startEpoch = projectEpochRef.current;
+    let startEpoch = projectEpochRef.current;
     try {
+      const syncRes = await ensurePathsOnServer([target.src]);
+      if (!syncRes.ok) {
+        if (syncRes.failedUploads.length === 0) {
+          notify("El archivo de este clip no está disponible en el servidor ni en este dispositivo.", "error");
+        }
+        return;
+      }
+      if (syncRes.pathMap.size > 0) {
+        startEpoch = projectEpochRef.current;
+      }
+      const mappedSrc = syncRes.pathMap.get(target.src) ?? target.src;
       const sliceDur = target.duration * (target.speed || 1);
-      const rawBeats = await api.detectBeats(target.src, target.sourceStart, sliceDur);
+      const rawBeats = await api.detectBeats(mappedSrc, target.sourceStart, sliceDur);
       if (projectEpochRef.current !== startEpoch) {
         return notify("El proyecto cambió durante la detección de ritmo.", "info");
       }
@@ -2891,7 +2946,10 @@ export function EditorStudioWindow({
     try {
       const syncRes = await ensurePathsOnServer([sel.src]);
       if (!syncRes.ok) {
-        return notify("El archivo de este clip no está disponible en el servidor ni en este dispositivo.", "error");
+        if (syncRes.failedUploads.length === 0) {
+          notify("El archivo de este clip no está disponible en el servidor ni en este dispositivo.", "error");
+        }
+        return;
       }
       const mappedSrc = syncRes.pathMap.get(sel.src) ?? sel.src;
       snapClip.src = mappedSrc;
@@ -3009,7 +3067,10 @@ export function EditorStudioWindow({
     try {
       const syncRes = await ensurePathsOnServer([sel.src]);
       if (!syncRes.ok) {
-        return notify("El archivo de este clip no está disponible en el servidor ni en este dispositivo.", "error");
+        if (syncRes.failedUploads.length === 0) {
+          notify("El archivo de este clip no está disponible en el servidor ni en este dispositivo.", "error");
+        }
+        return;
       }
       const mappedSrc = syncRes.pathMap.get(sel.src) ?? sel.src;
       const speed = Math.max(0.5, sel.speed || 1);
@@ -3061,7 +3122,10 @@ export function EditorStudioWindow({
     try {
       const syncRes = await ensurePathsOnServer(targets.map((t) => t.src));
       if (!syncRes.ok) {
-        return notify("Faltan archivos de audio/video en el servidor y en este dispositivo para transcribir.", "error");
+        if (syncRes.failedUploads.length === 0) {
+          notify("Faltan archivos de audio/video en el servidor y en este dispositivo para transcribir.", "error");
+        }
+        return;
       }
       if (syncRes.pathMap.size > 0) {
         startEpoch = projectEpochRef.current;
@@ -3426,8 +3490,17 @@ export function EditorStudioWindow({
 
   const pickLut = async () => {
     try {
-      const p = await api.pickMediaFile("lut");
+      const file = await pickLocalMediaFile("lut");
+      if (!file) return;
+      const uploaded = await uploadFileToServer(file);
+      const p = uploaded.path;
       if (p) {
+        cacheLocalFileAsync(p, file, {
+          originalName: uploaded.originalName || file.name,
+          kind: "lut",
+          mimeType: file.type || "text/plain",
+          sizeBytes: uploaded.sizeBytes || file.size,
+        });
         const next = { ...projectRef.current, lutPath: p };
         commitFn((c) => ({ ...c, lutPath: p }));
         void verifyMediaPaths(next);
@@ -4060,6 +4133,9 @@ export function EditorStudioWindow({
     const syncRes = await ensurePathsOnServer(allToCheck);
     const nextProj = syncRes.pathMap.size > 0 ? remapProjectMediaPaths(cur, syncRes.pathMap) : cur;
     if (syncRes.ok) return { ok: true, project: nextProj };
+    if (syncRes.missingOnBoth.length === 0 && syncRes.failedUploads.length > 0) {
+      return { ok: false, project: nextProj };
+    }
     const missingSet = new Set(syncRes.missingOnBoth);
     const missingMasks = req.maskPaths.filter((p) => missingSet.has(p));
     const missingMedia = req.mediaPaths.filter((p) => missingSet.has(p));
@@ -4820,7 +4896,10 @@ export function EditorStudioWindow({
     try {
       const syncRes = await ensurePathsOnServer([sel.src]);
       if (!syncRes.ok) {
-        return notify("El archivo de este clip no está disponible en el servidor ni en este dispositivo.", "error");
+        if (syncRes.failedUploads.length === 0) {
+          notify("El archivo de este clip no está disponible en el servidor ni en este dispositivo.", "error");
+        }
+        return;
       }
       if (syncRes.pathMap.size > 0) {
         startEpoch = projectEpochRef.current;
@@ -4912,7 +4991,10 @@ export function EditorStudioWindow({
     try {
       const syncRes = await ensurePathsOnServer([sel.src]);
       if (!syncRes.ok) {
-        return notify("El archivo de este clip no está disponible en el servidor ni en este dispositivo.", "error");
+        if (syncRes.failedUploads.length === 0) {
+          notify("El archivo de este clip no está disponible en el servidor ni en este dispositivo.", "error");
+        }
+        return;
       }
       if (syncRes.pathMap.size > 0) {
         startEpoch = projectEpochRef.current;
@@ -6002,6 +6084,7 @@ export function EditorStudioWindow({
         project={project}
         currentPlayhead={getPlayhead()}
         busy={busy !== null}
+        onEnsurePathsOnServer={ensurePathsOnServer}
         onClose={() => setThumbnailModalOpen(false)}
         onSaveAtTime={(tSec) => void captureThumb(tSec)}
       />

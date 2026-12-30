@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { syncLocalMediaPathsToServer } from "./api";
 import { remapProjectMediaPaths, sanitizeProject } from "./studioPersistence";
+import { parseLutCubeText } from "./studioWebglRenderer";
 import { mediaCrossOrigin } from "./tauriWindow";
 import type { StudioProject } from "../types/studio";
 import {
@@ -8,7 +10,9 @@ import {
   createLocalMediaStore,
   findMatchingMeta,
   inferLocalMediaKind,
+  inferMimeType,
   normalizeLocalKey,
+  resolveUploadFileName,
   type LocalMediaBlobAdapter,
   type LocalMediaMeta,
   type LocalMediaMetaAdapter,
@@ -38,7 +42,8 @@ function makeInMemoryAdapters(opts?: {
         read: async (name) => {
           const b = opfsFiles.get(name);
           if (!b) return null;
-          return new File([b], name, { type: b.type || "video/mp4" });
+          // Mirror real browser OPFS FileSystemFileHandle.getFile(): filename ends in .bin and type is empty.
+          return new File([b], name, { type: "" });
         },
         remove: async (name) => {
           opfsFiles.delete(name);
@@ -378,5 +383,177 @@ describe("remapProjectMediaPaths & mediaCrossOrigin", () => {
     expect(mediaCrossOrigin("data:image/png;base64,abc")).toBeUndefined();
     expect(mediaCrossOrigin("/dory/api/media/file?path=uploads/a.mp4")).toBe("anonymous");
     expect(mediaCrossOrigin(undefined)).toBe("anonymous");
+  });
+});
+
+describe("Fase C regression fixes (OPFS .bin upload, quota error, overwrite URL, LUT)", () => {
+  it("reconstructs OPFS .bin files with original filename extension and inferred MIME type", async () => {
+    expect(resolveUploadFileName("IMG_3639.mov", "uploads/IMG_3639.mov")).toBe("IMG_3639.mov");
+    expect(resolveUploadFileName("Mi clip sin ext", "uploads/clip_final.mov")).toBe("Mi clip sin ext.mov");
+    expect(resolveUploadFileName("lm_abc_clip.bin", "uploads/clip.webm")).toBe("lm_abc_clip.bin.webm");
+    expect(inferMimeType("IMG_3639.mov", "", "video")).toBe("video/quicktime");
+    expect(inferMimeType("song.m4a", "application/octet-stream", "audio")).toBe("audio/mp4");
+    expect(inferMimeType("look.cube", "", "lut")).toBe("text/plain");
+
+    const env = makeInMemoryAdapters({ opfsAvailable: true });
+    await env.store.putMedia("uploads/IMG_3639.mov", new Blob([new Uint8Array(2048)]), {
+      originalName: "IMG_3639.mov",
+      kind: "video",
+      mimeType: "",
+    });
+    const loaded = await env.store.getMediaFile("uploads/IMG_3639.mov");
+    expect(loaded?.file.name).toBe("IMG_3639.mov");
+    expect(loaded?.file.name.endsWith(".bin")).toBe(false);
+    expect(loaded?.file.type).toBe("video/quicktime");
+  });
+
+  it("does not permanently disable OPFS or fall back to IndexedDB on QuotaExceededError", async () => {
+    let shouldFail = true;
+    const opfsFiles = new Map<string, Blob>();
+    const metaMap = new Map<string, LocalMediaMeta>();
+    const idbBlobs = new Map<string, Blob>();
+    const store = createLocalMediaStore({
+      opfs: {
+        write: async (name, blob) => {
+          if (shouldFail) {
+            const e = new Error("No space");
+            e.name = "QuotaExceededError";
+            throw e;
+          }
+          opfsFiles.set(name, blob);
+        },
+        read: async (name) => {
+          const b = opfsFiles.get(name);
+          return b ? new File([b], name, { type: "" }) : null;
+        },
+        remove: async (name) => { opfsFiles.delete(name); },
+        clear: async () => { opfsFiles.clear(); },
+      },
+      meta: {
+        list: async () => Array.from(metaMap.values()),
+        get: async (k) => metaMap.get(k) ?? null,
+        put: async (m) => { metaMap.set(m.key, m); },
+        remove: async (k) => { metaMap.delete(k); },
+        clear: async () => { metaMap.clear(); },
+      },
+      idbBlobs: {
+        put: async (k, b) => { idbBlobs.set(k, b); },
+        get: async (k) => idbBlobs.get(k) ?? null,
+        remove: async (k) => { idbBlobs.delete(k); },
+        clear: async () => { idbBlobs.clear(); },
+      },
+      estimateQuota: async () => null,
+      createObjectURL: () => "blob:q/1",
+      revokeObjectURL: () => {},
+    });
+
+    const first = await store.putMedia("uploads/big.mov", new Blob([new Uint8Array(1024)]), {
+      originalName: "big.mov",
+      kind: "video",
+    });
+    expect(first).toBeNull();
+    expect(idbBlobs.size).toBe(0);
+
+    // Once space is freed, OPFS must still be enabled and succeed.
+    shouldFail = false;
+    const second = await store.putMedia("uploads/ok.mov", new Blob([new Uint8Array(1024)]), {
+      originalName: "ok.mov",
+      kind: "video",
+    });
+    expect(second?.backend).toBe("opfs");
+    expect(opfsFiles.size).toBe(1);
+    expect(idbBlobs.size).toBe(0);
+  });
+
+  it("issues a fresh blob URL when overwriting the same relPath while old URL is still mounted", async () => {
+    const env = makeInMemoryAdapters({ opfsAvailable: true });
+    await env.store.putMedia("uploads/same.mov", new Blob([new Uint8Array(1024)]), {
+      originalName: "same.mov",
+      kind: "video",
+    });
+    const first = await env.store.acquireLocalUrl("uploads/same.mov");
+    expect(first?.url).toBe("blob:dory-test/1");
+
+    // Overwrite while refs > 0
+    await env.store.putMedia("uploads/same.mov", new Blob([new Uint8Array(2048)]), {
+      originalName: "same.mov",
+      kind: "video",
+    });
+    // Old mounted URL must NOT have been revoked prematurely
+    expect(env.revokedUrls).toHaveLength(0);
+
+    const second = await env.store.acquireLocalUrl("uploads/same.mov");
+    expect(second?.url).toBe("blob:dory-test/2");
+    expect(second?.url).not.toBe(first?.url);
+
+    // clearAll revokes BOTH live and retired URLs cleanly
+    await env.store.clearAll();
+    expect(env.revokedUrls).toEqual(expect.arrayContaining(["blob:dory-test/1", "blob:dory-test/2"]));
+  });
+
+  it("syncLocalMediaPathsToServer uploads real filename extension from OPFS and separates failedUploads from missingOnBoth", async () => {
+    const env = makeInMemoryAdapters({ opfsAvailable: true });
+    await env.store.putMedia("uploads/IMG_3639.mov", new Blob([new Uint8Array(2048)]), {
+      originalName: "IMG_3639.mov",
+      kind: "video",
+    });
+    await env.store.putMedia("uploads/flaky.mp4", new Blob([new Uint8Array(2048)]), {
+      originalName: "flaky.mp4",
+      kind: "video",
+    });
+
+    const uploadedNames: string[] = [];
+    const uploadedTypes: string[] = [];
+    const res = await syncLocalMediaPathsToServer(
+      ["uploads/IMG_3639.mov", "uploads/flaky.mp4", "uploads/absent.mov"],
+      undefined,
+      {
+        store: env.store,
+        checkFilesExist: async () => [],
+        uploadFile: async (file) => {
+          uploadedNames.push(file.name);
+          uploadedTypes.push(file.type);
+          if (file.name === "flaky.mp4") throw new Error("Network offline");
+          return {
+            name: "IMG_3639_new.mov",
+            path: "uploads/IMG_3639_new.mov",
+            url: "/api/media/file?path=uploads/IMG_3639_new.mov",
+            kind: "video",
+            sizeBytes: file.size,
+            originalName: file.name,
+          };
+        },
+      }
+    );
+
+    expect(uploadedNames).toEqual(["IMG_3639.mov", "flaky.mp4"]);
+    expect(uploadedTypes).toEqual(["video/quicktime", "video/mp4"]);
+    expect(res.uploadedCount).toBe(1);
+    expect(res.pathMap.get("uploads/IMG_3639.mov")).toBe("uploads/IMG_3639_new.mov");
+    expect(res.failedUploads).toEqual(["uploads/flaky.mp4"]);
+    expect(res.missingOnBoth).toEqual(["uploads/absent.mov"]);
+  });
+
+  it("parses valid .cube 3D LUT text locally and rejects invalid tables", () => {
+    const valid = [
+      "# DORY test LUT",
+      'TITLE "Test"',
+      "LUT_3D_SIZE 2",
+      "DOMAIN_MIN 0 0 0",
+      "DOMAIN_MAX 1 1 1",
+      "0 0 0",
+      "1 0 0",
+      "0 1 0",
+      "1 1 0",
+      "0 0 1",
+      "1 0 1",
+      "0 1 1",
+      "1 1 1",
+    ].join("\n");
+    const parsed = parseLutCubeText(valid);
+    expect(parsed?.size).toBe(2);
+    expect(parsed?.data).toHaveLength(24);
+    expect(parseLutCubeText("LUT_3D_SIZE 2\n0 0 0\n")).toBeNull();
+    expect(parseLutCubeText("LUT_3D_SIZE 99\n")).toBeNull();
   });
 });

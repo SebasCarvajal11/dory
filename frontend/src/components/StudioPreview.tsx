@@ -8,7 +8,8 @@ import { buildCssFilterForClip, needsClipWebglColor } from "../lib/studioColor";
 import { computeAudioEnvelope, computeCropCss, computeMaskCss, computeMotionOnlyTransform, computeMotionTransform, computeTransitionCss, isClipCropped, isOverlapTransition } from "../lib/studioHelpers";
 import { evaluateKeyframeProp, getAnimatedClipState, hasKeyframesFor, upsertKeyframe } from "../lib/studioKeyframes";
 import { computeContainBoxSize, computeCoverScale, effectiveSourceAspect, getClipPanBounds, MAX_CLIP_SCALE, MIN_CLIP_SCALE, resolveCanvasAspect } from "../lib/studioReframe";
-import type { LutCubeAsset } from "../lib/studioWebglRenderer";
+import { parseLutCubeText, type LutCubeAsset } from "../lib/studioWebglRenderer";
+import { localMediaStore } from "../lib/localMediaStore";
 import { StudioBlurLayer } from "./StudioBlurLayer";
 import { StudioCropOverlay } from "./StudioCropOverlay";
 import { StudioFxCanvas } from "./StudioFxLayer";
@@ -72,11 +73,11 @@ function putBoundedRevAudio(key: string, url: string) {
   reversedAudioCache.set(key, url);
 }
 
-function useReversedAudioSrc(clip: StudioClip, enabled: boolean): string | null {
+function useReversedAudioSrc(clip: StudioClip, enabled: boolean, isLocalOnly = false): string | null {
   const key = `${clip.src}|${clip.sourceStart.toFixed(2)}|${(clip.duration * clip.speed).toFixed(2)}`;
   const [revSrc, setRevSrc] = useState<string | null>(() => reversedAudioCache.get(key) ?? null);
   useEffect(() => {
-    if (!enabled || !clip.src || clip.duration * clip.speed > 45.05) {
+    if (!enabled || isLocalOnly || !clip.src || clip.duration * clip.speed > 45.05) {
       setRevSrc(null);
       return;
     }
@@ -101,7 +102,7 @@ function useReversedAudioSrc(clip: StudioClip, enabled: boolean): string | null 
     }
     void req.then((u) => { if (alive) setRevSrc(u); });
     return () => { alive = false; };
-  }, [enabled, key, clip.src, clip.sourceStart, clip.duration, clip.speed]);
+  }, [enabled, isLocalOnly, key, clip.src, clip.sourceStart, clip.duration, clip.speed]);
   return revSrc;
 }
 
@@ -145,6 +146,7 @@ function UpcomingPreloadVideo({
   clip,
   proxySrc,
   localUrl,
+  isLocalOnly = false,
   useProxy,
   onProxyError,
   onLocalUrlError,
@@ -152,6 +154,7 @@ function UpcomingPreloadVideo({
   clip: StudioClip;
   proxySrc?: string;
   localUrl?: string;
+  isLocalOnly?: boolean;
   useProxy: boolean;
   onProxyError?: (src: string, badProxyPath: string) => void;
   onLocalUrlError?: (src: string, badLocalUrl: string) => void;
@@ -165,6 +168,7 @@ function UpcomingPreloadVideo({
     setProxyFailed(false);
   }, [clip.src, proxySrc]);
   const activeLocal = Boolean(localUrl && !localFailed);
+  if (isLocalOnly && !activeLocal) return null;
   const activeProxy = Boolean(!activeLocal && useProxy && proxySrc && !proxyFailed);
   const upUrl = activeLocal ? localUrl! : convertFileSrc(activeProxy ? proxySrc! : clip.src);
   if (!upUrl) return null;
@@ -273,7 +277,7 @@ function SyncedVideo({
     ? getAnimatedClipState(clip, Math.max(0, local)).volume
     : clip.volume;
   const envVol = computeAudioEnvelope({ ...clip, volume: animVol }, playhead, ducked) * masterGain;
-  const revAudioSrc = useReversedAudioSrc(clip, clip.reversed && !muted && clip.hasEmbeddedAudio);
+  const revAudioSrc = useReversedAudioSrc(clip, clip.reversed && !muted && clip.hasEmbeddedAudio, isLocalOnly);
   const useLocal = Boolean(localUrl && !localFailed);
   const useProxy = Boolean(!useLocal && proxySrc && !proxyFailed && project.previewQuality && project.previewQuality !== "full");
   const serverVideoSrc = convertFileSrc(useProxy ? proxySrc! : clip.src) || undefined;
@@ -829,7 +833,7 @@ function SyncedAudio({
   useEffect(() => {
     setLocalFailed(false);
   }, [clip.src, localUrl]);
-  const revAudioSrc = useReversedAudioSrc(clip, clip.reversed && !muted);
+  const revAudioSrc = useReversedAudioSrc(clip, clip.reversed && !muted, isLocalOnly);
   const local = Math.max(0, playhead - clip.timelineStart);
   const target = clip.reversed
     ? Math.max(0, local * clip.speed)
@@ -1372,19 +1376,27 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
         const blurOpacity = anim.opacity * tr.opacity;
         return (
           <>
-            {showBlurBackdrop && baseClip.kind === "image" && !l.missingPaths?.has(baseClip.src) && (l.localUrlMap?.[baseClip.src] || (!l.localOnlyPaths?.has(baseClip.src) && convertFileSrc(baseClip.src))) && (
-              <img
-                src={l.localUrlMap?.[baseClip.src] || convertFileSrc(baseClip.src)}
-                alt=""
-                style={{
-                  filter: `${blurCssFilter && blurCssFilter !== "none" ? blurCssFilter + " " : ""}blur(24px)`,
-                  transform: blurTransform,
-                  opacity: blurOpacity * 0.75,
-                  ...computeCropCss(baseClip),
-                }}
-                className="absolute inset-0 w-full h-full object-cover will-change-transform pointer-events-none"
-              />
-            )}
+            {showBlurBackdrop && baseClip.kind === "image" && !l.missingPaths?.has(baseClip.src) && (l.localUrlMap?.[baseClip.src] || (!l.localOnlyPaths?.has(baseClip.src) && convertFileSrc(baseClip.src))) && (() => {
+              const blurLocalUrl = l.localUrlMap?.[baseClip.src];
+              const blurSrc = blurLocalUrl || convertFileSrc(baseClip.src);
+              return (
+                <img
+                  src={blurSrc}
+                  crossOrigin={mediaCrossOrigin(blurSrc)}
+                  alt=""
+                  onError={() => {
+                    if (blurLocalUrl) l.onLocalUrlError?.(baseClip.src, blurLocalUrl);
+                  }}
+                  style={{
+                    filter: `${blurCssFilter && blurCssFilter !== "none" ? blurCssFilter + " " : ""}blur(24px)`,
+                    transform: blurTransform,
+                    opacity: blurOpacity * 0.75,
+                    ...computeCropCss(baseClip),
+                  }}
+                  className="absolute inset-0 w-full h-full object-cover will-change-transform pointer-events-none"
+                />
+              );
+            })()}
             {showBlurBackdrop && baseClip.kind === "video" && (
               <canvas
                 ref={blurCanvasRef}
@@ -1891,6 +1903,7 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
             clip={uv}
             proxySrc={l.proxyMap?.[uv.src]}
             localUrl={l.localUrlMap?.[uv.src]}
+            isLocalOnly={Boolean(l.localOnlyPaths?.has(uv.src))}
             useProxy={usePx}
             onProxyError={l.onProxyError}
             onLocalUrlError={l.onLocalUrlError}
@@ -1945,17 +1958,27 @@ export function StudioPreview(p: StudioPreviewProps) {
   const hasAny = clips.length > 0;
   const masterGain = p.masterMuted ? 0 : p.masterVolume;
 
+  const lutIsLocalOnly = Boolean(project.lutPath && p.localOnlyPaths?.has(project.lutPath));
   useEffect(() => {
     const lp = project.lutPath;
     if (!lp) { setLutAsset(null); return; }
     let alive = true;
-    void api.loadLutCube(lp).then((data) => {
+    const loadLocalLut = async (): Promise<LutCubeAsset | null> => {
+      const hit = await localMediaStore.getMediaFile(lp, { kind: "lut" }).catch(() => null);
+      if (!hit) return null;
+      const text = await hit.file.text().catch(() => "");
+      return text ? parseLutCubeText(text) : null;
+    };
+    const task = lutIsLocalOnly
+      ? loadLocalLut()
+      : api.loadLutCube(lp).catch(() => loadLocalLut());
+    void task.then((data) => {
       if (alive) setLutAsset(data);
     }).catch(() => {
       if (alive) setLutAsset(null);
     });
     return () => { alive = false; };
-  }, [project.lutPath]);
+  }, [project.lutPath, lutIsLocalOnly]);
 
   useEffect(() => {
     const stEl = stageRef.current;
@@ -2373,7 +2396,8 @@ export function StudioPreview(p: StudioPreviewProps) {
               {/* Persistent Watermark / Logo across entire video (z-26 matches FFmpeg export order: above text/subs) */}
               {!compareOriginal && project.watermark?.enabled && project.watermark.path && !p.missingPaths?.has(project.watermark.path) && (p.localUrlMap?.[project.watermark.path] || (!p.localOnlyPaths?.has(project.watermark.path) && convertFileSrc(project.watermark.path))) && (() => {
                 const wm = project.watermark;
-                const wmUrl = p.localUrlMap?.[wm.path] || convertFileSrc(wm.path);
+                const wmLocalUrl = p.localUrlMap?.[wm.path];
+                const wmUrl = wmLocalUrl || convertFileSrc(wm.path);
                 const posStyle: React.CSSProperties =
                   wm.corner === "tl" ? { top: `${wm.marginPct}%`, left: `${wm.marginPct}%` }
                     : wm.corner === "bl" ? { bottom: `${wm.marginPct}%`, left: `${wm.marginPct}%` }
@@ -2385,6 +2409,9 @@ export function StudioPreview(p: StudioPreviewProps) {
                     crossOrigin={mediaCrossOrigin(wmUrl)}
                     alt="Logo del video"
                     draggable={false}
+                    onError={() => {
+                      if (wmLocalUrl) p.onLocalUrlError?.(wm.path, wmLocalUrl);
+                    }}
                     style={{
                       ...posStyle,
                       width: `${wm.sizePct}%`,
