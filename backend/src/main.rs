@@ -122,6 +122,8 @@ async fn main() {
         .route("/studio/projects/recents", get(routes::studio::list_recents).post(routes::studio::record_recent))
         .route("/studio/projects/save", post(routes::studio::save_project))
         .route("/studio/projects/open", post(routes::studio::open_project))
+        .route("/studio/projects/rename", post(routes::studio::rename_project))
+        .route("/studio/projects/duplicate", post(routes::studio::duplicate_project))
         .route("/studio/projects/delete", post(routes::studio::delete_project))
         // Studio AI engines (Whisper + MDX-Net Vocals, OpenCV Auto-Reframe, ONNX U2Net Bg Remove)
         .route("/studio/ai/status", get(routes::studio::ai_status))

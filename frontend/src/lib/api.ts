@@ -691,6 +691,16 @@ export const api = {
         body: JSON.stringify({ path, name }),
       }
     ),
+  renameStudioProject: (path: string, name: string) =>
+    reqJson<{ path: string; name: string; updatedAt: number }>("/api/studio/projects/rename", {
+      method: "POST",
+      body: JSON.stringify({ path, name }),
+    }),
+  duplicateStudioProject: (path: string) =>
+    reqJson<{ path: string; name: string; updatedAt: number }>("/api/studio/projects/duplicate", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
   deleteStudioProject: (path: string) =>
     reqJson<{ ok: boolean }>("/api/studio/projects/delete", {
       method: "POST",
@@ -883,14 +893,6 @@ export const api = {
     const st = await reqJson<{ hasBgModel: boolean }>("/api/studio/ai/status");
     return Boolean(st.hasBgModel);
   },
-  installOpencv: async (): Promise<ActionResult> => ({
-    ok: true,
-    message: "OpenCV ya está preinstalado en el servidor DORY.",
-  }),
-  installBgModel: async (): Promise<ActionResult> => ({
-    ok: true,
-    message: "El modelo U2Net ya está preinstalado en el servidor DORY.",
-  }),
   removeClipBackground: (
     path: string,
     isImage: boolean,

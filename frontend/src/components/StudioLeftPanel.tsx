@@ -122,8 +122,6 @@ interface StudioLeftPanelProps {
   hasWhisper?: boolean;
   hasOpencv?: boolean;
   hasBgModel?: boolean;
-  onInstallOpencv?: () => void;
-  onInstallBgModel?: () => void;
   missingPaths: Set<string>;
   localUrlMap?: Record<string, string>;
   localOnlyPaths?: Set<string>;

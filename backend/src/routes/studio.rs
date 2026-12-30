@@ -802,6 +802,107 @@ pub async fn delete_project(Json(req): Json<PathReq>) -> Result<Json<serde_json:
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+#[derive(Deserialize)]
+pub struct RenameProjectReq {
+    pub path: String,
+    pub name: String,
+}
+
+pub async fn rename_project(Json(req): Json<RenameProjectReq>) -> Result<Json<RecentProject>, (StatusCode, String)> {
+    let trimmed = req.name.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(err_400("El nombre del proyecto no puede estar vacío."));
+    }
+    let display_name: String = trimmed.chars().take(120).collect();
+    let path_str = req.path;
+    let updated = crate::core::session::spawn_blocking_in_session(move || -> Result<RecentProject, (StatusCode, String)> {
+        let canon = resolve_in_subdir_with_exts(&path_str, &projects_dir(), &[".dory.json", ".json"], "el proyecto")?;
+        if is_internal_project_file(&canon) {
+            return Err((StatusCode::FORBIDDEN, "No se puede renombrar un archivo interno de sesión.".to_string()));
+        }
+        let raw = fs::read_to_string(&canon)
+            .map_err(|e| err_400(format!("Error leyendo proyecto: {e}")))?;
+        let mut val: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|_| err_400("El archivo de proyecto no contiene JSON válido."))?;
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("name".to_string(), serde_json::Value::String(display_name.clone()));
+        } else {
+            return Err(err_400("Formato de proyecto inválido."));
+        }
+        let out_json = serde_json::to_string(&val)
+            .map_err(|e| err_400(format!("Error serializando proyecto: {e}")))?;
+        write_file_atomic(&canon, out_json.as_bytes()).map_err(err_400)?;
+        let rel = to_relative_key(&canon);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _guard = recents_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let mut list = load_recents_list();
+        list.retain(|r| r.path != rel);
+        let entry = RecentProject { path: rel, name: display_name, updated_at: now };
+        list.insert(0, entry.clone());
+        list.truncate(12);
+        save_recents_list(&list);
+        Ok(entry)
+    })
+    .await
+    .map_err(|e| err_400(e.to_string()))??;
+    Ok(Json(updated))
+}
+
+pub async fn duplicate_project(Json(req): Json<PathReq>) -> Result<Json<RecentProject>, (StatusCode, String)> {
+    let path_str = req.path;
+    let created = crate::core::session::spawn_blocking_in_session(move || -> Result<RecentProject, (StatusCode, String)> {
+        let proj_dir = projects_dir();
+        let canon = resolve_in_subdir_with_exts(&path_str, &proj_dir, &[".dory.json", ".json"], "el proyecto")?;
+        if is_internal_project_file(&canon) {
+            return Err((StatusCode::FORBIDDEN, "No se puede duplicar un archivo interno de sesión.".to_string()));
+        }
+        let raw = fs::read_to_string(&canon)
+            .map_err(|e| err_400(format!("Error leyendo proyecto: {e}")))?;
+        let mut val: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|_| err_400("El archivo de proyecto no contiene JSON válido."))?;
+        let base_name = val
+            .as_object()
+            .and_then(|o| o.get("name"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                let fname = canon.file_name().and_then(|n| n.to_str()).unwrap_or("Proyecto");
+                fname
+                    .strip_suffix(".dory.json")
+                    .or_else(|| fname.strip_suffix(".json"))
+                    .unwrap_or(fname)
+                    .to_string()
+            });
+        let copy_name = format!("{} (copia)", base_name.chars().take(110).collect::<String>());
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("name".to_string(), serde_json::Value::String(copy_name.clone()));
+        } else {
+            return Err(err_400("Formato de proyecto inválido."));
+        }
+        let out_json = serde_json::to_string(&val)
+            .map_err(|e| err_400(format!("Error serializando copia: {e}")))?;
+        let stem = sanitize_filename_stem(&copy_name, "Proyecto_copia");
+        let dest = unique_output_path(&proj_dir, &stem, "dory.json");
+        write_file_atomic(&dest, out_json.as_bytes()).map_err(err_400)?;
+        let rel = to_relative_key(&dest);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let entry = RecentProject { path: rel.clone(), name: copy_name.clone(), updated_at: now };
+        upsert_recent_locked(rel, copy_name, now);
+        Ok(entry)
+    })
+    .await
+    .map_err(|e| err_400(e.to_string()))??;
+    Ok(Json(created))
+}
+
 // ── AI Engines (Whisper, OpenCV Auto-Reframe, ONNX U2Net Bg Remove) ─────────
 
 pub async fn ai_status() -> Json<serde_json::Value> {

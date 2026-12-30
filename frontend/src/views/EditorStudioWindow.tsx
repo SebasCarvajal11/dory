@@ -4494,38 +4494,6 @@ export function EditorStudioWindow({
     audio: "Exportando audio…",
     thumbnail: "Guardando miniatura…",
     "ai-whisper": "Instalando subtítulos automáticos…",
-    "ai-opencv": "Instalando seguimiento de rostro…",
-    "ai-bgmodel": "Descargando mejora para quitar fondo…",
-  };
-
-  const installAiOpencv = async () => {
-    const token = beginBusy("ai-opencv");
-    if (token === null) return;
-    setExportPct(15);
-    try {
-      const res = await api.installOpencv();
-      setHasOpencv(true);
-      notify(res.message);
-    } catch (e) {
-      const msg = String(e);
-      notify(msg, msg.toLowerCase().includes("cancelad") ? "info" : "error");
-    }
-    finally { endBusy(token, true); }
-  };
-
-  const installAiBgModel = async () => {
-    const token = beginBusy("ai-bgmodel");
-    if (token === null) return;
-    setExportPct(10);
-    try {
-      const res = await api.installBgModel();
-      setHasBgModel(true);
-      notify(res.message);
-    } catch (e) {
-      const msg = String(e);
-      notify(msg, msg.toLowerCase().includes("cancelad") ? "info" : "error");
-    }
-    finally { endBusy(token, true); }
   };
 
   const applySubEmojis = () => {
@@ -5351,8 +5319,6 @@ export function EditorStudioWindow({
           isRecordingVoice={isRecordingVoice} voiceCountdown={voiceCountdown} voiceElapsed={voiceElapsed}
           micLevel={micLevel} micClipping={micClipping} busyVoiceover={busyVoiceover}
           hasWhisper={hasWhisper} hasOpencv={hasOpencv} hasBgModel={hasBgModel}
-          onInstallOpencv={() => void installAiOpencv()}
-          onInstallBgModel={() => void installAiBgModel()}
           colorScopeOverride={colorScopeOverride}
           onCancelSubtitles={() => void cancelActiveTask()}
           activeSid={activeSid}

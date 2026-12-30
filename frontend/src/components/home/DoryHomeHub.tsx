@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react";
 import {
   Captions,
+  Check,
   Clock,
+  Copy,
   Download,
   Film,
   FolderOpen,
@@ -11,6 +13,7 @@ import {
   Mic,
   Music,
   Palette,
+  Pencil,
   Play,
   Plus,
   Scissors,
@@ -68,6 +71,8 @@ interface DoryHomeHubProps {
   onDownloadDraft?: () => void;
   onDeleteDraft?: () => void;
   onDownloadRecent?: (item: RecentProjectItem) => void;
+  onRenameRecent?: (item: RecentProjectItem, newName: string) => void;
+  onDuplicateRecent?: (item: RecentProjectItem) => void;
   onDeleteRecent?: (item: RecentProjectItem) => void;
 }
 
@@ -108,11 +113,22 @@ export function DoryHomeHub({
   onDownloadDraft,
   onDeleteDraft,
   onDownloadRecent,
+  onRenameRecent,
+  onDuplicateRecent,
   onDeleteRecent,
 }: DoryHomeHubProps) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [editingPath, setEditingPath] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState("");
+
+  const submitRename = (item: RecentProjectItem) => {
+    const trimmed = editingName.trim();
+    setEditingPath(null);
+    if (!trimmed || trimmed === item.name) return;
+    onRenameRecent?.(item, trimmed);
+  };
 
   const q = query.trim().toLowerCase();
   const showDraft = useMemo(() => {
@@ -523,68 +539,143 @@ export function DoryHomeHub({
                   </div>
                 )}
 
-                {filteredRecents.map((item) => (
-                  <div
-                    key={item.path}
-                    className="group flex items-center gap-2 rounded-[14px] border border-[var(--studio-border)] bg-[var(--studio-panel)] p-2.5 text-left transition-colors hover:border-[var(--studio-border-strong)] hover:bg-[var(--studio-elevated)]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onLaunchStudio("open-recent", item.path)}
-                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
+                {filteredRecents.map((item) => {
+                  const isEditing = editingPath === item.path;
+                  return (
+                    <div
+                      key={item.path}
+                      className="group flex items-center gap-2 rounded-[14px] border border-[var(--studio-border)] bg-[var(--studio-panel)] p-2.5 text-left transition-colors hover:border-[var(--studio-border-strong)] hover:bg-[var(--studio-elevated)]"
                     >
-                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] bg-[var(--studio-elevated)] text-[var(--studio-text-secondary)] group-hover:text-[var(--studio-text)]">
-                        <Film className="h-4.5 w-4.5" />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-[13.5px] font-semibold text-[var(--studio-text)]">
-                          {item.name}
-                        </div>
-                        <div className="mt-0.5 flex items-center gap-1 text-[11px] text-[var(--studio-text-muted)]">
-                          <Clock className="h-3 w-3 shrink-0" />
-                          <span className="truncate">{formatRecentDate(item.updatedAt)}</span>
-                        </div>
-                      </div>
-                    </button>
-                    <div className="flex shrink-0 items-center gap-0.5">
-                      {onDownloadRecent && (
-                        <button
-                          type="button"
-                          onClick={() => onDownloadRecent(item)}
-                          title="Descargar copia (.dory.json)"
-                          aria-label={`Descargar ${item.name}`}
-                          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--studio-text-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                      {onDeleteRecent && (
-                        confirmDeleteKey === item.path ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setConfirmDeleteKey(null);
-                              onDeleteRecent(item);
+                      {isEditing ? (
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] bg-[var(--studio-elevated)] text-[var(--accent-text)]">
+                            <Pencil className="h-4 w-4" />
+                          </span>
+                          <input
+                            type="text"
+                            autoFocus
+                            value={editingName}
+                            maxLength={120}
+                            aria-label="Nuevo nombre del proyecto"
+                            onChange={(e) => setEditingName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                submitRename(item);
+                              } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                setEditingPath(null);
+                              }
                             }}
-                            className="cursor-pointer rounded-md bg-rose-500 px-2 py-1 text-[10.5px] font-semibold text-white hover:bg-rose-600"
-                          >
-                            Borrar
-                          </button>
-                        ) : (
+                            className="min-w-0 flex-1 rounded-lg border border-[var(--accent)] bg-[var(--studio-bg)] px-2.5 py-1.5 text-[13px] font-medium text-[var(--studio-text)] focus:outline-none"
+                          />
                           <button
                             type="button"
-                            onClick={() => setConfirmDeleteKey(item.path)}
-                            title="Eliminar proyecto"
-                            aria-label={`Eliminar ${item.name}`}
-                            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--studio-text-muted)] hover:bg-rose-500/15 hover:text-rose-300"
+                            onClick={() => submitRename(item)}
+                            title="Guardar nombre"
+                            aria-label="Guardar nombre"
+                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-[var(--accent)] text-white hover:brightness-110"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Check className="h-3.5 w-3.5" />
                           </button>
-                        )
+                          <button
+                            type="button"
+                            onClick={() => setEditingPath(null)}
+                            title="Cancelar"
+                            aria-label="Cancelar renombrado"
+                            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--studio-text-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onLaunchStudio("open-recent", item.path)}
+                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
+                          >
+                            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] bg-[var(--studio-elevated)] text-[var(--studio-text-secondary)] group-hover:text-[var(--studio-text)]">
+                              <Film className="h-4.5 w-4.5" />
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-[13.5px] font-semibold text-[var(--studio-text)]">
+                                {item.name}
+                              </div>
+                              <div className="mt-0.5 flex items-center gap-1 text-[11px] text-[var(--studio-text-muted)]">
+                                <Clock className="h-3 w-3 shrink-0" />
+                                <span className="truncate">{formatRecentDate(item.updatedAt)}</span>
+                              </div>
+                            </div>
+                          </button>
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            {onRenameRecent && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmDeleteKey(null);
+                                  setEditingPath(item.path);
+                                  setEditingName(item.name);
+                                }}
+                                title="Renombrar proyecto"
+                                aria-label={`Renombrar ${item.name}`}
+                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--studio-text-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            {onDuplicateRecent && (
+                              <button
+                                type="button"
+                                onClick={() => onDuplicateRecent(item)}
+                                title="Duplicar proyecto"
+                                aria-label={`Duplicar ${item.name}`}
+                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--studio-text-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            {onDownloadRecent && (
+                              <button
+                                type="button"
+                                onClick={() => onDownloadRecent(item)}
+                                title="Descargar copia (.dory.json)"
+                                aria-label={`Descargar ${item.name}`}
+                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--studio-text-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)]"
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            {onDeleteRecent && (
+                              confirmDeleteKey === item.path ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmDeleteKey(null);
+                                    onDeleteRecent(item);
+                                  }}
+                                  className="cursor-pointer rounded-md bg-rose-500 px-2 py-1 text-[10.5px] font-semibold text-white hover:bg-rose-600"
+                                >
+                                  Borrar
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteKey(item.path)}
+                                  title="Eliminar proyecto"
+                                  aria-label={`Eliminar ${item.name}`}
+                                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--studio-text-muted)] hover:bg-rose-500/15 hover:text-rose-300"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )
+                            )}
+                          </div>
+                        </>
                       )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ) : (
               <div className="flex flex-col items-center justify-center rounded-[18px] border border-dashed border-[var(--studio-border-strong)] bg-[var(--studio-panel)]/50 px-6 py-12 text-center">

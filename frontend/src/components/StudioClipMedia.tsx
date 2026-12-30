@@ -218,7 +218,8 @@ export const FilmstripBackdrop = memo(function FilmstripBackdrop({
         setFrames([]);
         return;
       }
-      const lKey = `local_strip|${clip.src}`;
+      const durKey = Math.round((clip.sourceDuration || clip.duration || 0) * 10);
+      const lKey = `local_strip|${clip.src}|${durKey}`;
       const hit = getLru(stripCache, lKey);
       if (hit) {
         setFrames(hit);

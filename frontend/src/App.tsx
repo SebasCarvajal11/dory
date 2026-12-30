@@ -150,6 +150,24 @@ export function App() {
     }
   }, []);
 
+  const handleRenameRecent = useCallback(async (item: RecentProjectItem, newName: string) => {
+    try {
+      const updated = await api.renameStudioProject(item.path, newName);
+      setRecents((prev) => [updated, ...prev.filter((r) => r.path !== item.path)]);
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const handleDuplicateRecent = useCallback(async (item: RecentProjectItem) => {
+    try {
+      const created = await api.duplicateStudioProject(item.path);
+      setRecents((prev) => [created, ...prev.filter((r) => r.path !== created.path)]);
+    } catch {
+      // Ignore
+    }
+  }, []);
+
   const handleDeleteRecent = useCallback(async (item: RecentProjectItem) => {
     try {
       await api.deleteStudioProject(item.path);
@@ -184,6 +202,8 @@ export function App() {
           onDownloadDraft={handleDownloadDraft}
           onDeleteDraft={handleDeleteDraft}
           onDownloadRecent={(it) => void handleDownloadRecent(it)}
+          onRenameRecent={(it, name) => void handleRenameRecent(it, name)}
+          onDuplicateRecent={(it) => void handleDuplicateRecent(it)}
           onDeleteRecent={(it) => void handleDeleteRecent(it)}
         />
       ) : (
