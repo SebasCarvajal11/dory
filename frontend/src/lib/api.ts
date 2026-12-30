@@ -42,8 +42,10 @@ export interface UploadedMediaItem {
   path: string;
   url: string;
   name: string;
+  originalName?: string;
   sizeBytes: number;
   kind: string;
+  deduplicated?: boolean;
 }
 
 export interface HealthInfo {
@@ -123,10 +125,20 @@ export async function uploadFileToServer(file: File): Promise<UploadedMediaItem>
       xhr.onabort = () => reject(new Error("Subida cancelada."));
       xhr.send(form);
     });
-    return res;
+    return {
+      ...res,
+      originalName: res.originalName || file.name,
+      sizeBytes: res.sizeBytes || file.size,
+    };
   } finally {
     pendingUploadHandler?.(null);
   }
+}
+
+export function pickLocalMediaFile(
+  kind: "video" | "audio" | "image" | "srt" | "lut"
+): Promise<File | null> {
+  return pickLocalFile(ACCEPT_MAP[kind]);
 }
 
 function pickLocalFile(accept: string): Promise<File | null> {

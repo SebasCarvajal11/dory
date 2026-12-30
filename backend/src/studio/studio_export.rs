@@ -2074,6 +2074,7 @@ mod tests {
             bg_mask_source_duration: None,
             color_adjust: None,
             stabilize: false,
+            fingerprint: None,
         }
     }
 

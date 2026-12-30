@@ -184,6 +184,50 @@ pub fn session_ttl_secs() -> u64 {
     env_u64("DORY_SESSION_TTL_DAYS", 7) * 86_400
 }
 
+pub fn project_ttl_secs() -> u64 {
+    let media_days = env_u64("DORY_SESSION_TTL_DAYS", 7);
+    let project_days = env_u64("DORY_PROJECT_TTL_DAYS", 30).max(media_days);
+    project_days * 86_400
+}
+
+pub fn format_session_cookie(sid: &str, max_age_secs: u64, is_https: bool) -> String {
+    let secure_flag = if is_https { "; Secure" } else { "" };
+    format!(
+        "{SESSION_COOKIE_NAME}={sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}{secure_flag}"
+    )
+}
+
+fn should_refresh_cookie(sid: &str, is_new: bool, path: &str) -> bool {
+    if is_new {
+        return true;
+    }
+    // Always skip high-frequency media streaming and SSE so scrubbing stays lightweight
+    if path.contains("/media/file") || path.ends_with("/events") || path.ends_with("/health") {
+        return false;
+    }
+    // Always renew when the client bootstraps/returns via /api/session
+    if path.ends_with("/session") {
+        return true;
+    }
+    static LAST_REFRESH: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    let map = LAST_REFRESH.get_or_init(|| Mutex::new(HashMap::new()));
+    let now = Instant::now();
+    if let Ok(mut g) = map.lock() {
+        if g.len() > 5_000 {
+            g.retain(|_, t| now.duration_since(*t) < Duration::from_secs(7200));
+        }
+        match g.get(sid) {
+            Some(prev) if now.duration_since(*prev) < Duration::from_secs(3600) => false,
+            _ => {
+                g.insert(sid.to_string(), now);
+                true
+            }
+        }
+    } else {
+        false
+    }
+}
+
 pub fn dir_size_bytes(path: &Path) -> u64 {
     if !path.is_dir() {
         return 0;
@@ -521,18 +565,12 @@ pub async fn session_middleware(mut req: Request<Body>, next: Next) -> Response 
     ensure_session_dirs(&sid);
     touch_last_seen_throttled(&sid);
 
-    let secure_flag = if is_https_request(req.headers()) {
-        "; Secure"
-    } else {
-        ""
-    };
+    let is_https = is_https_request(req.headers());
     req.extensions_mut().insert(ClientIp(ip));
 
     let mut resp = TASK_SID.scope(sid.clone(), next.run(req)).await;
-    if is_new {
-        let cookie = format!(
-            "{SESSION_COOKIE_NAME}={sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000{secure_flag}"
-        );
+    if should_refresh_cookie(&sid, is_new, &path) {
+        let cookie = format_session_cookie(&sid, session_ttl_secs(), is_https);
         if let Ok(hv) = HeaderValue::from_str(&cookie) {
             resp.headers_mut().append(header::SET_COOKIE, hv);
         }
@@ -620,15 +658,105 @@ fn clear_cache_preserving_proxies(cache: &Path, now: u64, proxy_ttl: u64) -> boo
     removed_any
 }
 
+fn dir_has_saved_projects(dir: &Path) -> bool {
+    let projects = dir.join("projects");
+    let Ok(entries) = fs::read_dir(projects) else {
+        return false;
+    };
+    entries.filter_map(Result::ok).any(|e| {
+        let p = e.path();
+        if !p.is_file() {
+            return false;
+        }
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        !name.eq_ignore_ascii_case("_recents.json") && !name.ends_with(".tmp")
+    })
+}
+
+fn clear_heavy_media_dirs(dir: &Path) -> bool {
+    let mut removed_any = false;
+    for sub in ["uploads", "exports", "assets", "cache"] {
+        let p = dir.join(sub);
+        if p.is_dir() && fs::remove_dir_all(&p).is_ok() {
+            removed_any = true;
+        }
+    }
+    removed_any
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SweepAction {
+    None,
+    PrunedCache,
+    PrunedHeavyMedia,
+    RemovedSession,
+}
+
+fn sweep_single_session_dir(
+    dir: &Path,
+    now: u64,
+    media_ttl: u64,
+    project_ttl: u64,
+    cache_ttl: u64,
+    proxy_ttl: u64,
+) -> SweepAction {
+    let last_seen = fs::read_to_string(dir.join("_last_seen"))
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .or_else(|| {
+            fs::metadata(dir)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+        })
+        .unwrap_or(now);
+
+    let age = now.saturating_sub(last_seen);
+    if age > project_ttl {
+        if fs::remove_dir_all(dir).is_ok() {
+            return SweepAction::RemovedSession;
+        }
+        return SweepAction::None;
+    }
+    if age > media_ttl {
+        if dir_has_saved_projects(dir) {
+            if clear_heavy_media_dirs(dir) {
+                return SweepAction::PrunedHeavyMedia;
+            }
+            return SweepAction::None;
+        }
+        if fs::remove_dir_all(dir).is_ok() {
+            return SweepAction::RemovedSession;
+        }
+        return SweepAction::None;
+    }
+    if age > cache_ttl {
+        let cache = dir.join("cache");
+        if cache.is_dir() && clear_cache_preserving_proxies(&cache, now, proxy_ttl) {
+            return SweepAction::PrunedCache;
+        }
+        return SweepAction::None;
+    }
+    // Keep active session proxies up to 14 days
+    let proxies = dir.join("cache").join("proxies");
+    if proxies.is_dir() {
+        prune_stale_proxies(&proxies, now, proxy_ttl);
+    }
+    SweepAction::None
+}
+
 pub fn sweep_stale_sessions() {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let ttl = session_ttl_secs();
+    let media_ttl = session_ttl_secs();
+    let project_ttl = project_ttl_secs();
     let cache_ttl = 24 * 3600u64;
     let proxy_ttl = 14 * 24 * 3600u64;
     let mut removed_sessions = 0u32;
+    let mut pruned_heavy_media = 0u32;
     let mut cleared_caches = 0u32;
 
     let Ok(entries) = fs::read_dir(sessions_root_dir()) else {
@@ -643,38 +771,20 @@ pub fn sweep_stale_sessions() {
         if !is_valid_sid(&sid) {
             continue;
         }
-        let last_seen = fs::read_to_string(dir.join("_last_seen"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .or_else(|| {
-                fs::metadata(&dir)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs())
-            })
-            .unwrap_or(now);
-
-        let age = now.saturating_sub(last_seen);
-        if age > ttl {
-            if fs::remove_dir_all(&dir).is_ok() {
-                removed_sessions += 1;
-            }
-        } else if age > cache_ttl {
-            let cache = dir.join("cache");
-            if cache.is_dir() && clear_cache_preserving_proxies(&cache, now, proxy_ttl) {
-                cleared_caches += 1;
-            }
-        } else {
-            // Keep active session proxies up to 14 days
-            let proxies = dir.join("cache").join("proxies");
-            if proxies.is_dir() {
-                prune_stale_proxies(&proxies, now, proxy_ttl);
-            }
+        match sweep_single_session_dir(&dir, now, media_ttl, project_ttl, cache_ttl, proxy_ttl) {
+            SweepAction::RemovedSession => removed_sessions += 1,
+            SweepAction::PrunedHeavyMedia => pruned_heavy_media += 1,
+            SweepAction::PrunedCache => cleared_caches += 1,
+            SweepAction::None => {}
         }
     }
-    if removed_sessions > 0 || cleared_caches > 0 {
-        tracing::info!(removed_sessions, cleared_caches, "DORY session janitor sweep completed");
+    if removed_sessions > 0 || pruned_heavy_media > 0 || cleared_caches > 0 {
+        tracing::info!(
+            removed_sessions,
+            pruned_heavy_media,
+            cleared_caches,
+            "DORY session janitor sweep completed"
+        );
     }
 }
 
@@ -723,6 +833,102 @@ mod tests {
         // Now simulate proxy older than 14 days by moving `now` forward 15 days
         prune_stale_proxies(&proxies, now + 15 * 24 * 3600, 14 * 24 * 3600);
         assert!(!fresh_proxy.exists(), "stale proxy >14d must be pruned");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn session_cookie_aligns_max_age_and_flags() {
+        let sid = "0123456789abcdef0123456789abcdef";
+        let http_cookie = format_session_cookie(sid, 7 * 86_400, false);
+        assert!(http_cookie.contains("dory_sid=0123456789abcdef0123456789abcdef"));
+        assert!(http_cookie.contains("Max-Age=604800"));
+        assert!(http_cookie.contains("HttpOnly"));
+        assert!(http_cookie.contains("SameSite=Lax"));
+        assert!(!http_cookie.contains("; Secure"));
+
+        let https_cookie = format_session_cookie(sid, 7 * 86_400, true);
+        assert!(https_cookie.ends_with("; Secure"));
+    }
+
+    #[test]
+    fn should_refresh_cookie_behavior() {
+        let sid = "fedcba9876543210fedcba9876543210";
+        assert!(should_refresh_cookie(sid, true, "/api/media/file"));
+        assert!(should_refresh_cookie(sid, false, "/api/session"));
+        assert!(!should_refresh_cookie(sid, false, "/api/media/file"));
+        assert!(!should_refresh_cookie(sid, false, "/api/events"));
+        assert!(!should_refresh_cookie(sid, false, "/api/health"));
+        // First non-streaming call refreshes; immediate second call is throttled
+        assert!(should_refresh_cookie(sid, false, "/api/studio/projects/recents"));
+        assert!(!should_refresh_cookie(sid, false, "/api/studio/projects/recents"));
+    }
+
+    #[test]
+    fn sweep_separates_media_and_project_retention() {
+        let base = std::env::temp_dir().join(format!(
+            "dory_retention_test_{}_{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let make_session = |name: &str, age_secs: u64, with_project: bool| {
+            let dir = base.join(name);
+            for sub in ["uploads", "exports", "assets", "cache", "projects"] {
+                fs::create_dir_all(dir.join(sub)).unwrap();
+            }
+            fs::write(dir.join("uploads/big.mp4"), b"video").unwrap();
+            fs::write(dir.join("exports/out.mp4"), b"export").unwrap();
+            fs::write(dir.join("cache/tmp.bin"), b"tmp").unwrap();
+            if with_project {
+                fs::write(dir.join("projects/_autosave.dory.json"), b"{\"clips\":[]}").unwrap();
+            }
+            let now = 2_000_000_000u64;
+            fs::write(dir.join("_last_seen"), (now - age_secs).to_string()).unwrap();
+            (dir, now)
+        };
+
+        let media_ttl = 7 * 86_400;
+        let project_ttl = 30 * 86_400;
+        let cache_ttl = 86_400;
+        let proxy_ttl = 14 * 86_400;
+
+        // 1. Active session (1h old): untouched
+        let (s_active, now) = make_session("active", 3600, true);
+        assert_eq!(
+            sweep_single_session_dir(&s_active, now, media_ttl, project_ttl, cache_ttl, proxy_ttl),
+            SweepAction::None
+        );
+        assert!(s_active.join("uploads/big.mp4").is_file());
+        assert!(s_active.join("projects/_autosave.dory.json").is_file());
+
+        // 2. Media-expired session WITH project (10d old): heavy dirs deleted, project kept!
+        let (s_proj, now) = make_session("expired_with_proj", 10 * 86_400, true);
+        assert_eq!(
+            sweep_single_session_dir(&s_proj, now, media_ttl, project_ttl, cache_ttl, proxy_ttl),
+            SweepAction::PrunedHeavyMedia
+        );
+        assert!(!s_proj.join("uploads").exists());
+        assert!(!s_proj.join("exports").exists());
+        assert!(!s_proj.join("assets").exists());
+        assert!(!s_proj.join("cache").exists());
+        assert!(s_proj.join("projects/_autosave.dory.json").is_file());
+        assert!(s_proj.join("_last_seen").is_file());
+
+        // 3. Media-expired session WITHOUT project (10d old): fully removed
+        let (s_empty, now) = make_session("expired_no_proj", 10 * 86_400, false);
+        assert_eq!(
+            sweep_single_session_dir(&s_empty, now, media_ttl, project_ttl, cache_ttl, proxy_ttl),
+            SweepAction::RemovedSession
+        );
+        assert!(!s_empty.exists());
+
+        // 4. Fully expired session (>30d) even WITH project: fully removed
+        let (s_old, now) = make_session("expired_old_proj", 35 * 86_400, true);
+        assert_eq!(
+            sweep_single_session_dir(&s_old, now, media_ttl, project_ttl, cache_ttl, proxy_ttl),
+            SweepAction::RemovedSession
+        );
+        assert!(!s_old.exists());
 
         let _ = fs::remove_dir_all(&base);
     }

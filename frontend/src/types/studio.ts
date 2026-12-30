@@ -111,6 +111,14 @@ export const DEFAULT_EXPORT_OPTIONS: StudioExportOptions = {
   audioExportBitrateKbps: 256,
 };
 
+export interface StudioMediaFingerprint {
+  originalName?: string;
+  sizeBytes?: number;
+  durationSec?: number;
+  width?: number;
+  height?: number;
+}
+
 export interface StudioClip {
   id: string;
   trackId: string;
@@ -182,6 +190,7 @@ export interface StudioClip {
   colorAdjust?: StudioClipColor | null;
   stabilize?: boolean;
   edited?: boolean;
+  fingerprint?: StudioMediaFingerprint;
 }
 
 export const DEFAULT_CLIP_FX = {
@@ -348,6 +357,7 @@ export interface StudioMediaAsset {
   colorTransfer?: string;
   colorRange?: string;
   hasAudio?: boolean;
+  fingerprint?: StudioMediaFingerprint;
 }
 
 export interface StudioExportResult {

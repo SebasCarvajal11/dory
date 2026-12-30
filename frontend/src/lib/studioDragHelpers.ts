@@ -100,7 +100,18 @@ export function mergeMediaAsset(
   const list = bin ? [...bin] : [];
   const idx = list.findIndex((a) => a.src === asset.src);
   if (idx >= 0) {
-    list[idx] = { ...list[idx], ...asset };
+    const prev = list[idx];
+    const mergedFp =
+      prev.fingerprint || asset.fingerprint
+        ? {
+            originalName: asset.fingerprint?.originalName ?? prev.fingerprint?.originalName,
+            sizeBytes: asset.fingerprint?.sizeBytes ?? prev.fingerprint?.sizeBytes,
+            durationSec: asset.fingerprint?.durationSec ?? prev.fingerprint?.durationSec,
+            width: asset.fingerprint?.width ?? prev.fingerprint?.width,
+            height: asset.fingerprint?.height ?? prev.fingerprint?.height,
+          }
+        : undefined;
+    list[idx] = { ...prev, ...asset, ...(mergedFp ? { fingerprint: mergedFp } : {}) };
     return list;
   }
   return [asset, ...list];

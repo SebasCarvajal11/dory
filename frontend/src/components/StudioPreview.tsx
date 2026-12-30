@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { safeConvertFileSrc as convertFileSrc } from "../lib/tauriWindow";
-import { Film, Upload } from "lucide-react";
+import { AlertTriangle, Film, Link2, Upload } from "lucide-react";
 import { api } from "../lib/api";
 import { getPlayhead, registerMasterClock, usePlayhead } from "../lib/playheadStore";
 import { applyStudioAudioFx, disposeStudioAudioFx } from "../lib/studioAudioFx";
@@ -28,6 +28,8 @@ interface StudioPreviewProps {
   showGuides: boolean;
   proxyMap?: Record<string, string>;
   onProxyError?: (src: string, badProxyPath: string) => void;
+  missingPaths?: Set<string>;
+  onOpenRelink?: (src?: string) => void;
   masterVolume: number;
   masterMuted: boolean;
   dragOver?: boolean;
@@ -193,6 +195,8 @@ function SyncedVideo({
   fitMode = "none",
   proxySrc,
   onProxyError,
+  isMissing = false,
+  onOpenRelink,
 }: {
   clip: StudioClip;
   project: StudioProject;
@@ -214,6 +218,8 @@ function SyncedVideo({
   fitMode?: "none" | "contain" | "cover";
   proxySrc?: string;
   onProxyError?: (src: string, badProxyPath: string) => void;
+  isMissing?: boolean;
+  onOpenRelink?: (src?: string) => void;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
   const revAudRef = useRef<HTMLAudioElement>(null);
@@ -545,12 +551,36 @@ function SyncedVideo({
         className={glActive ? "absolute w-[2px] h-[2px] opacity-[0.001] pointer-events-none" : className}
         style={glActive ? undefined : style}
       />
-      {mediaError && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#1c0f10]/90 text-[#fca5a5] text-[11px] font-medium px-2 text-center">
-          Medio no disponible
+      {(mediaError || isMissing) && (
+        <div
+          className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#1a0d0f]/92 px-3 text-center"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <AlertTriangle className="w-5 h-5 text-[#ff8585] shrink-0" />
+          <div className="flex flex-col gap-0.5 max-w-[90%]">
+            <span className="text-[12px] font-semibold text-[#ffd1cd] leading-tight">
+              Video no disponible en esta sesión
+            </span>
+            <span className="text-[10.5px] text-[#fca5a5]/80 truncate">
+              {clip.fingerprint?.originalName || clip.name}
+            </span>
+          </div>
+          {onOpenRelink && (
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenRelink(clip.src);
+              }}
+              className="mt-0.5 px-3 py-1 rounded-[7px] bg-[var(--danger-fill)] hover:brightness-110 text-white text-[11.5px] font-semibold flex items-center gap-1.5 cursor-pointer shadow-sm active:scale-95 transition"
+            >
+              <Link2 className="w-3.5 h-3.5" /> Reconectar
+            </button>
+          )}
         </div>
       )}
-      {glActive && !mediaError && (
+      {glActive && !mediaError && !isMissing && (
         <StudioFxCanvas
           clip={clip}
           project={project}
@@ -583,6 +613,8 @@ function SyncedImage({
   cropMode,
   aspect,
   fitMode = "none",
+  isMissing = false,
+  onOpenRelink,
 }: {
   clip: StudioClip;
   project: StudioProject;
@@ -594,32 +626,71 @@ function SyncedImage({
   cropMode: boolean;
   aspect: number;
   fitMode?: "none" | "contain" | "cover";
+  isMissing?: boolean;
+  onOpenRelink?: (src?: string) => void;
 }) {
   const ref = useRef<HTMLImageElement>(null);
   const [webglFailed, setWebglFailed] = useState(false);
   const [maskBroken, setMaskBroken] = useState(false);
+  const [imgError, setImgError] = useState(false);
   useEffect(() => {
     setWebglFailed(false);
     setMaskBroken(false);
+    setImgError(false);
   }, [clip.id, clip.src]);
   const glActive = useWebgl && !webglFailed;
   const src = convertFileSrc((!compareOriginal && !cropMode && !maskBroken && clip.bgMaskPath) || clip.src) || undefined;
-  if (!src) return null;
+  const showMissing = isMissing || imgError || !src;
   return (
     <>
-      <img
-        ref={ref}
-        src={src}
-        crossOrigin="anonymous"
-        alt={clip.name}
-        draggable={false}
-        onError={() => {
-          if (clip.bgMaskPath && !maskBroken) setMaskBroken(true);
-        }}
-        className={glActive ? "absolute w-[2px] h-[2px] opacity-[0.001] pointer-events-none" : className}
-        style={glActive ? undefined : style}
-      />
-      {glActive && (
+      {src && !showMissing && (
+        <img
+          ref={ref}
+          src={src}
+          crossOrigin="anonymous"
+          alt={clip.name}
+          draggable={false}
+          onError={() => {
+            if (clip.bgMaskPath && !maskBroken) {
+              setMaskBroken(true);
+              return;
+            }
+            setImgError(true);
+          }}
+          className={glActive ? "absolute w-[2px] h-[2px] opacity-[0.001] pointer-events-none" : className}
+          style={glActive ? undefined : style}
+        />
+      )}
+      {showMissing && (
+        <div
+          className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#1a0d0f]/92 px-3 text-center"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <AlertTriangle className="w-5 h-5 text-[#ff8585] shrink-0" />
+          <div className="flex flex-col gap-0.5 max-w-[90%]">
+            <span className="text-[12px] font-semibold text-[#ffd1cd] leading-tight">
+              Imagen no disponible en esta sesión
+            </span>
+            <span className="text-[10.5px] text-[#fca5a5]/80 truncate">
+              {clip.fingerprint?.originalName || clip.name}
+            </span>
+          </div>
+          {onOpenRelink && (
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenRelink(clip.src);
+              }}
+              className="mt-0.5 px-3 py-1 rounded-[7px] bg-[var(--danger-fill)] hover:brightness-110 text-white text-[11.5px] font-semibold flex items-center gap-1.5 cursor-pointer shadow-sm active:scale-95 transition"
+            >
+              <Link2 className="w-3.5 h-3.5" /> Reconectar
+            </button>
+          )}
+        </div>
+      )}
+      {glActive && !showMissing && (
         <StudioFxCanvas
           clip={clip}
           project={project}
@@ -856,6 +927,8 @@ interface PreviewActiveLayersProps {
   lutAsset: LutCubeAsset | null;
   proxyMap?: Record<string, string>;
   onProxyError?: (src: string, badProxyPath: string) => void;
+  missingPaths?: Set<string>;
+  onOpenRelink?: (src?: string) => void;
   masterGain: number;
   frameSize: { w: number; h: number };
   fontScale: number;
@@ -1228,6 +1301,8 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
                     fitMode={baseFitMode}
                     proxySrc={l.proxyMap?.[baseClip.src]}
                     onProxyError={l.onProxyError}
+                    isMissing={Boolean(l.missingPaths?.has(baseClip.src))}
+                    onOpenRelink={l.onOpenRelink}
                     blurCanvasRef={showBlurBackdrop ? blurCanvasRef : undefined}
                     blurFilter={blurCssFilter}
                     className={mediaClass}
@@ -1243,6 +1318,8 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
                     cropMode={isCroppingThis}
                     aspect={glAspect}
                     fitMode={baseFitMode}
+                    isMissing={Boolean(l.missingPaths?.has(baseClip.src))}
+                    onOpenRelink={l.onOpenRelink}
                     className={mediaClass}
                     style={{ filter: baseCssFilter, ...maskCss }}
                   />
@@ -1385,6 +1462,8 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
                   compareOriginal={l.compareOriginal}
                   cropMode={isCroppingOv}
                   aspect={ovGlAspect}
+                  isMissing={Boolean(l.missingPaths?.has(ov.src))}
+                  onOpenRelink={l.onOpenRelink}
                   style={{ filter: ovCssFilter, ...maskCss }}
                   className="w-full h-full rounded-[4px] pointer-events-none"
                 />
@@ -1422,6 +1501,8 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
                 aspect={ovGlAspect}
                 proxySrc={l.proxyMap?.[ov.src]}
                 onProxyError={l.onProxyError}
+                isMissing={Boolean(l.missingPaths?.has(ov.src))}
+                onOpenRelink={l.onOpenRelink}
                 style={{ filter: ovCssFilter, ...maskCss }}
                 className="w-full h-full rounded-[4px] pointer-events-none"
               />
@@ -2107,6 +2188,8 @@ export function StudioPreview(p: StudioPreviewProps) {
                 lutAsset={lutAsset}
                 proxyMap={p.proxyMap}
                 onProxyError={p.onProxyError}
+                missingPaths={p.missingPaths}
+                onOpenRelink={p.onOpenRelink}
                 masterGain={masterGain}
                 frameSize={frameSize}
                 fontScale={fontScale}

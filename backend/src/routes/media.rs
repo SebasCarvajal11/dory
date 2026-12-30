@@ -14,7 +14,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 
 use crate::core::exec::{resolve_sandboxed_path, to_relative_key, uploads_dir};
-use crate::core::job_control::{sanitize_filename_stem, unique_output_path};
+use crate::core::job_control::{sanitize_filename_stem, unique_output_path, unique_stamp};
 use crate::core::session::{
     check_storage_budget_async, current_sid, max_upload_bytes, max_voiceover_bytes,
     spawn_blocking_in_session, try_acquire_probe_permit, try_acquire_upload_slot, ClientIp,
@@ -27,8 +27,89 @@ pub struct UploadedMedia {
     pub path: String,
     pub url: String,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_name: Option<String>,
     pub size_bytes: u64,
     pub kind: String,
+    #[serde(default)]
+    pub deduplicated: bool,
+}
+
+fn files_bytes_equal(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+    let (Ok(mut fa), Ok(mut fb)) = (fs::File::open(a), fs::File::open(b)) else {
+        return false;
+    };
+    let mut ba = [0u8; 64 * 1024];
+    let mut bb = [0u8; 64 * 1024];
+    loop {
+        let na = match fa.read(&mut ba) {
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        if na == 0 {
+            return matches!(fb.read(&mut bb), Ok(0));
+        }
+        let mut filled = 0usize;
+        while filled < na {
+            match fb.read(&mut bb[filled..na]) {
+                Ok(0) => return false,
+                Ok(n) => filled += n,
+                Err(_) => return false,
+            }
+        }
+        if ba[..na] != bb[..na] {
+            return false;
+        }
+    }
+}
+
+fn find_identical_upload(
+    dir: &Path,
+    safe_stem: &str,
+    ext: &str,
+    size_bytes: u64,
+    tmp_path: &Path,
+) -> Option<std::path::PathBuf> {
+    let clean_ext = ext.trim_start_matches('.');
+    let mut candidates = vec![dir.join(format!("{safe_stem}.{clean_ext}"))];
+    // Also inspect numbered variants `{safe_stem}_N.{ext}` if present
+    let prefix = format!("{safe_stem}_");
+    let suffix = format!(".{clean_ext}");
+    if let Ok(entries) = fs::read_dir(dir) {
+        let mut numbered = Vec::new();
+        for e in entries.filter_map(Result::ok) {
+            let p = e.path();
+            if !p.is_file() || p == tmp_path {
+                continue;
+            }
+            let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if let Some(mid) = fname.strip_prefix(&prefix).and_then(|s| s.strip_suffix(&suffix)) {
+                if !mid.is_empty() && mid.bytes().all(|b| b.is_ascii_digit()) {
+                    numbered.push(p);
+                }
+            }
+        }
+        numbered.sort();
+        candidates.extend(numbered);
+    }
+    for cand in candidates {
+        if !cand.is_file() || cand == tmp_path {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&cand) else {
+            continue;
+        };
+        if meta.len() != size_bytes {
+            continue;
+        }
+        if files_bytes_equal(&cand, tmp_path) {
+            return Some(cand);
+        }
+    }
+    None
 }
 
 fn is_allowed_extension(ext: &str) -> bool {
@@ -82,8 +163,15 @@ pub async fn upload_media(
         if field.name() != Some("file") && field.file_name().is_none() {
             continue;
         }
-        let orig_name = field
+        let raw_orig_name = field
             .file_name()
+            .unwrap_or("archivo.mp4")
+            .to_string();
+        // Strip any client-supplied directory prefix before echoing or parsing
+        let orig_name = raw_orig_name
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|s| !s.trim().is_empty())
             .unwrap_or("archivo.mp4")
             .to_string();
         let p = Path::new(&orig_name);
@@ -107,13 +195,13 @@ pub async fn upload_media(
         check_storage_budget_async(sid.clone(), 0).await?;
 
         let safe_stem = sanitize_filename_stem(stem, "media");
-        let dest = unique_output_path(&dir, &safe_stem, &ext);
+        let tmp_dest = dir.join(format!(".upload_{}.{}.part", unique_stamp(), ext));
         let mut guard = PartialFileGuard {
-            path: dest.clone(),
+            path: tmp_dest.clone(),
             committed: false,
         };
 
-        let mut file = tokio::fs::File::create(&dest)
+        let mut file = tokio::fs::File::create(&tmp_dest)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error creando archivo: {e}")))?;
 
@@ -146,10 +234,30 @@ pub async fn upload_media(
         file.flush()
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error finalizando archivo: {e}")))?;
+        drop(file);
+
+        // Deduplicate byte-identical uploads with the same sanitized stem & extension
+        // so re-uploading never creates redundant `_1.mp4` copies on disk.
+        let dir_clone = dir.clone();
+        let stem_clone = safe_stem.clone();
+        let ext_clone = ext.clone();
+        let tmp_clone = tmp_dest.clone();
+        let (final_dest, deduplicated) = spawn_blocking_in_session(move || -> Result<(std::path::PathBuf, bool), String> {
+            if let Some(existing) = find_identical_upload(&dir_clone, &stem_clone, &ext_clone, total, &tmp_clone) {
+                let _ = fs::remove_file(&tmp_clone);
+                return Ok((existing, true));
+            }
+            let target = unique_output_path(&dir_clone, &stem_clone, &ext_clone);
+            fs::rename(&tmp_clone, &target).map_err(|e| format!("Error guardando archivo: {e}"))?;
+            Ok((target, false))
+        })
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
         guard.committed = true;
 
-        let rel = to_relative_key(&dest);
-        let name = dest
+        let rel = to_relative_key(&final_dest);
+        let name = final_dest
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(&orig_name)
@@ -159,8 +267,10 @@ pub async fn upload_media(
             path: rel,
             url,
             name,
+            original_name: Some(orig_name),
             size_bytes: total,
             kind: detect_kind(&ext).to_string(),
+            deduplicated,
         }));
     }
     Err((StatusCode::BAD_REQUEST, "No se recibió ningún archivo.".to_string()))
@@ -190,6 +300,9 @@ pub async fn list_media() -> Json<Vec<UploadedMedia>> {
                 }
                 let size_bytes = e.metadata().map(|m| m.len()).unwrap_or(0);
                 let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+                if name.starts_with('.') || name.ends_with(".part") || name.ends_with(".tmp") {
+                    continue;
+                }
                 let ext = p.extension().and_then(|n| n.to_str()).unwrap_or("");
                 let rel = to_relative_key(&p);
                 let url = format!("/api/media/file?path={}", encode_query(&rel));
@@ -197,8 +310,10 @@ pub async fn list_media() -> Json<Vec<UploadedMedia>> {
                     path: rel,
                     url,
                     name,
+                    original_name: None,
                     size_bytes,
                     kind: detect_kind(ext).to_string(),
+                    deduplicated: false,
                 });
             }
         }
@@ -706,5 +821,51 @@ mod tests {
             resp.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()),
             Some("bytes */1234")
         );
+    }
+
+    #[test]
+    fn find_identical_upload_deduplicates_only_exact_content() {
+        let dir = std::env::temp_dir().join(format!(
+            "dory_dedup_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let existing = dir.join("clip.mp4");
+        let existing_v1 = dir.join("clip_1.mp4");
+        fs::write(&existing, b"hello-video-A").unwrap();
+        fs::write(&existing_v1, b"hello-video-B").unwrap();
+
+        let tmp_match_base = dir.join(".tmp_a.part");
+        fs::write(&tmp_match_base, b"hello-video-A").unwrap();
+        assert_eq!(
+            find_identical_upload(&dir, "clip", "mp4", 13, &tmp_match_base),
+            Some(existing.clone())
+        );
+
+        let tmp_match_v1 = dir.join(".tmp_b.part");
+        fs::write(&tmp_match_v1, b"hello-video-B").unwrap();
+        assert_eq!(
+            find_identical_upload(&dir, "clip", "mp4", 13, &tmp_match_v1),
+            Some(existing_v1.clone())
+        );
+
+        // Same size (13 bytes) but different bytes -> must NOT match
+        let tmp_diff = dir.join(".tmp_c.part");
+        fs::write(&tmp_diff, b"hello-video-C").unwrap();
+        assert_eq!(find_identical_upload(&dir, "clip", "mp4", 13, &tmp_diff), None);
+
+        // Different size -> must NOT match
+        let tmp_short = dir.join(".tmp_d.part");
+        fs::write(&tmp_short, b"short").unwrap();
+        assert_eq!(find_identical_upload(&dir, "clip", "mp4", 5, &tmp_short), None);
+
+        // Different stem -> must NOT match
+        assert_eq!(find_identical_upload(&dir, "other", "mp4", 13, &tmp_match_base), None);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

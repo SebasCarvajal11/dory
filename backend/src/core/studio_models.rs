@@ -171,6 +171,21 @@ fn default_bit_depth() -> u8 { 8 }
 fn default_audio_codec() -> String { "aac".to_string() }
 fn default_audio_bitrate() -> u32 { 256 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioMediaFingerprint {
+    #[serde(default)]
+    pub original_name: Option<String>,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub duration_sec: Option<f64>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioClip {
@@ -308,6 +323,9 @@ pub struct StudioClip {
     pub color_adjust: Option<StudioClipColor>,
     #[serde(default)]
     pub stabilize: bool,
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub fingerprint: Option<StudioMediaFingerprint>,
 }
 
 fn default_one() -> f64 { 1.0 }

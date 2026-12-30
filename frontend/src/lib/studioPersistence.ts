@@ -12,6 +12,7 @@ import {
   type StudioExportOptions,
   type StudioLookPreset,
   type StudioMediaAsset,
+  type StudioMediaFingerprint,
   type StudioProject,
   type StudioSubMeta,
   type StudioWatermark,
@@ -37,6 +38,86 @@ export function clearLocalAutosave(): void {
 
 function numOr(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+export function sanitizeFingerprint(raw: unknown): StudioMediaFingerprint | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  const fp: StudioMediaFingerprint = {};
+  if (typeof obj.originalName === "string" && obj.originalName.trim()) {
+    fp.originalName = obj.originalName.trim();
+  }
+  if (typeof obj.sizeBytes === "number" && Number.isFinite(obj.sizeBytes) && obj.sizeBytes > 0) {
+    fp.sizeBytes = Math.round(obj.sizeBytes);
+  }
+  if (typeof obj.durationSec === "number" && Number.isFinite(obj.durationSec) && obj.durationSec > 0) {
+    fp.durationSec = Number(obj.durationSec.toFixed(3));
+  }
+  if (typeof obj.width === "number" && Number.isFinite(obj.width) && obj.width > 0) {
+    fp.width = Math.round(obj.width);
+  }
+  if (typeof obj.height === "number" && Number.isFinite(obj.height) && obj.height > 0) {
+    fp.height = Math.round(obj.height);
+  }
+  return Object.keys(fp).length > 0 ? fp : undefined;
+}
+
+export function mergeMediaFingerprint(
+  base: StudioMediaFingerprint | undefined,
+  next: StudioMediaFingerprint | undefined
+): StudioMediaFingerprint | undefined {
+  const b = sanitizeFingerprint(base);
+  const n = sanitizeFingerprint(next);
+  if (!b && !n) return undefined;
+  return sanitizeFingerprint({
+    originalName: n?.originalName ?? b?.originalName,
+    sizeBytes: n?.sizeBytes ?? b?.sizeBytes,
+    durationSec: n?.durationSec ?? b?.durationSec,
+    width: n?.width ?? b?.width,
+    height: n?.height ?? b?.height,
+  });
+}
+
+export function doesMediaFingerprintMatch(
+  clip: StudioClip,
+  next: StudioMediaAsset
+): boolean {
+  const oldSize = clip.fingerprint?.sizeBytes;
+  const newSize = next.fingerprint?.sizeBytes;
+  const hasBothSizes =
+    typeof oldSize === "number" && oldSize > 0 && typeof newSize === "number" && newSize > 0;
+  if (hasBothSizes && oldSize !== newSize) {
+    return false;
+  }
+
+  const oldW = clip.sourceWidth ?? clip.fingerprint?.width;
+  const oldH = clip.sourceHeight ?? clip.fingerprint?.height;
+  const newW = next.width ?? next.fingerprint?.width;
+  const newH = next.height ?? next.fingerprint?.height;
+  const hasBothDims =
+    typeof oldW === "number" && oldW > 0 && typeof oldH === "number" && oldH > 0 &&
+    typeof newW === "number" && newW > 0 && typeof newH === "number" && newH > 0;
+  if (hasBothDims && (oldW !== newW || oldH !== newH)) {
+    return false;
+  }
+
+  const oldDur = clip.sourceDuration || clip.fingerprint?.durationSec || 0;
+  const newDur = next.duration || next.fingerprint?.durationSec || 0;
+  const isTimed = clip.kind === "video" || clip.kind === "audio";
+  const hasBothDurs = isTimed && oldDur > 0 && newDur > 0;
+  if (hasBothDurs && Math.abs(oldDur - newDur) > 0.15) {
+    return false;
+  }
+
+  if (clip.kind === "image") {
+    return hasBothSizes || (hasBothDims && Boolean(clip.fingerprint?.originalName && next.fingerprint?.originalName && clip.fingerprint.originalName.toLowerCase() === next.fingerprint.originalName.toLowerCase()));
+  }
+  if (clip.kind === "video") {
+    // Require strong agreement: matching size (with compatible dims/dur) OR both matching duration AND resolution
+    if (hasBothSizes && (hasBothDurs || hasBothDims)) return true;
+    return hasBothDurs && hasBothDims;
+  }
+  return hasBothSizes && hasBothDurs;
 }
 
 export function sanitizeClip(raw: Partial<StudioClip>): StudioClip {
@@ -120,6 +201,26 @@ export function sanitizeClip(raw: Partial<StudioClip>): StudioClip {
     colorAdjust: sanitizeClipColor(raw.colorAdjust),
     stabilize: Boolean(raw.stabilize),
     edited: raw.edited ? true : undefined,
+    fingerprint: (() => {
+      const explicit = sanitizeFingerprint(raw.fingerprint);
+      const srcStr = typeof raw.src === "string" ? raw.src.trim() : "";
+      if (!srcStr && !explicit) return undefined;
+      const inferredDur =
+        typeof raw.sourceDuration === "number" && Number.isFinite(raw.sourceDuration) && raw.sourceDuration > 0
+          ? raw.sourceDuration
+          : undefined;
+      return mergeMediaFingerprint(
+        srcStr
+          ? {
+              originalName: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : undefined,
+              durationSec: inferredDur,
+              width: raw.sourceWidth,
+              height: raw.sourceHeight,
+            }
+          : undefined,
+        explicit
+      );
+    })(),
   };
 }
 
@@ -211,10 +312,23 @@ export function sanitizeProject(parsed: Partial<StudioProject>): StudioProject {
         } satisfies StudioWatermark)
       : null,
     mediaBin: Array.isArray(parsed.mediaBin)
-      ? parsed.mediaBin.filter(
-          (a): a is StudioMediaAsset =>
-            Boolean(a && typeof a.src === "string" && a.src.trim() && (a.kind === "video" || a.kind === "image" || a.kind === "audio"))
-        )
+      ? parsed.mediaBin
+          .filter(
+            (a): a is StudioMediaAsset =>
+              Boolean(a && typeof a.src === "string" && a.src.trim() && (a.kind === "video" || a.kind === "image" || a.kind === "audio"))
+          )
+          .map((a) => ({
+            ...a,
+            fingerprint: mergeMediaFingerprint(
+              {
+                originalName: a.name,
+                durationSec: a.kind !== "image" && a.duration > 0 ? a.duration : undefined,
+                width: a.width,
+                height: a.height,
+              },
+              a.fingerprint
+            ),
+          }))
       : [],
     exportOptions: parsed.exportOptions
       ? ({
@@ -361,13 +475,28 @@ export function loadSavedPresets(): StudioLookPreset[] {
   }
 }
 
+export function readRecoverableLocalDraft(): {
+  project: StudioProject;
+  storedSid: string | null;
+} | null {
+  try {
+    const raw = localStorage.getItem(AUTOSAVE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StudioProject>;
+    if (!Array.isArray(parsed.tracks) || !Array.isArray(parsed.clips) || parsed.clips.length === 0) {
+      return null;
+    }
+    const storedSid = localStorage.getItem(AUTOSAVE_SID_KEY);
+    return { project: sanitizeProject(parsed), storedSid };
+  } catch {
+    return null;
+  }
+}
+
 export function loadAutosavedProject(): StudioProject {
   try {
-    // Drop legacy drafts created before session isolation (no owning session ID)
+    // Do NOT silently delete drafts missing AUTOSAVE_SID_KEY; let EditorStudioWindow offer recovery.
     if (!localStorage.getItem(AUTOSAVE_SID_KEY)) {
-      if (localStorage.getItem(AUTOSAVE_KEY) || localStorage.getItem(AUTOSAVE_DISK_ONLY_KEY)) {
-        clearLocalAutosave();
-      }
       return EMPTY_STUDIO_PROJECT;
     }
     const raw = localStorage.getItem(AUTOSAVE_KEY);
@@ -501,6 +630,14 @@ export function relinkMediaPath(
     const nextDur = Number(clampedDur.toFixed(3));
     const maxFade = Number((nextDur * 0.48).toFixed(2));
     const shrunk = nextDur < c.duration - 0.01;
+    const keepBgMask = Boolean(c.bgMaskPath) && doesMediaFingerprintMatch(c, next);
+    const nextFingerprint = mergeMediaFingerprint(c.fingerprint, {
+      originalName: next.fingerprint?.originalName ?? next.name ?? c.name,
+      sizeBytes: next.fingerprint?.sizeBytes,
+      durationSec: next.fingerprint?.durationSec ?? (isMedia && next.duration > 0 ? next.duration : undefined),
+      width: next.fingerprint?.width ?? next.width,
+      height: next.fingerprint?.height ?? next.height,
+    });
     return {
       ...c,
       src: next.src,
@@ -527,14 +664,30 @@ export function relinkMediaPath(
       sourceColorTransfer: next.colorTransfer ?? c.sourceColorTransfer,
       sourceColorRange: next.colorRange ?? c.sourceColorRange,
       hasEmbeddedAudio: c.kind === "video" ? Boolean(next.hasAudio) : c.hasEmbeddedAudio,
-      bgMaskPath: null,
-      bgMaskSourceStart: null,
-      bgMaskSourceDuration: null,
+      bgMaskPath: keepBgMask ? c.bgMaskPath : null,
+      bgMaskSourceStart: keepBgMask ? c.bgMaskSourceStart : null,
+      bgMaskSourceDuration: keepBgMask ? c.bgMaskSourceDuration : null,
+      fingerprint: nextFingerprint,
     };
   });
   const seenBin = new Set<string>();
   const bin: StudioMediaAsset[] = [];
-  for (const a of (project.mediaBin ?? []).map((item) => (item.src === oldPath ? { ...item, ...next } : item))) {
+  for (const a of (project.mediaBin ?? []).map((item) => {
+    if (item.src !== oldPath) return item;
+    return {
+      ...item,
+      ...next,
+      fingerprint: mergeMediaFingerprint(item.fingerprint, {
+        originalName: next.fingerprint?.originalName ?? next.name ?? item.name,
+        sizeBytes: next.fingerprint?.sizeBytes,
+        durationSec:
+          next.fingerprint?.durationSec ??
+          (next.kind !== "image" && next.duration > 0 ? next.duration : undefined),
+        width: next.fingerprint?.width ?? next.width,
+        height: next.fingerprint?.height ?? next.height,
+      }),
+    };
+  })) {
     if (seenBin.has(a.src)) continue;
     seenBin.add(a.src);
     bin.push(a);

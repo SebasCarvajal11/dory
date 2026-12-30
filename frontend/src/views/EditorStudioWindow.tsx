@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
+import { AlertTriangle, Link2 } from "lucide-react";
 import { Dialog } from "../components/ui/Dialog";
 import { ModalConfirm } from "../components/ui/ModalConfirm";
 import { EASE_ENTER, EASE_EXIT } from "../lib/motion";
@@ -11,6 +12,7 @@ import { StudioExportModal } from "../components/StudioExportModal";
 import { StudioExportsModal } from "../components/StudioExportsModal";
 import { StudioInspector } from "../components/StudioInspector";
 import { StudioLeftPanel, type StudioLeftTab } from "../components/StudioLeftPanel";
+import { StudioRelinkModal } from "../components/StudioRelinkModal";
 import { SubtitleProgressCard } from "../components/SubtitleProgressCard";
 import { StudioPreview } from "../components/StudioPreview";
 import { StudioShortcutsModal } from "../components/StudioShortcutsModal";
@@ -36,7 +38,13 @@ import {
 } from "../hooks/useStudioDrag";
 import { useStudioLayout } from "../hooks/useStudioLayout";
 import { useStudioVoiceover } from "../hooks/useStudioVoiceover";
-import { api, type SubtitleProgressPayload } from "../lib/api";
+import { api, pickLocalMediaFile, uploadFileToServer, type SubtitleProgressPayload, type UploadedMediaItem } from "../lib/api";
+import {
+  buildMissingMediaEntries,
+  findMatchingMissingEntry,
+  type MissingMediaEntry,
+  type RelinkAssetKind,
+} from "../lib/studioRelink";
 import { formatTimecode } from "../lib/editorPresets";
 import { formatBytes } from "../lib/format";
 import { formatUiError } from "../lib/formatError";
@@ -117,6 +125,7 @@ import {
   loadSavedProjectPath,
   persistProjectPath,
   PRESETS_KEY,
+  readRecoverableLocalDraft,
   relinkMediaPath,
   resolveProjectRelativePaths,
   sanitizeProject,
@@ -297,6 +306,18 @@ export function EditorStudioWindow({
   const [pendingDropProject, setPendingDropProject] = useState<{ raw: string; path: string } | null>(null);
   const [pendingOpenAction, setPendingOpenAction] = useState<{ kind: "dialog" } | { kind: "recent"; path: string } | null>(null);
   const [missingPaths, setMissingPaths] = useState<Set<string>>(new Set());
+  const [relinkModalOpen, setRelinkModalOpen] = useState(false);
+  const [relinkFocusPath, setRelinkFocusPath] = useState<string | null>(null);
+  const [pendingSessionRecovery, setPendingSessionRecovery] = useState<{
+    draft: StudioProject;
+    prevSid: string | null;
+    nextSid: string;
+  } | null>(null);
+  const [pendingUploadRelink, setPendingUploadRelink] = useState<{
+    file: File;
+    kind: "video" | "overlay" | "image" | "audio";
+    match: MissingMediaEntry;
+  } | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const { layout, dragging, startResize, resetPanel, nudgePanel } = useStudioLayout();
   const rafRef = useRef<number | null>(null);
@@ -338,6 +359,11 @@ export function EditorStudioWindow({
     if (resetPct) setExportPct(0);
   }, []);
 
+  const openRelinkModal = useCallback((focusSrc?: string | null) => {
+    setRelinkFocusPath(focusSrc ?? null);
+    setRelinkModalOpen(true);
+  }, []);
+
   const verifyMediaPaths = useCallback(async (proj: StudioProject) => {
     const paths = collectProjectPaths(proj);
     if (paths.length === 0) {
@@ -377,9 +403,12 @@ export function EditorStudioWindow({
     const missing = paths.filter((p) => !existingSet.has(p));
     setMissingPaths(new Set(missing));
     if (missing.length > 0) {
-      notify(`${missing.length} archivo(s) de medio no encontrados en disco.`, "error");
+      notify(`${missing.length} archivo(s) de medio no encontrados en esta sesión.`, "error", {
+        label: "Reconectar",
+        onClick: () => openRelinkModal(),
+      });
     }
-  }, [notify]);
+  }, [notify, openRelinkModal]);
 
   const selectSingleClip = useCallback((id: string | null) => {
     setSelectedClipId(id);
@@ -436,6 +465,7 @@ export function EditorStudioWindow({
 
     void (async () => {
       // Ensure the browser's session cookie matches the localStorage draft before hydrating or saving
+      let awaitingRecoveryChoice = false;
       try {
         const sess = await api.ensureSession();
         if (cancelled) return;
@@ -446,28 +476,21 @@ export function EditorStudioWindow({
             try { return localStorage.getItem(AUTOSAVE_SID_KEY); } catch { return null; }
           })();
           if (storedSid !== sess.sessionId) {
-            const hadLocalDraft = storedSid !== null;
-            clearLocalAutosave();
-            try { localStorage.setItem(AUTOSAVE_SID_KEY, sess.sessionId); } catch {}
-            if (hadLocalDraft && projectEpochRef.current === startEpoch && projectRef.current.clips.length > 0) {
-              projectEpochRef.current += 1;
-              const resetRev = nextRevSeqRef.current++;
-              contentRevRef.current = resetRev;
-              savedRevRef.current = resetRev;
-              pastRevsRef.current = [];
-              futureRevsRef.current = [];
-              pastRef.current = [];
-              futureRef.current = [];
-              diskOnlyRef.current = false;
-              savedSnapshotRef.current = JSON.stringify(EMPTY_STUDIO_PROJECT);
-              projectRef.current = EMPTY_STUDIO_PROJECT;
-              setProject(EMPTY_STUDIO_PROJECT);
-              setPast([]);
-              setFuture([]);
-              setDirty(false);
-              setMissingPaths(new Set());
-              setProjectFilePath(null);
-              persistProjectPath(null);
+            const recoverable =
+              projectRef.current.clips.length > 0
+                ? projectRef.current
+                : (readRecoverableLocalDraft()?.project ?? null);
+            if (recoverable && recoverable.clips.length > 0 && projectEpochRef.current === startEpoch) {
+              // Never silently delete a local draft with clips when dory_sid changes!
+              // Keep autosaveHydratedRef = false until the user chooses Recover vs Start New.
+              awaitingRecoveryChoice = true;
+              setPendingSessionRecovery({
+                draft: recoverable,
+                prevSid: storedSid,
+                nextSid: sess.sessionId,
+              });
+            } else {
+              try { localStorage.setItem(AUTOSAVE_SID_KEY, sess.sessionId); } catch {}
             }
           }
         }
@@ -479,6 +502,10 @@ export function EditorStudioWindow({
       void api.checkOpencvAvailable().then(setHasOpencv).catch(() => {});
       void api.checkBgModelAvailable().then(setHasBgModel).catch(() => {});
       void api.listRecentStudioProjects().then(setRecentProjects).catch(() => {});
+
+      if (awaitingRecoveryChoice) {
+        return;
+      }
 
       // Recover from server autosave when localStorage is empty OR when project crossed the 2.5 MB disk-only threshold
       const diskOnly = (() => { try { return localStorage.getItem(AUTOSAVE_DISK_ONLY_KEY) === "1"; } catch { return false; } })();
@@ -1496,8 +1523,11 @@ export function EditorStudioWindow({
         shortcutsModalOpen ||
         slideshowModalOpen ||
         thumbnailModalOpen ||
+        relinkModalOpen ||
         confirmNewOpen ||
         confirmCloseOpen ||
+        Boolean(pendingSessionRecovery) ||
+        Boolean(pendingUploadRelink) ||
         Boolean(pendingDropProject) ||
         Boolean(pendingOpenAction) ||
         Boolean(pendingSrt) ||
@@ -1557,7 +1587,7 @@ export function EditorStudioWindow({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo, splitSelected, duplicateSelected, deleteSelected, deleteBlurRegion, selectedBlurId, copySelected, cutSelected, pasteClipboard, selectAllClips, copySelectedStyle, pasteStyleToSelected, setRangeIn, setRangeOut, addChapterAtPlayhead, saveProjectFile, openProjectFile, togglePlay, cropMode, totalDur, exportModalOpen, shortcutsModalOpen, slideshowModalOpen, confirmNewOpen, confirmCloseOpen, pendingDropProject, pendingOpenAction, pendingSrt, pendingDeleteTrackId, pendingSubRegen, pendingClearSubs]);
+  }, [undo, redo, splitSelected, duplicateSelected, deleteSelected, deleteBlurRegion, selectedBlurId, copySelected, cutSelected, pasteClipboard, selectAllClips, copySelectedStyle, pasteStyleToSelected, setRangeIn, setRangeOut, addChapterAtPlayhead, saveProjectFile, openProjectFile, togglePlay, cropMode, totalDur, exportModalOpen, exportsModalOpen, shortcutsModalOpen, slideshowModalOpen, thumbnailModalOpen, relinkModalOpen, confirmNewOpen, confirmCloseOpen, pendingSessionRecovery, pendingUploadRelink, pendingDropProject, pendingOpenAction, pendingSrt, pendingDeleteTrackId, pendingSubRegen, pendingClearSubs]);
 
   const resolveSubtitleTrackId = useCallback((cur: StudioProject): string => {
     const active = cur.tracks.find((t) => t.id === activeTrackId);
@@ -1641,9 +1671,26 @@ export function EditorStudioWindow({
       return;
     }
     try {
-      const path = await api.pickMediaFile(kind === "overlay" ? "video" : kind);
-      if (!path) return;
-      await importMediaPath(path, { forcedKind: kind });
+      const file = await pickLocalMediaFile(kind === "overlay" ? "video" : kind);
+      if (!file) return;
+      if (missingPaths.size > 0) {
+        const missingEntries = buildMissingMediaEntries(projectRef.current, missingPaths);
+        const compatKind: RelinkAssetKind = kind === "overlay" ? "video" : kind;
+        const match = findMatchingMissingEntry(file.name, file.size, compatKind, missingEntries);
+        if (match) {
+          setPendingUploadRelink({ file, kind, match });
+          return;
+        }
+      }
+      const uploaded = await uploadFileToServer(file);
+      await importMediaPath(uploaded.path, {
+        forcedKind: kind,
+        fingerprintMeta: {
+          originalName: uploaded.originalName || file.name,
+          sizeBytes: uploaded.sizeBytes || file.size,
+          deduplicated: uploaded.deduplicated,
+        },
+      });
     } catch (e) { notify(String(e), "error"); }
   };
 
@@ -1656,6 +1703,11 @@ export function EditorStudioWindow({
       posX?: number;
       posY?: number;
       silent?: boolean;
+      fingerprintMeta?: {
+        originalName?: string;
+        sizeBytes?: number;
+        deduplicated?: boolean;
+      };
     }
   ): Promise<{ status: "imported" | "skipped" | "error"; duration: number }> => {
     const ext = path.slice(path.lastIndexOf(".")).toLowerCase();
@@ -1739,6 +1791,12 @@ export function EditorStudioWindow({
       const dur = 4;
       const isV1 = resolvedTrackId === "v1";
       let createdId = "";
+      const imgFp = {
+        originalName: opts?.fingerprintMeta?.originalName || fileBaseName(path),
+        sizeBytes: opts?.fingerprintMeta?.sizeBytes || imgInfo?.sizeBytes || undefined,
+        width: imgInfo?.width || undefined,
+        height: imgInfo?.height || undefined,
+      };
       commitFn((cur) => {
         const ensured = cur.tracks.some((t) => t.id === resolvedTrackId)
           ? { tracks: cur.tracks, trackId: resolvedTrackId }
@@ -1753,21 +1811,40 @@ export function EditorStudioWindow({
           speed: 1, volume: 1, muted: false, hasEmbeddedAudio: false,
           scale: isV1 ? 1 : 0.45, posX: opts?.posX ?? 50, posY: opts?.posY ?? 50, opacity: 1, color: "#FFFFFF", fontSize: 32, words: [],
           ...DEFAULT_CLIP_FX,
+          fingerprint: imgFp,
         };
         createdId = clip.id;
         return {
           ...cur,
           tracks: ensured.tracks,
-          mediaBin: mergeMediaAsset(cur.mediaBin, { src: path, name: clip.name, kind: "image", duration: dur, width: imgInfo?.width || undefined, height: imgInfo?.height || undefined }),
+          mediaBin: mergeMediaAsset(cur.mediaBin, {
+            src: path,
+            name: clip.name,
+            kind: "image",
+            duration: dur,
+            width: imgInfo?.width || undefined,
+            height: imgInfo?.height || undefined,
+            fingerprint: imgFp,
+          }),
           clips: [...cur.clips, clip],
         };
       });
       if (createdId) selectSingleClip(createdId);
+      if (opts?.fingerprintMeta?.deduplicated && !opts?.silent) {
+        notify("Archivo reutilizado desde tu sesión sin crear duplicados.", "info");
+      }
       return { status: "imported", duration: dur };
     }
 
     const info = await api.probeVideoInfo(path);
     const safeDur = Math.max(0.5, Number((info.durationSeconds > 0.1 ? info.durationSeconds : 5).toFixed(2)));
+    const mediaFp = {
+      originalName: opts?.fingerprintMeta?.originalName || info.name,
+      sizeBytes: opts?.fingerprintMeta?.sizeBytes || info.sizeBytes || undefined,
+      durationSec: safeDur,
+      width: info.width || undefined,
+      height: info.height || undefined,
+    };
     const isV1 = resolvedTrackId === "v1" && inferred !== "audio";
     let createdVideoId = "";
     commitFn((cur) => {
@@ -1798,6 +1875,7 @@ export function EditorStudioWindow({
         muted: false, hasEmbeddedAudio: inferred !== "audio" && info.hasAudio,
         scale: isV1 ? 1 : 0.45, posX: opts?.posX ?? (isV1 ? 50 : 72), posY: opts?.posY ?? (isV1 ? 50 : 72), opacity: 1, color: "#FFFFFF", fontSize: 32, words: [],
         ...DEFAULT_CLIP_FX,
+        fingerprint: mediaFp,
       };
       createdVideoId = clip.id;
       const firstVideo = cur.clips.length === 0 && isV1 && info.width > 0 && info.height > 0;
@@ -1853,11 +1931,15 @@ export function EditorStudioWindow({
           colorTransfer: info.colorTransfer ?? undefined,
           colorRange: info.colorRange ?? undefined,
           hasAudio: inferred !== "audio" && info.hasAudio,
+          fingerprint: mediaFp,
         }),
         clips: [...cur.clips, clip],
       };
     });
     if (createdVideoId) selectSingleClip(createdVideoId);
+    if (opts?.fingerprintMeta?.deduplicated && !opts?.silent) {
+      notify("Archivo reutilizado desde tu sesión sin crear duplicados.", "info");
+    }
     return { status: "imported", duration: safeDur };
   }, [activeTrackId, commitFn, dirty, ensureTrackForKind, loadProjectJsonString, notify, resolveSubtitleTrackId, selectSingleClip]);
 
@@ -3490,42 +3572,150 @@ export function EditorStudioWindow({
     }
   }, [notify]);
 
-  const relinkAsset = useCallback(async (oldSrc: string, kind: "video" | "image" | "audio") => {
-    try {
-      const picked = await api.pickMediaFile(kind);
-      if (!picked) return;
-      const info = kind === "image"
-        ? await api.probeVideoInfo(picked).catch(() => null)
-        : await api.probeVideoInfo(picked);
-      const nextAsset = {
-        src: picked,
-        name: info?.name || fileBaseName(picked),
-        kind,
-        duration: kind === "image" ? 4 : Math.max(0.5, Number(((info?.durationSeconds ?? 0) > 0.1 ? info!.durationSeconds : 5).toFixed(2))),
-        width: info?.width || undefined,
-        height: info?.height || undefined,
-        fps: info?.fps || undefined,
-        videoBitrateKbps: info?.videoBitrateKbps ?? undefined,
-        audioBitrateKbps: info?.audioBitrateKbps ?? undefined,
-        sampleRate: info?.audioSampleRate ?? undefined,
-        channels: info?.audioChannels ?? undefined,
-        videoCodec: info?.videoCodec ?? undefined,
-        audioCodec: info?.audioCodec ?? undefined,
-        pixFmt: info?.pixFmt ?? undefined,
-        colorSpace: info?.colorSpace ?? undefined,
-        colorPrimaries: info?.colorPrimaries ?? undefined,
-        colorTransfer: info?.colorTransfer ?? undefined,
-        colorRange: info?.colorRange ?? undefined,
-        hasAudio: kind === "video" ? Boolean(info?.hasAudio) : false,
+  const relinkWithUploadedItem = useCallback(async (
+    oldSrc: string,
+    item: UploadedMediaItem,
+    kind: RelinkAssetKind
+  ) => {
+    if (kind === "lut") {
+      const updated = {
+        ...projectRef.current,
+        lutPath: projectRef.current.lutPath === oldSrc ? item.path : projectRef.current.lutPath,
       };
-      const updated = relinkMediaPath(projectRef.current, oldSrc, nextAsset);
       commitFn(() => updated);
       await verifyMediaPaths(updated);
-      notify(`Medio revinculado: ${nextAsset.name}`);
+      notify(`LUT reconectado: ${item.originalName || item.name}`);
+      return;
+    }
+    const info = kind === "image"
+      ? await api.probeVideoInfo(item.path).catch(() => null)
+      : await api.probeVideoInfo(item.path);
+    const dur = kind === "image"
+      ? 4
+      : Math.max(0.5, Number(((info?.durationSeconds ?? 0) > 0.1 ? info!.durationSeconds : 5).toFixed(2)));
+    const origName = item.originalName || info?.name || fileBaseName(item.path);
+    const sizeBytes = item.sizeBytes || info?.sizeBytes || undefined;
+    const nextAsset = {
+      src: item.path,
+      name: info?.name || item.name || fileBaseName(item.path),
+      kind,
+      duration: dur,
+      width: info?.width || undefined,
+      height: info?.height || undefined,
+      fps: info?.fps || undefined,
+      videoBitrateKbps: info?.videoBitrateKbps ?? undefined,
+      audioBitrateKbps: info?.audioBitrateKbps ?? undefined,
+      sampleRate: info?.audioSampleRate ?? undefined,
+      channels: info?.audioChannels ?? undefined,
+      videoCodec: info?.videoCodec ?? undefined,
+      audioCodec: info?.audioCodec ?? undefined,
+      pixFmt: info?.pixFmt ?? undefined,
+      colorSpace: info?.colorSpace ?? undefined,
+      colorPrimaries: info?.colorPrimaries ?? undefined,
+      colorTransfer: info?.colorTransfer ?? undefined,
+      colorRange: info?.colorRange ?? undefined,
+      hasAudio: kind === "video" ? Boolean(info?.hasAudio) : false,
+      fingerprint: {
+        originalName: origName,
+        sizeBytes,
+        durationSec: kind !== "image" ? dur : undefined,
+        width: info?.width || undefined,
+        height: info?.height || undefined,
+      },
+    };
+    const updated = relinkMediaPath(projectRef.current, oldSrc, nextAsset);
+    commitFn(() => updated);
+    await verifyMediaPaths(updated);
+    notify(
+      item.deduplicated
+        ? `Reconectado (sin duplicar): ${origName}`
+        : `Medio reconectado: ${origName}`
+    );
+  }, [commitFn, verifyMediaPaths, notify]);
+
+  const relinkAsset = useCallback(async (oldSrc: string, kind: RelinkAssetKind) => {
+    try {
+      const file = await pickLocalMediaFile(kind);
+      if (!file) return;
+      const uploaded = await uploadFileToServer(file);
+      await relinkWithUploadedItem(oldSrc, uploaded, kind);
     } catch (e) {
       notify(String(e), "error");
     }
-  }, [commitFn, verifyMediaPaths, notify]);
+  }, [relinkWithUploadedItem, notify]);
+
+  const relinkFromFile = useCallback(async (oldSrc: string, file: File, kind: RelinkAssetKind) => {
+    try {
+      const uploaded = await uploadFileToServer(file);
+      await relinkWithUploadedItem(oldSrc, uploaded, kind);
+    } catch (e) {
+      notify(String(e), "error");
+    }
+  }, [relinkWithUploadedItem, notify]);
+
+  const handleRecoverSessionDraft = useCallback(() => {
+    const rec = pendingSessionRecovery;
+    setPendingSessionRecovery(null);
+    if (!rec) return;
+    try { localStorage.setItem(AUTOSAVE_SID_KEY, rec.nextSid); } catch {}
+    projectEpochRef.current += 1;
+    const rev = nextRevSeqRef.current++;
+    contentRevRef.current = rev;
+    savedRevRef.current = 0;
+    pastRevsRef.current = [];
+    futureRevsRef.current = [];
+    pastRef.current = [];
+    futureRef.current = [];
+    projectRef.current = rec.draft;
+    setProject(rec.draft);
+    setPast([]);
+    setFuture([]);
+    setProjectFilePath(null);
+    persistProjectPath(null);
+    setDirty(true);
+    autosaveHydratedRef.current = true;
+    const json = JSON.stringify(rec.draft);
+    void api.writeStudioAutosave(json).catch(() => {});
+    if (json.length < 2_500_000) {
+      try {
+        localStorage.setItem(AUTOSAVE_KEY, json);
+        localStorage.setItem(AUTOSAVE_SID_KEY, rec.nextSid);
+        localStorage.removeItem(AUTOSAVE_DISK_ONLY_KEY);
+      } catch {}
+    }
+    void verifyMediaPaths(rec.draft);
+    notify("Proyecto anterior recuperado. Reconecta los archivos de video para continuar.");
+  }, [pendingSessionRecovery, verifyMediaPaths, notify]);
+
+  const handleDiscardSessionDraft = useCallback(() => {
+    const rec = pendingSessionRecovery;
+    setPendingSessionRecovery(null);
+    clearLocalAutosave();
+    if (rec?.nextSid) {
+      try { localStorage.setItem(AUTOSAVE_SID_KEY, rec.nextSid); } catch {}
+    }
+    projectEpochRef.current += 1;
+    const resetRev = nextRevSeqRef.current++;
+    contentRevRef.current = resetRev;
+    savedRevRef.current = resetRev;
+    pastRevsRef.current = [];
+    futureRevsRef.current = [];
+    pastRef.current = [];
+    futureRef.current = [];
+    diskOnlyRef.current = false;
+    savedSnapshotRef.current = JSON.stringify(EMPTY_STUDIO_PROJECT);
+    projectRef.current = EMPTY_STUDIO_PROJECT;
+    setProject(EMPTY_STUDIO_PROJECT);
+    setPast([]);
+    setFuture([]);
+    setDirty(false);
+    setMissingPaths(new Set());
+    setProjectFilePath(null);
+    persistProjectPath(null);
+    autosaveHydratedRef.current = true;
+    void api.clearStudioAutosave().catch(() => {});
+    notify("Nuevo proyecto iniciado.");
+  }, [pendingSessionRecovery, notify]);
 
   const validateExportAssets = useCallback(async (cur: StudioProject, opts?: { audioOnly?: boolean }): Promise<boolean> => {
     const req = collectExportRequiredPaths(cur, opts);
@@ -4710,7 +4900,7 @@ export function EditorStudioWindow({
             commitFn((c) => ({ ...c, mediaBin: (c.mediaBin ?? []).filter((a) => a.src !== src) }));
             void verifyMediaPaths(next);
           }}
-          onRelinkAsset={(oldSrc, kind) => void relinkAsset(oldSrc, kind)}
+          onRelinkAsset={(oldSrc) => openRelinkModal(oldSrc)}
           onToggleVoiceover={() => void toggleVoiceover()}
           onAddSubLine={() => {
             const cur = projectRef.current;
@@ -4741,6 +4931,8 @@ export function EditorStudioWindow({
           safeZones={safeZones} showGuides={showGuides}
           proxyMap={proxyMap}
           onProxyError={handleProxyError}
+          missingPaths={missingPaths}
+          onOpenRelink={(src) => openRelinkModal(src)}
           masterVolume={masterVolume} masterMuted={masterMuted}
           dragOver={dragOver}
           internalDragOver={activeDrag?.target?.zone === "preview-canvas"}
@@ -4818,8 +5010,7 @@ export function EditorStudioWindow({
           selectedCount={selectedClipIds.size}
           onNotify={notify}
           onRelinkClip={(clip) => {
-            const k = clip.kind === "audio" ? "audio" : clip.kind === "image" ? "image" : "video";
-            void relinkAsset(clip.src, k);
+            openRelinkModal(clip.src);
           }}
           onToggleCropMode={() => setCropMode((v) => !v)}
           onUpdateProject={(patch) => commitFn((c) => ({ ...c, ...patch }), `proj-${Object.keys(patch).sort().join(",")}`)}
@@ -4981,6 +5172,39 @@ export function EditorStudioWindow({
                   )}
                 </>
               )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence initial={false}>
+        {missingPaths.size > 0 && !pendingSessionRecovery && (
+          <motion.div
+            key="studio-missing-banner"
+            role="status"
+            aria-live="polite"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto", transition: EASE_ENTER }}
+            exit={{ opacity: 0, height: 0, transition: EASE_EXIT }}
+            className="overflow-hidden bg-[#2a1214] border-b border-[#ff453a]/40 shrink-0"
+          >
+            <div className="px-3 lg:px-4 py-1.5 flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 min-w-0 text-[11.5px] font-medium text-[#ffd1cd]">
+                <AlertTriangle className="w-3.5 h-3.5 text-[#ff6b6b] shrink-0" />
+                <span className="truncate">
+                  {missingPaths.size === 1
+                    ? "1 archivo de medio sin conexión en esta sesión."
+                    : `${missingPaths.size} archivos de medio sin conexión en esta sesión.`}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => openRelinkModal()}
+                className="px-2.5 py-1 rounded-[6px] bg-[var(--danger-fill)] hover:brightness-110 text-white text-[11px] font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95 transition"
+              >
+                <Link2 className="w-3 h-3" />
+                Reconectar medios
+              </button>
             </div>
           </motion.div>
         )}
@@ -5232,6 +5456,129 @@ export function EditorStudioWindow({
       />
       <StudioShortcutsModal open={shortcutsModalOpen} onClose={() => setShortcutsModalOpen(false)} />
       <StudioExportsModal open={exportsModalOpen} onClose={() => setExportsModalOpen(false)} />
+      <StudioRelinkModal
+        open={relinkModalOpen}
+        project={project}
+        missingPaths={missingPaths}
+        focusPath={relinkFocusPath}
+        busy={busy !== null}
+        onClose={() => {
+          setRelinkModalOpen(false);
+          setRelinkFocusPath(null);
+        }}
+        onRelinkUpload={relinkAsset}
+        onRelinkExisting={relinkWithUploadedItem}
+      />
+      <Dialog
+        open={Boolean(pendingSessionRecovery)}
+        onClose={() => {}}
+        labelledBy="session-recovery-title"
+        panelClassName="w-full max-w-[440px] rounded-t-[18px] sm:rounded-[14px] p-5 bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-[var(--shadow-float)]"
+      >
+        {pendingSessionRecovery && (() => {
+          const d = pendingSessionRecovery.draft;
+          const dur = getProjectDuration(d.clips);
+          return (
+            <>
+              <h2 id="session-recovery-title" className="text-[15.5px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+                Recuperar tu proyecto anterior
+              </h2>
+              <p className="mt-2 text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                Tu sesión de DORY cambió o expiró, pero conservamos tu borrador{" "}
+                <strong>{d.name || "Proyecto sin título"}</strong> ({d.clips.length} clip{d.clips.length === 1 ? "" : "s"} · {formatTimecode(dur)}).
+              </p>
+              <p className="mt-2 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+                Todos tus cortes, trims, subtítulos, keyframes y ajustes se conservarán. Los archivos de video se marcarán para reconectar.
+              </p>
+              <div className="mt-5 flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={handleDiscardSessionDraft}
+                  className="aura-btn-secondary px-3.5 py-1.5 text-[12.5px] cursor-pointer"
+                >
+                  Empezar nuevo
+                </button>
+                <button
+                  type="button"
+                  data-autofocus
+                  onClick={handleRecoverSessionDraft}
+                  className="aura-btn-accent px-4 py-1.5 text-[12.5px] font-semibold cursor-pointer"
+                >
+                  Recuperar proyecto
+                </button>
+              </div>
+            </>
+          );
+        })()}
+      </Dialog>
+      <Dialog
+        open={Boolean(pendingUploadRelink)}
+        onClose={() => setPendingUploadRelink(null)}
+        labelledBy="upload-relink-title"
+        panelClassName="w-full max-w-[440px] rounded-t-[18px] sm:rounded-[14px] p-5 bg-[var(--bg-surface)] border border-[var(--border-hairline)] shadow-[var(--shadow-float)]"
+      >
+        {pendingUploadRelink && (
+          <>
+            <h2 id="upload-relink-title" className="text-[15.5px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+              ¿Reconectar archivo faltante?
+            </h2>
+            <p className="mt-2 text-[13px] leading-relaxed text-[var(--text-secondary)]">
+              El archivo <strong>{pendingUploadRelink.file.name}</strong> ({formatBytes(pendingUploadRelink.file.size)}) coincide con{" "}
+              <strong>{pendingUploadRelink.match.fingerprint?.originalName || pendingUploadRelink.match.name}</strong>
+              {pendingUploadRelink.match.clipCount > 0
+                ? ` (${pendingUploadRelink.match.clipCount} clip${pendingUploadRelink.match.clipCount === 1 ? "" : "s"} sin conexión)`
+                : ""}.
+            </p>
+            <p className="mt-2 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+              Si lo reconectas en su sitio, se conservan todos tus cortes, trims, keyframes, subtítulos, transiciones y ajustes.
+            </p>
+            <div className="mt-5 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingUploadRelink(null)}
+                className="aura-btn-secondary px-3 py-1.5 text-[12px] cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const req = pendingUploadRelink;
+                  setPendingUploadRelink(null);
+                  void uploadFileToServer(req.file)
+                    .then((uploaded) =>
+                      importMediaPath(uploaded.path, {
+                        forcedKind: req.kind,
+                        fingerprintMeta: {
+                          originalName: uploaded.originalName || req.file.name,
+                          sizeBytes: uploaded.sizeBytes || req.file.size,
+                          deduplicated: uploaded.deduplicated,
+                        },
+                      })
+                    )
+                    .catch((e) => notify(String(e), "error"));
+                }}
+                className="aura-btn-secondary px-3.5 py-1.5 text-[12px] cursor-pointer"
+              >
+                Añadir como clip nuevo
+              </button>
+              <button
+                type="button"
+                data-autofocus
+                onClick={() => {
+                  const req = pendingUploadRelink;
+                  setPendingUploadRelink(null);
+                  const compatKind: RelinkAssetKind = req.kind === "overlay" ? "video" : req.kind;
+                  void relinkFromFile(req.match.path, req.file, compatKind);
+                }}
+                className="aura-btn-accent px-4 py-1.5 text-[12.5px] font-semibold cursor-pointer"
+              >
+                Reconectar en su sitio
+              </button>
+            </div>
+          </>
+        )}
+      </Dialog>
       <StudioSlideshowModal
         open={slideshowModalOpen}
         photoCount={collectSlideshowImages(project.clips, selectedClipIds, lockedTrackIds).length}
