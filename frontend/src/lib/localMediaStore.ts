@@ -301,7 +301,7 @@ function isPermanentOpfsError(err: unknown): boolean {
 /** Reference-counted cache of `blob:` object URLs so active `<video>`/`<img>` tags never lose their URL early. */
 export class BlobUrlCache {
   private entries = new Map<string, { url: string; refs: number; lastUsed: number }>();
-  private retired = new Map<string, string[]>();
+  private retired: { key: string; url: string; refs: number }[] = [];
   private createUrl: (blob: Blob) => string;
   private revokeUrl: (url: string) => void;
 
@@ -315,6 +315,10 @@ export class BlobUrlCache {
 
   get size(): number {
     return this.entries.size;
+  }
+
+  get retiredCount(): number {
+    return this.retired.length;
   }
 
   getRefCount(key: string): number {
@@ -337,17 +341,42 @@ export class BlobUrlCache {
     return url;
   }
 
+  acquireExisting(key: string): string | null {
+    const existing = this.entries.get(key);
+    if (!existing) return null;
+    existing.refs += 1;
+    existing.lastUsed = Date.now();
+    return existing.url;
+  }
+
   release(key: string): void {
     const existing = this.entries.get(key);
-    if (!existing) return;
-    existing.refs = Math.max(0, existing.refs - 1);
-    existing.lastUsed = Date.now();
+    if (existing) {
+      existing.refs = Math.max(0, existing.refs - 1);
+      existing.lastUsed = Date.now();
+      return;
+    }
+    // Also decrement refcount on any retired entry for this key and revoke once unused
+    for (let i = this.retired.length - 1; i >= 0; i--) {
+      const r = this.retired[i];
+      if (r.key !== key) continue;
+      r.refs = Math.max(0, r.refs - 1);
+      if (r.refs === 0) {
+        this.retired.splice(i, 1);
+        try {
+          this.revokeUrl(r.url);
+        } catch {
+          // Ignore
+        }
+      }
+      break;
+    }
   }
 
   /**
    * Detaches a live entry when its backing file is overwritten at the same key.
    * If no element holds it (refs === 0), revokes immediately; otherwise defers
-   * revocation until explicit clearAll/removeMedia so mounted tags never break.
+   * revocation until its remaining refs drop to 0 (or explicit revokeAll/force invalidate).
    */
   detach(key: string): boolean {
     const existing = this.entries.get(key);
@@ -361,44 +390,36 @@ export class BlobUrlCache {
       }
       return true;
     }
-    const list = this.retired.get(key) ?? [];
-    list.push(existing.url);
-    this.retired.set(key, list);
+    this.retired.push({ key, url: existing.url, refs: existing.refs });
     return false;
   }
 
   invalidate(key: string, force = false): boolean {
+    let didSomething = false;
     const existing = this.entries.get(key);
-    if (!existing) {
-      if (force) {
-        const old = this.retired.get(key);
-        if (old) {
-          this.retired.delete(key);
-          for (const u of old) {
-            try { this.revokeUrl(u); } catch { /* Ignore */ }
-          }
-          return true;
-        }
+    if (existing && (force || existing.refs === 0)) {
+      this.entries.delete(key);
+      try {
+        this.revokeUrl(existing.url);
+      } catch {
+        // Ignore double-revoke or torn-down window errors
       }
-      return false;
-    }
-    if (!force && existing.refs > 0) return false;
-    this.entries.delete(key);
-    try {
-      this.revokeUrl(existing.url);
-    } catch {
-      // Ignore double-revoke or torn-down window errors
+      didSomething = true;
     }
     if (force) {
-      const old = this.retired.get(key);
-      if (old) {
-        this.retired.delete(key);
-        for (const u of old) {
-          try { this.revokeUrl(u); } catch { /* Ignore */ }
+      for (let i = this.retired.length - 1; i >= 0; i--) {
+        if (this.retired[i].key === key) {
+          const [r] = this.retired.splice(i, 1);
+          try {
+            this.revokeUrl(r.url);
+          } catch {
+            // Ignore
+          }
+          didSomething = true;
         }
       }
     }
-    return true;
+    return didSomething;
   }
 
   revokeUnused(keepKeys?: Set<string>): number {
@@ -414,11 +435,22 @@ export class BlobUrlCache {
       }
       revoked += 1;
     }
+    for (let i = this.retired.length - 1; i >= 0; i--) {
+      if (this.retired[i].refs <= 0) {
+        const [r] = this.retired.splice(i, 1);
+        try {
+          this.revokeUrl(r.url);
+        } catch {
+          // Ignore
+        }
+        revoked += 1;
+      }
+    }
     return revoked;
   }
 
   revokeAll(): number {
-    let count = this.entries.size;
+    let count = this.entries.size + this.retired.length;
     for (const entry of this.entries.values()) {
       try {
         this.revokeUrl(entry.url);
@@ -427,13 +459,14 @@ export class BlobUrlCache {
       }
     }
     this.entries.clear();
-    for (const urls of this.retired.values()) {
-      count += urls.length;
-      for (const u of urls) {
-        try { this.revokeUrl(u); } catch { /* Ignore */ }
+    for (const r of this.retired) {
+      try {
+        this.revokeUrl(r.url);
+      } catch {
+        // Ignore
       }
     }
-    this.retired.clear();
+    this.retired = [];
     return count;
   }
 }
@@ -696,6 +729,7 @@ export function createLocalMediaStore(
     ...(adapters ?? {}),
   };
   const urlCache = new BlobUrlCache(resolved.createObjectURL, resolved.revokeObjectURL);
+  const metaByKey = new Map<string, LocalMediaMeta>();
   const listeners = new Set<() => void>();
   let opfsWriteDisabled = false;
 
@@ -730,6 +764,24 @@ export function createLocalMediaStore(
     }
   };
 
+  const evictUnreferencedForSpace = async (neededBytes: number, keepKey: string): Promise<number> => {
+    const items = await safeList();
+    // Oldest storedAt first (LRU eviction of unreferenced local copies)
+    const candidates = items
+      .filter((it) => it.key !== keepKey && urlCache.getRefCount(it.key) === 0)
+      .sort((a, b) => a.storedAt - b.storedAt);
+    let freed = 0;
+    for (const it of candidates) {
+      if (freed >= neededBytes) break;
+      await removeBackingOnly(it);
+      await resolved.meta?.remove(it.key).catch(() => {});
+      metaByKey.delete(it.key);
+      urlCache.invalidate(it.key, true);
+      freed += Math.max(0, it.sizeBytes || 0);
+    }
+    return freed;
+  };
+
   const putMedia: LocalMediaStore["putMedia"] = async (relPath, file, input) => {
     if (!isSupported() || !resolved.meta) return null;
     const cleanPath = normalizeRelPath(relPath);
@@ -737,12 +789,17 @@ export function createLocalMediaStore(
     const sizeBytes = input.sizeBytes && input.sizeBytes > 0 ? input.sizeBytes : file.size;
     if (sizeBytes <= 0) return null;
 
+    const key = normalizeLocalKey(cleanPath);
     const estimate = await resolved.estimateQuota().catch(() => null);
     if (!checkStorageQuota(estimate, sizeBytes).allowed) {
-      return null;
+      // Attempt LRU eviction of unreferenced entries to make room before giving up
+      const freed = await evictUnreferencedForSpace(sizeBytes, key);
+      if (freed > 0) emit();
+      const recheck = await resolved.estimateQuota().catch(() => null);
+      if (!checkStorageQuota(recheck, sizeBytes).allowed) {
+        return null;
+      }
     }
-
-    const key = normalizeLocalKey(cleanPath);
     const resolvedName = resolveUploadFileName(input.originalName || "", cleanPath);
     const kind = input.kind ?? inferLocalMediaKind(resolvedName, input.mimeType || file.type);
     const mimeType = inferMimeType(resolvedName, input.mimeType || file.type, kind);
@@ -796,6 +853,7 @@ export function createLocalMediaStore(
 
     try {
       await resolved.meta.put(record);
+      metaByKey.set(record.key, record);
     } catch {
       await removeBackingOnly(record);
       return null;
@@ -861,15 +919,29 @@ export function createLocalMediaStore(
   };
 
   const acquireLocalUrl: LocalMediaStore["acquireLocalUrl"] = async (relPath, fingerprint) => {
-    // Fast path: if exact key is already live in URL cache, verify metadata matches without re-reading the blob.
     if (!isSupported()) return null;
+    const cleanPath = normalizeRelPath(relPath);
+    if (!cleanPath) return null;
+    // True fast path: hit in-memory URL + metadata cache directly without scanning IndexedDB getAll()
+    const exactKey = normalizeLocalKey(cleanPath);
+    const cachedMeta = metaByKey.get(exactKey);
+    if (
+      cachedMeta &&
+      sizesCompatible(fingerprint?.sizeBytes, cachedMeta.sizeBytes) &&
+      kindsCompatible(fingerprint?.kind, cachedMeta.kind)
+    ) {
+      const hitUrl = urlCache.acquireExisting(exactKey);
+      if (hitUrl) {
+        return { key: exactKey, url: hitUrl, meta: cachedMeta };
+      }
+    }
     const index = await safeList();
-    const meta = findMatchingMeta(index, relPath, fingerprint);
+    const meta = findMatchingMeta(index, cleanPath, fingerprint);
     if (!meta) return null;
-    const cachedUrl = urlCache.peek(meta.key);
+    metaByKey.set(meta.key, meta);
+    const cachedUrl = urlCache.acquireExisting(meta.key);
     if (cachedUrl) {
-      const url = urlCache.acquire(meta.key, new Blob());
-      return { key: meta.key, url, meta };
+      return { key: meta.key, url: cachedUrl, meta };
     }
     const loaded = await readFileForMeta(meta);
     if (!loaded) return null;
@@ -900,6 +972,7 @@ export function createLocalMediaStore(
     };
     try {
       await resolved.meta.put(updated);
+      metaByKey.set(updated.key, updated);
       emit();
       return updated;
     } catch {
@@ -936,6 +1009,7 @@ export function createLocalMediaStore(
     if (!meta) return false;
     await removeBackingOnly(meta);
     await resolved.meta.remove(key).catch(() => {});
+    metaByKey.delete(key);
     urlCache.invalidate(key, true);
     emit();
     return true;
@@ -949,6 +1023,7 @@ export function createLocalMediaStore(
       resolved.idbBlobs?.clear().catch(() => {}),
       resolved.meta?.clear().catch(() => {}),
     ]);
+    metaByKey.clear();
     urlCache.revokeAll();
     emit();
     return freed;

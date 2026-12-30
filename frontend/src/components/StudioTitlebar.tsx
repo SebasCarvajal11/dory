@@ -23,6 +23,7 @@ interface StudioTitlebarProps {
   recentProjects?: { path: string; name: string; updatedAt: number }[];
   onSave: () => void;
   onSaveAs: () => void;
+  onDownloadProject?: () => void;
   onOpenExportsFolder: () => void;
   onOpenShortcuts: () => void;
   onOpenExportModal: () => void;
@@ -114,6 +115,16 @@ export function StudioTitlebar(p: StudioTitlebarProps) {
                     </span>
                     <span className="font-mono text-[11px] text-[var(--studio-text-muted)]">Ctrl+Shift+S</span>
                   </button>
+                  {p.onDownloadProject && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => { setFileOpen(false); p.onDownloadProject?.(); }}
+                      className="w-full px-2.5 py-1.5 rounded-[6px] hover:bg-[var(--studio-hover)] text-[12px] text-[var(--studio-text)] flex items-center gap-2 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[var(--studio-text-muted)]" /> Descargar copia (.dory.json)
+                    </button>
+                  )}
                   <div className="h-px bg-[var(--studio-border)] my-1" role="separator" />
                   <button
                     type="button"

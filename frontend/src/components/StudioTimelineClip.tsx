@@ -54,8 +54,19 @@ export const StudioTimelineClip = memo(function StudioTimelineClip({
 }: StudioTimelineClipProps) {
   const hasAudioFade = c.kind === "audio" || (c.kind === "video" && c.hasEmbeddedAudio);
   const w = Math.max(isMobile ? 28 : 18, c.duration * pxPerSec);
-  // Adaptive handle width: big thumb-friendly 24px handles when selected on mobile
-  const handleW = isMobile ? (selected ? 24 : 0) : w < 38 ? 4 : w < 68 ? 7 : 10;
+  // Adaptive handle width: big thumb-friendly handles on mobile, while always reserving
+  // a draggable center region on short clips (<= 48px).
+  const handleW = isMobile
+    ? selected
+      ? w <= 48
+        ? Math.max(6, Math.floor((w - 16) / 2))
+        : 24
+      : 0
+    : w < 38
+      ? 4
+      : w < 68
+        ? 7
+        : 10;
   const kfCleanupRef = useRef<(() => void) | null>(null);
   const lpTimerRef = useRef<number | null>(null);
   const lpStartRef = useRef<{ x: number; y: number; fired: boolean } | null>(null);
@@ -133,8 +144,8 @@ export const StudioTimelineClip = memo(function StudioTimelineClip({
       } ${c.id.startsWith("dup-preview-") ? "opacity-75 ring-1 ring-[#f59e0b]" : ""}`}
     >
       {(c.kind === "video" || c.kind === "image") && <FilmstripBackdrop clip={c} widthPx={w} localUrl={localUrl} localOnly={isLocalOnly} />}
-      {c.kind === "audio" && <WaveformBackdrop clip={c} widthPx={w} localOnly={isLocalOnly} />}
-      {c.kind === "video" && c.hasEmbeddedAudio && <WaveformBackdrop clip={c} widthPx={w} compact localOnly={isLocalOnly} />}
+      {c.kind === "audio" && <WaveformBackdrop clip={c} widthPx={w} localOnly={isLocalOnly} localUrl={localUrl} />}
+      {c.kind === "video" && c.hasEmbeddedAudio && <WaveformBackdrop clip={c} widthPx={w} compact localOnly={isLocalOnly} localUrl={localUrl} />}
 
       {c.transitionIn !== "none" && (
         <div
@@ -311,9 +322,13 @@ export const StudioTimelineClip = memo(function StudioTimelineClip({
             e.stopPropagation();
             if (!locked) onRemoveKeyframe?.(c.id, kt);
           }}
-          style={{ left: Math.max(4, Math.min(w - 10, kt * pxPerSec - 4)) }}
-          className="absolute bottom-[2px] w-[8px] h-[8px] rotate-45 bg-[#fbbf24] hover:bg-white border border-black/80 z-20 cursor-ew-resize p-0"
-        />
+          style={{ left: Math.max(0, Math.min(w - (isMobile ? 24 : 10), kt * pxPerSec - (isMobile ? 12 : 4))) }}
+          className={`absolute ${isMobile ? "bottom-0 w-6 h-6 flex items-end justify-center pb-[2px] bg-transparent border-0" : "bottom-[2px] w-[8px] h-[8px] rotate-45 bg-[#fbbf24] hover:bg-white border border-black/80 p-0"} z-20 cursor-ew-resize`}
+        >
+          {isMobile && (
+            <span className="w-[9px] h-[9px] rotate-45 bg-[#fbbf24] border border-black/80 pointer-events-none block" />
+          )}
+        </button>
       ))}
     </div>
   );

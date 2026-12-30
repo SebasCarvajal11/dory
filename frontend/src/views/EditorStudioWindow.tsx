@@ -41,6 +41,7 @@ import { useStudioVoiceover } from "../hooks/useStudioVoiceover";
 import {
   api,
   cacheLocalMediaCopy,
+  downloadProjectJson,
   pickLocalMediaFile,
   syncLocalMediaPathsToServer,
   uploadFileToServer,
@@ -203,6 +204,22 @@ export function EditorStudioWindow({
   const viewport = useViewportMode();
   const [mobileSheet, setMobileSheet] = useState<MobileSheetKind>(null);
   const [tabletDrawer, setTabletDrawer] = useState<"left" | "inspector" | null>(null);
+  const prevViewportModeRef = useRef(viewport.mode);
+
+  // Preserve open drawer/sheet when rotating across the 768px mobile <-> tablet boundary
+  useEffect(() => {
+    const prev = prevViewportModeRef.current;
+    if (prev !== viewport.mode) {
+      if (prev === "mobile" && viewport.mode === "tablet" && mobileSheet !== null) {
+        setTabletDrawer(mobileSheet);
+        setMobileSheet(null);
+      } else if (prev === "tablet" && viewport.mode === "mobile" && tabletDrawer !== null) {
+        setMobileSheet(tabletDrawer);
+        setTabletDrawer(null);
+      }
+      prevViewportModeRef.current = viewport.mode;
+    }
+  }, [viewport.mode, mobileSheet, tabletDrawer]);
   const [activeInspectorTab, setActiveInspectorTab] = useState<MobileInspectorTab>("basic");
   const [requestedInspectorTab, setRequestedInspectorTab] = useState<{ tab: MobileInspectorTab; nonce: number } | null>(null);
   const [winHeight, setWinHeight] = useState(() => (typeof window !== "undefined" ? window.innerHeight : 800));
@@ -3721,9 +3738,12 @@ export function EditorStudioWindow({
     notify(`Creando copias ligeras para ${uniqueVideos.length} video(s)…`, "info");
     try {
       let created = 0;
-      for (const src of uniqueVideos) {
+      const total = uniqueVideos.length;
+      for (let i = 0; i < total; i++) {
+        const src = uniqueVideos[i];
         if (projectEpochRef.current !== startEpoch) break;
         if (proxyMap[src]) continue;
+        notify(`Creando copia ligera ${i + 1}/${total}…`, "info");
         const pxPath = await api.generatePreviewProxy(src);
         if (projectEpochRef.current !== startEpoch) break;
         // Persist each completed proxy immediately so cancellation/errors don't lose earlier work
@@ -4548,6 +4568,8 @@ export function EditorStudioWindow({
           kind: "audio",
           name: `SFX · ${asset.label}`,
           src: asset.path,
+          isSfx: true,
+          audioRole: "sfx",
           text: "",
           timelineStart: Number(t.toFixed(3)),
           duration: asset.duration,
@@ -4600,6 +4622,8 @@ export function EditorStudioWindow({
             kind: "audio",
             name: `SFX · ${asset.label}`,
             src: asset.path,
+            isSfx: true,
+            audioRole: "sfx",
             text: "",
             timelineStart: Math.max(0, Number((cutT - asset.duration * 0.45).toFixed(3))),
             duration: asset.duration,
@@ -4654,6 +4678,8 @@ export function EditorStudioWindow({
             kind: "audio",
             name: `SFX · ${asset.label}`,
             src: asset.path,
+            isSfx: true,
+            audioRole: "sfx",
             text: "",
             timelineStart: Math.max(0, Number(bt.toFixed(3))),
             duration: asset.duration,
@@ -5564,6 +5590,7 @@ export function EditorStudioWindow({
           recentProjects={recentProjects}
           onSave={() => void saveProjectFile(false)}
           onSaveAs={() => void saveProjectFile(true)}
+          onDownloadProject={() => downloadProjectJson(JSON.stringify(projectRef.current, null, 2), projectRef.current.name)}
           onOpenExportsFolder={() => setExportsModalOpen(true)}
           onOpenShortcuts={() => setShortcutsModalOpen(true)}
           onOpenExportModal={() => setExportModalOpen(true)}
@@ -5922,6 +5949,8 @@ export function EditorStudioWindow({
           const tr = project.tracks.find((t) => t.id === c.trackId);
           return !tr?.hidden;
         })}
+        missingCount={project.clips.filter((c) => c.src && missingPaths.has(c.src)).length}
+        localOnlyCount={project.clips.filter((c) => c.src && !missingPaths.has(c.src) && localOnlyPaths.has(c.src)).length}
         busy={busy}
         onClose={() => setExportModalOpen(false)}
         onUpdateProject={(patch) => commitFn((c) => ({ ...c, ...patch }))}

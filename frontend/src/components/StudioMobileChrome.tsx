@@ -50,7 +50,7 @@ export function MobileStudioTopBar(p: MobileStudioTopBarProps) {
       <button
         type="button"
         onClick={p.onBack}
-        aria-label="Volver al escritorio DORY"
+        aria-label="Volver al inicio"
         className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--studio-text-secondary)] active:bg-[var(--studio-hover)] active:text-[var(--studio-text)]"
       >
         <ArrowLeft className="h-5 w-5" />
@@ -145,6 +145,8 @@ export function MobileStudioBottomBar(p: MobileStudioBottomBarProps) {
         paddingRight: "max(8px, env(safe-area-inset-right, 0px))",
         paddingBottom: "calc(6px + env(safe-area-inset-bottom, 0px))",
         minHeight: "calc(58px + env(safe-area-inset-bottom, 0px))",
+        WebkitMaskImage: "linear-gradient(to right, transparent 0, black 10px, black calc(100% - 14px), transparent 100%)",
+        maskImage: "linear-gradient(to right, transparent 0, black 10px, black calc(100% - 14px), transparent 100%)",
       }}
     >
       {!isClip ? (

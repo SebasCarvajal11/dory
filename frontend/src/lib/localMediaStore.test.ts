@@ -245,6 +245,129 @@ describe("BlobUrlCache ref counting and safe revocation", () => {
     expect(revoke).toHaveBeenCalledWith("blob:f1");
     expect(revoke).toHaveBeenCalledWith("blob:f2");
   });
+
+  it("revokes retired URLs automatically once their remaining refcount reaches zero", () => {
+    let n = 1;
+    const revoke = vi.fn();
+    const cache = new BlobUrlCache(() => `blob:r${n++}`, revoke);
+    const oldUrl = cache.acquire("k", new Blob(["old"]));
+    cache.acquire("k", new Blob(["old"])); // refs === 2
+    expect(cache.detach("k")).toBe(false);
+    expect(revoke).not.toHaveBeenCalled();
+    expect(cache.retiredCount).toBe(1);
+
+    // Acquiring a fresh URL at the same key does not touch the retired one
+    const newUrl = cache.acquire("k", new Blob(["new"]));
+    expect(newUrl).not.toBe(oldUrl);
+
+    // Wait: releasing active entry decrements active ref first, then retired on next releases
+    // Simulate direct detach release when no active replacement exists:
+    cache.release("k"); // active 1 -> 0
+    cache.detach("k"); // active removed immediately
+    expect(revoke).toHaveBeenCalledWith(newUrl);
+
+    // First release on retired key: refs 2 -> 1
+    cache.release("k");
+    expect(revoke).not.toHaveBeenCalledWith(oldUrl);
+    // Second release on retired key: refs 1 -> 0 -> revoked immediately!
+    cache.release("k");
+    expect(revoke).toHaveBeenCalledWith(oldUrl);
+    expect(cache.retiredCount).toBe(0);
+  });
+});
+
+describe("localMediaStore fast-path cache hit & LRU eviction", () => {
+  it("serves cached URLs immediately without scanning meta.list()", async () => {
+    const opfsFiles = new Map<string, File>();
+    const metaMap = new Map<string, LocalMediaMeta>();
+    const listMock = vi.fn(async () => Array.from(metaMap.values()));
+    const store = createLocalMediaStore({
+      opfs: {
+        write: async (name, blob) => { opfsFiles.set(name, new File([blob], name)); },
+        read: async (name) => opfsFiles.get(name) ?? null,
+        remove: async (name) => { opfsFiles.delete(name); },
+        clear: async () => { opfsFiles.clear(); },
+      },
+      meta: {
+        list: listMock,
+        get: async (k) => metaMap.get(k) ?? null,
+        put: async (m) => { metaMap.set(m.key, m); },
+        remove: async (k) => { metaMap.delete(k); },
+        clear: async () => { metaMap.clear(); },
+      },
+      idbBlobs: null,
+      estimateQuota: async () => ({ quota: 2_000_000_000, usage: 0 }),
+      createObjectURL: () => "blob:dory-fast/1",
+      revokeObjectURL: () => {},
+    });
+    await store.putMedia("uploads/fast.mp4", new Blob([new Uint8Array(2048)], { type: "video/mp4" }), {
+      originalName: "fast.mp4",
+      kind: "video",
+    });
+
+    const first = await store.acquireLocalUrl("uploads/fast.mp4");
+    expect(first?.url).toBe("blob:dory-fast/1");
+    listMock.mockClear();
+
+    // Second acquire must hit the in-memory urlCache + metaByKey without calling meta.list()
+    const second = await store.acquireLocalUrl("uploads/fast.mp4");
+    expect(second?.url).toBe("blob:dory-fast/1");
+    expect(listMock).not.toHaveBeenCalled();
+  });
+
+  it("evicts oldest unreferenced entry via LRU when quota is tight", async () => {
+    let usage = 0;
+    const quota = 20_000_000;
+    const opfsFiles = new Map<string, File>();
+    const metaMap = new Map<string, LocalMediaMeta>();
+    const store = createLocalMediaStore({
+      opfs: {
+        write: async (name, blob) => {
+          opfsFiles.set(name, new File([blob], name));
+          usage += blob.size;
+        },
+        read: async (name) => opfsFiles.get(name) ?? null,
+        remove: async (name) => {
+          const f = opfsFiles.get(name);
+          if (f) usage = Math.max(0, usage - f.size);
+          opfsFiles.delete(name);
+        },
+        clear: async () => {
+          opfsFiles.clear();
+          usage = 0;
+        },
+      },
+      meta: {
+        list: async () => Array.from(metaMap.values()),
+        get: async (k) => metaMap.get(k) ?? null,
+        put: async (m) => { metaMap.set(m.key, m); },
+        remove: async (k) => { metaMap.delete(k); },
+        clear: async () => { metaMap.clear(); },
+      },
+      idbBlobs: null,
+      estimateQuota: async () => ({ quota, usage }),
+      createObjectURL: () => "blob:mock/1",
+      revokeObjectURL: () => {},
+    });
+
+    // Reserve for 20MB quota is 10% (2MB), so effective cap is 18MB.
+    await store.putMedia("uploads/old.mp4", new Blob([new Uint8Array(10_000_000)]), {
+      originalName: "old.mp4",
+      kind: "video",
+    });
+    // Ensure strictly newer timestamp for incoming file
+    const oldMeta = Array.from(metaMap.values())[0];
+    metaMap.set(oldMeta.key, { ...oldMeta, storedAt: oldMeta.storedAt - 5000 });
+
+    // Writing a 10MB file exceeds 18MB cap -> must evict unreferenced old.mp4 and succeed!
+    const savedNew = await store.putMedia("uploads/new.mp4", new Blob([new Uint8Array(10_000_000)]), {
+      originalName: "new.mp4",
+      kind: "video",
+    });
+    expect(savedNew).not.toBeNull();
+    expect(metaMap.size).toBe(1);
+    expect(Array.from(metaMap.values())[0].originalName).toBe("new.mp4");
+  });
 });
 
 describe("createLocalMediaStore lifecycle & fallback", () => {

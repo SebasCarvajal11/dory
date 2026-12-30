@@ -42,6 +42,28 @@ export function SystemApp({
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmClearId, setConfirmClearId] = useState<string | null>(null);
+  const [confirmDeleteUpload, setConfirmDeleteUpload] = useState<string | null>(null);
+  const [confirmDeleteExport, setConfirmDeleteExport] = useState<string | null>(null);
+  const [copiedDiag, setCopiedDiag] = useState(false);
+
+  const handleCopyDiagnostic = async () => {
+    const diag = [
+      `DORY v${health?.version ?? "?"} (${health?.status ?? "offline"})`,
+      `FFmpeg: ${health?.ffmpegAvailable ? health.ffmpegVersion || "ok" : "no"}`,
+      `IA: whisper=${aiStatus?.hasWhisper ?? "?"} opencv=${aiStatus?.hasOpencv ?? "?"} onnx=${aiStatus?.hasOnnxruntime ?? "?"}`,
+      `Sesión: #${session?.sessionId ?? "?"} (${formatBytes(session?.usedBytes ?? 0)} / ${formatBytes(session?.maxSessionBytes ?? 0)})`,
+      `Local: ${localStats?.count ?? 0} archivo(s), ${formatBytes(localStats?.totalBytes ?? 0)}`,
+      `Navegador: ${navigator.userAgent}`,
+      `Pantalla: ${window.innerWidth}x${window.innerHeight} @${window.devicePixelRatio || 1}x`,
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(diag);
+      setCopiedDiag(true);
+      window.setTimeout(() => setCopiedDiag(false), 2000);
+    } catch {
+      setErrorMsg("No se pudo copiar el diagnóstico al portapapeles.");
+    }
+  };
 
   const refreshLocal = useCallback(async () => {
     try {
@@ -160,20 +182,29 @@ export function SystemApp({
     >
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="text-[17px] sm:text-[18px] font-semibold tracking-tight">Ajustes y Servidor DORY</h2>
+          <h2 className="text-[17px] sm:text-[18px] font-semibold tracking-tight">Ajustes y almacenamiento</h2>
           <p className="text-[12.5px] text-white/60">
-            Estado en vivo del backend Rust (Axum), FFmpeg y archivos multimedia.
+            Estado del servicio, espacio de tu sesión y tus archivos.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={refresh}
-          disabled={loading}
-          className="aura-btn-secondary flex min-h-[36px] items-center gap-1.5 px-3 py-1.5 text-[12px] shrink-0"
-        >
-          <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
-          Actualizar
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleCopyDiagnostic()}
+            className="aura-btn-secondary flex min-h-[36px] items-center gap-1.5 px-3 py-1.5 text-[12px]"
+          >
+            {copiedDiag ? "Copiado" : "Copiar diagnóstico"}
+          </button>
+          <button
+            type="button"
+            onClick={refresh}
+            disabled={loading}
+            className="aura-btn-secondary flex min-h-[36px] items-center gap-1.5 px-3 py-1.5 text-[12px]"
+          >
+            <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
+            Actualizar
+          </button>
+        </div>
       </div>
 
       {errorMsg && (
@@ -220,25 +251,23 @@ export function SystemApp({
         </div>
       </section>
 
-      {/* Estado del Backend Rust */}
+      {/* Estado del servicio */}
       <section className="aura-card mb-4 p-4">
         <div className="mb-3 flex items-center gap-2 text-[13px] font-semibold text-white/90">
           <Server size={15} className="text-sky-300" />
-          <span>Backend Rust (Axum)</span>
+          <span>Estado del servidor</span>
         </div>
         {health ? (
           <div className="grid gap-2.5 text-[12.5px] sm:grid-cols-2">
             <div className="rounded-lg border border-white/8 bg-white/[0.03] p-3">
-              <div className="text-[11px] text-white/50">Estado del servicio</div>
+              <div className="text-[11px] text-white/50">Servicio</div>
               <div className="mt-1 flex items-center gap-1.5 font-medium text-emerald-300">
                 <CheckCircle2 size={14} />
-                <span>
-                  {health.service} v{health.version}
-                </span>
+                <span>DORY v{health.version}</span>
               </div>
             </div>
             <div className="rounded-lg border border-white/8 bg-white/[0.03] p-3">
-              <div className="text-[11px] text-white/50">Motor de video FFmpeg</div>
+              <div className="text-[11px] text-white/50">Motor de video</div>
               <div
                 className={`mt-1 flex items-center gap-1.5 font-medium ${
                   health.ffmpegAvailable ? "text-emerald-300" : "text-rose-300"
@@ -246,28 +275,26 @@ export function SystemApp({
               >
                 {health.ffmpegAvailable ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
                 <span className="truncate">
-                  {health.ffmpegAvailable
-                    ? health.ffmpegVersion || "Disponible"
-                    : "No detectado"}
+                  {health.ffmpegAvailable ? "Disponible" : "No detectado"}
                 </span>
               </div>
             </div>
             {aiStatus && (
               <>
                 <div className="rounded-lg border border-white/8 bg-white/[0.03] p-3">
-                  <div className="text-[11px] text-white/50">Subtítulos IA (Whisper)</div>
+                  <div className="text-[11px] text-white/50">Subtítulos automáticos</div>
                   <div className={`mt-1 flex items-center gap-1.5 font-medium ${aiStatus.hasWhisper ? "text-emerald-300" : "text-white/50"}`}>
                     {aiStatus.hasWhisper ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
-                    <span>{aiStatus.hasWhisper ? "Activo (CPU int8)" : "No disponible"}</span>
+                    <span>{aiStatus.hasWhisper ? "Disponible" : "No disponible"}</span>
                   </div>
                 </div>
                 <div className="rounded-lg border border-white/8 bg-white/[0.03] p-3">
-                  <div className="text-[11px] text-white/50">Visión IA (OpenCV + U2Net)</div>
+                  <div className="text-[11px] text-white/50">Encuadre y recorte de fondo</div>
                   <div className={`mt-1 flex items-center gap-1.5 font-medium ${aiStatus.hasOpencv && aiStatus.hasOnnxruntime ? "text-emerald-300" : "text-amber-300"}`}>
                     {aiStatus.hasOpencv ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
                     <span>
-                      {aiStatus.hasOpencv ? "Auto-reframe activo" : "Sin OpenCV"}
-                      {aiStatus.hasOnnxruntime ? " · Recorte ONNX" : ""}
+                      {aiStatus.hasOpencv ? "Seguir rostro activo" : "Seguir rostro no disponible"}
+                      {aiStatus.hasOnnxruntime ? " · Quitar fondo activo" : ""}
                     </span>
                   </div>
                 </div>
@@ -494,15 +521,38 @@ export function SystemApp({
                     <Download size={12} />
                     Descargar
                   </a>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => handleDeleteExport(item.path)}
-                    className="flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg text-white/55 transition hover:bg-rose-500/18 hover:text-rose-200 active:bg-rose-500/22"
-                    aria-label={`Eliminar exportación ${item.name}`}
-                  >
-                    <Trash2 size={13} />
-                  </button>
+                  {confirmDeleteExport === item.path ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setConfirmDeleteExport(null);
+                          void handleDeleteExport(item.path);
+                        }}
+                        className="rounded-md bg-rose-500 px-2 py-1 text-[10.5px] font-semibold text-white hover:bg-rose-600"
+                      >
+                        Borrar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteExport(null)}
+                        className="rounded-md border border-white/15 px-1.5 py-1 text-[10.5px] text-white/75 hover:bg-white/10"
+                      >
+                        No
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setConfirmDeleteExport(item.path)}
+                      className="flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg text-white/55 transition hover:bg-rose-500/18 hover:text-rose-200 active:bg-rose-500/22"
+                      aria-label={`Eliminar exportación ${item.name}`}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
@@ -533,15 +583,38 @@ export function SystemApp({
                     {u.kind.toUpperCase()} · {formatBytes(u.sizeBytes)}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => handleDeleteUpload(u.path)}
-                  className="flex h-9 w-9 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg text-white/55 transition hover:bg-rose-500/18 hover:text-rose-200 active:bg-rose-500/22"
-                  aria-label={`Eliminar ${u.name}`}
-                >
-                  <Trash2 size={14} />
-                </button>
+                {confirmDeleteUpload === u.path ? (
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setConfirmDeleteUpload(null);
+                        void handleDeleteUpload(u.path);
+                      }}
+                      className="rounded-md bg-rose-500 px-2 py-1 text-[10.5px] font-semibold text-white hover:bg-rose-600"
+                    >
+                      Borrar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteUpload(null)}
+                      className="rounded-md border border-white/15 px-1.5 py-1 text-[10.5px] text-white/75 hover:bg-white/10"
+                    >
+                      No
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setConfirmDeleteUpload(u.path)}
+                    className="flex h-9 w-9 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg text-white/55 transition hover:bg-rose-500/18 hover:text-rose-200 active:bg-rose-500/22"
+                    aria-label={`Eliminar ${u.name}`}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                )}
               </div>
             ))}
           </div>

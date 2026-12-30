@@ -12,17 +12,125 @@ const wavePending = new Map<string, Promise<number[]>>();
 const stripCache = new Map<string, string[]>();
 const stripPending = new Map<string, Promise<string[]>>();
 
+function getLru<T>(cache: Map<string, T>, key: string): T | undefined {
+  const val = cache.get(key);
+  if (val === undefined) return undefined;
+  // Promote key to MRU position
+  cache.delete(key);
+  cache.set(key, val);
+  return val;
+}
+
 function putBounded<T>(cache: Map<string, T>, key: string, value: T) {
-  if (cache.size >= MAX_CACHE_ENTRIES) {
+  if (cache.has(key)) cache.delete(key);
+  else if (cache.size >= MAX_CACHE_ENTRIES) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
   }
   cache.set(key, value);
 }
 
+/** Extracts waveform peaks locally in the browser from a `blob:` URL (no server round-trip). */
+async function extractLocalWaveform(blobUrl: string, bins = 200): Promise<number[]> {
+  try {
+    const resp = await fetch(blobUrl);
+    const buf = await resp.arrayBuffer();
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return [];
+    const ctx = new AudioCtx();
+    try {
+      const decoded = await ctx.decodeAudioData(buf);
+      const ch = decoded.getChannelData(0);
+      const len = ch.length;
+      if (len === 0) return [];
+      const out: number[] = new Array(bins);
+      const step = Math.max(1, Math.floor(len / bins));
+      let globalMax = 0.001;
+      for (let i = 0; i < bins; i++) {
+        const start = i * step;
+        const end = Math.min(len, start + step);
+        let peak = 0;
+        for (let j = start; j < end; j += Math.max(1, Math.floor(step / 64))) {
+          const v = Math.abs(ch[j]);
+          if (v > peak) peak = v;
+        }
+        if (peak > globalMax) globalMax = peak;
+        out[i] = peak;
+      }
+      return out.map((v) => Math.round((v / globalMax) * 100) / 100);
+    } finally {
+      await ctx.close().catch(() => {});
+    }
+  } catch {
+    return [];
+  }
+}
+
+/** Extracts a lightweight local filmstrip using `<video>` + `<canvas>` for `localOnly` clips. */
+async function extractLocalFilmstrip(blobUrl: string, duration: number, count = 8): Promise<string[]> {
+  if (typeof document === "undefined") return [];
+  return new Promise((resolve) => {
+    const vid = document.createElement("video");
+    vid.muted = true;
+    vid.playsInline = true;
+    vid.preload = "auto";
+    vid.src = blobUrl;
+    const frames: string[] = [];
+    const targetCount = Math.max(3, Math.min(12, count));
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      vid.src = "";
+      vid.load();
+      resolve(frames);
+    };
+    const timer = window.setTimeout(finish, 8000);
+    vid.onerror = () => {
+      window.clearTimeout(timer);
+      finish();
+    };
+    vid.onloadedmetadata = async () => {
+      try {
+        const dur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : duration;
+        const vw = Math.max(1, vid.videoWidth || 160);
+        const vh = Math.max(1, vid.videoHeight || 90);
+        const cw = 96;
+        const ch = Math.max(36, Math.round((cw * vh) / vw));
+        const canvas = document.createElement("canvas");
+        canvas.width = cw;
+        canvas.height = ch;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          window.clearTimeout(timer);
+          finish();
+          return;
+        }
+        for (let i = 0; i < targetCount; i++) {
+          const t = Math.min(Math.max(0, dur - 0.05), (i / Math.max(1, targetCount - 1)) * dur);
+          await new Promise<void>((res) => {
+            const onSeeked = () => {
+              vid.removeEventListener("seeked", onSeeked);
+              res();
+            };
+            vid.addEventListener("seeked", onSeeked, { once: true });
+            vid.currentTime = t;
+          });
+          ctx.drawImage(vid, 0, 0, cw, ch);
+          frames.push(canvas.toDataURL("image/jpeg", 0.55));
+        }
+      } catch {
+        // Ignore decode errors
+      }
+      window.clearTimeout(timer);
+      finish();
+    };
+  });
+}
+
 async function getCacheKey(src: string): Promise<string> {
   const now = Date.now();
-  const cached = mtimeCache.get(src);
+  const cached = getLru(mtimeCache, src);
   if (cached && now - cached.checkedAt < MTIME_TTL_MS) {
     return `${src}|${cached.mtime}`;
   }
@@ -33,7 +141,8 @@ async function getCacheKey(src: string): Promise<string> {
 
 async function loadWaveform(src: string): Promise<number[]> {
   const key = await getCacheKey(src);
-  if (waveCache.has(key)) return waveCache.get(key)!;
+  const hit = getLru(waveCache, key);
+  if (hit) return hit;
   if (wavePending.has(key)) return wavePending.get(key)!;
   const req = api
     .extractWaveform(src, 240)
@@ -53,7 +162,8 @@ async function loadWaveform(src: string): Promise<number[]> {
 async function loadFilmstrip(src: string, duration: number): Promise<string[]> {
   const desiredCount = Math.max(8, Math.min(36, Math.round(Math.max(4, duration) / 2.5)));
   const key = `${await getCacheKey(src)}|${desiredCount}`;
-  if (stripCache.has(key)) return stripCache.get(key)!;
+  const hit = getLru(stripCache, key);
+  if (hit) return hit;
   if (stripPending.has(key)) return stripPending.get(key)!;
   const req = api
     .extractFilmstrip(src, Math.max(0.5, duration), desiredCount)
@@ -94,11 +204,36 @@ export const FilmstripBackdrop = memo(function FilmstripBackdrop({
       setFrames(u ? [u] : []);
       return;
     }
-    if (!clip.src || clip.sourceDuration < 0.2 || localOnly) {
+    if (!clip.src || clip.sourceDuration < 0.2) {
       setFrames([]);
       return;
     }
     let alive = true;
+    if (localOnly) {
+      if (!localUrl) {
+        setFrames([]);
+        return;
+      }
+      const lKey = `local_strip|${clip.src}`;
+      const hit = getLru(stripCache, lKey);
+      if (hit) {
+        setFrames(hit);
+        return;
+      }
+      let req = stripPending.get(lKey);
+      if (!req) {
+        req = extractLocalFilmstrip(localUrl, clip.sourceDuration).then((urls) => {
+          stripPending.delete(lKey);
+          if (urls.length > 0) putBounded(stripCache, lKey, urls);
+          return urls;
+        });
+        stripPending.set(lKey, req);
+      }
+      void req.then((urls) => {
+        if (alive) setFrames(urls);
+      });
+      return () => { alive = false; };
+    }
     void loadFilmstrip(clip.src, clip.sourceDuration).then((urls) => {
       if (alive) setFrames(urls);
     });
@@ -147,26 +282,53 @@ export const WaveformBackdrop = memo(function WaveformBackdrop({
   widthPx,
   compact = false,
   localOnly = false,
+  localUrl,
 }: {
   clip: StudioClip;
   widthPx: number;
   compact?: boolean;
   localOnly?: boolean;
+  localUrl?: string;
 }) {
   const [peaks, setPeaks] = useState<number[]>([]);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
-    if (!clip.src || localOnly || (clip.kind === "video" && !clip.hasEmbeddedAudio)) {
+    if (!clip.src || (clip.kind === "video" && !clip.hasEmbeddedAudio)) {
       setPeaks([]);
       return;
     }
     let alive = true;
+    if (localOnly) {
+      if (!localUrl) {
+        setPeaks([]);
+        return;
+      }
+      const lKey = `local_wf|${clip.src}`;
+      const hit = getLru(waveCache, lKey);
+      if (hit) {
+        setPeaks(hit);
+        return;
+      }
+      let req = wavePending.get(lKey);
+      if (!req) {
+        req = extractLocalWaveform(localUrl, 200).then((data) => {
+          wavePending.delete(lKey);
+          if (data.length > 0) putBounded(waveCache, lKey, data);
+          return data;
+        });
+        wavePending.set(lKey, req);
+      }
+      void req.then((data) => {
+        if (alive) setPeaks(data);
+      });
+      return () => { alive = false; };
+    }
     void loadWaveform(clip.src).then((data) => {
       if (alive) setPeaks(data);
     });
     return () => { alive = false; };
-  }, [clip.src, clip.kind, clip.hasEmbeddedAudio, localOnly]);
+  }, [clip.src, clip.kind, clip.hasEmbeddedAudio, localOnly, localUrl]);
 
   useEffect(() => {
     const canvas = canvasRef.current;

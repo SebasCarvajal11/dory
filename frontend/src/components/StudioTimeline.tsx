@@ -996,7 +996,7 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
   const fitZoom = () => {
     const viewW = Math.max(320, (scrollRef.current?.clientWidth ?? 800) - 40);
     const dur = Math.max(4, getProjectDuration(clips) + 1);
-    setPxPerSec(Math.max(14, Math.min(200, Math.floor(viewW / dur))));
+    setPxPerSec(Math.max(2, Math.min(200, Math.floor(viewW / dur))));
   };
 
   const toggleAddMenu = () => {
@@ -1096,7 +1096,7 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
       const rect = scroller?.getBoundingClientRect();
       const anchorX = scroller && rect ? Math.max(0, e.clientX - rect.left) : 0;
       const prevPx = liveStateRef.current.pxPerSec;
-      const nextPx = Math.max(12, Math.min(220, prevPx + (e.deltaY < 0 ? 12 : -12)));
+      const nextPx = Math.max(2, Math.min(220, prevPx + (e.deltaY < 0 ? 12 : -12)));
       if (nextPx === prevPx) return;
       if (scroller) {
         const anchorTime = (scroller.scrollLeft + anchorX) / Math.max(1, prevPx);
@@ -1196,9 +1196,9 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
         onToggleVoiceover={props.onToggleVoiceover}
         onUndo={props.onUndo}
         onRedo={props.onRedo}
-        onZoomOut={() => setPxPerSec((z) => Math.max(12, z - 16))}
+        onZoomOut={() => setPxPerSec((z) => Math.max(2, z - (z <= 16 ? 4 : 16)))}
         onFitZoom={fitZoom}
-        onZoomIn={() => setPxPerSec((z) => Math.min(220, z + 16))}
+        onZoomIn={() => setPxPerSec((z) => Math.min(220, z + (z < 16 ? 4 : 16)))}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden bg-[var(--studio-bg)]">
@@ -1395,6 +1395,23 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
           onTouchStart={(e) => {
             userScrollPauseUntilRef.current = Date.now() + 1400;
             if (e.touches.length === 2) {
+              // Cancel any in-progress single-finger drag or scrub so pinch zooming never mutates clips
+              if (dragRef.current) {
+                const before = dragRef.current.beforeClips;
+                dragRef.current = null;
+                releaseTimelineCapture();
+                stopAutoScroll();
+                setFloatTip(null);
+                setSnapLine(null);
+                setHoverTrack(null);
+                liveStateRef.current.props.onUpdateClipsLive(before);
+              }
+              if (scrubbingRef.current) {
+                scrubbingRef.current = false;
+                releaseTimelineCapture();
+                stopAutoScroll();
+                setFloatTip(null);
+              }
               const dx = e.touches[0].clientX - e.touches[1].clientX;
               const dy = e.touches[0].clientY - e.touches[1].clientY;
               const scroller = scrollRef.current;
@@ -1414,7 +1431,7 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
               if (pinchRef.current.startDist > 12) {
                 const { startDist, startPx, anchorX, anchorSec } = pinchRef.current;
                 const ratio = dist / startDist;
-                const next = Math.max(12, Math.min(220, Math.round(startPx * ratio)));
+                const next = Math.max(2, Math.min(220, Math.round(startPx * ratio)));
                 if (next !== liveStateRef.current.pxPerSec) {
                   setPxPerSec(next);
                 }

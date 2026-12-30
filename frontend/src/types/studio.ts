@@ -149,6 +149,8 @@ export interface StudioClip {
   muted: boolean;
   hasEmbeddedAudio: boolean;
   isVoice?: boolean;
+  isSfx?: boolean;
+  audioRole?: "voice" | "music" | "sfx";
   linkedClipId?: string;
   scale: number;
   posX: number;

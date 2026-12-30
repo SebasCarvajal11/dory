@@ -784,7 +784,7 @@ export function rippleCutRanges(
       }
       const ce = c.timelineStart + c.duration;
       const isPrimaryOrLinked = c.trackId === primaryTrackId || linkedToPrimary.has(c.id);
-      const isSfxHit = c.kind === "audio" && c.name.startsWith("SFX ·");
+      const isSfxHit = c.kind === "audio" && (c.isSfx || c.audioRole === "sfx" || c.name.startsWith("SFX ·"));
       // When cutting on the primary video track (even if != "v1"), sync subtitles, text, voiceovers & overlays (T-5, T-8)
       const shouldCut =
         isPrimaryOrLinked ||

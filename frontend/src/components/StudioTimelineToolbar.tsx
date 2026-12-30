@@ -161,7 +161,13 @@ export function StudioTimelineToolbar(p: StudioTimelineToolbarProps) {
 
   return (
     <div className="h-[44px] md:h-[42px] shrink-0 px-2 md:px-2.5 flex items-center justify-between gap-1.5 md:gap-2 border-b border-[var(--studio-border)] bg-[var(--studio-panel)] relative z-20">
-      <div className="flex items-center gap-1 md:gap-0.5 min-w-0 overflow-x-auto no-scrollbar">
+      <div
+        className="flex items-center gap-1 md:gap-0.5 min-w-0 overflow-x-auto no-scrollbar pr-2"
+        style={{
+          WebkitMaskImage: "linear-gradient(to right, black calc(100% - 14px), transparent 100%)",
+          maskImage: "linear-gradient(to right, black calc(100% - 14px), transparent 100%)",
+        }}
+      >
         {p.isMobile && p.onOpenTracksSheet && (
           <button
             type="button"

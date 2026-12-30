@@ -885,10 +885,12 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                     <option value={6} className="bg-[#18181c]">6 palabras</option>
                   </select>
                 </div>
-                <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-[6px] bg-[var(--accent-soft)]/60 border border-[var(--accent-border)]/50 text-[10.5px] text-[var(--studio-text-secondary)]">
-                  <span>Motor IA</span>
-                  <span className="font-mono font-semibold text-[var(--accent-text)]">Large v3 Turbo</span>
-                </div>
+                {p.hasWhisper && (
+                  <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-[6px] bg-[var(--accent-soft)]/60 border border-[var(--accent-border)]/50 text-[10.5px] text-[var(--studio-text-secondary)]">
+                    <span>Motor IA</span>
+                    <span className="font-mono font-semibold text-[var(--accent-text)]">Large v3 Turbo</span>
+                  </div>
+                )}
                 {subMetaLabel && subClips.length > 0 && (
                   <div className="text-[10.5px] text-[var(--studio-text-muted)] px-0.5 truncate" title={subMetaLabel}>
                     {subMetaLabel}

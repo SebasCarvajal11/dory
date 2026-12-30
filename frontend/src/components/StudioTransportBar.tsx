@@ -97,7 +97,13 @@ export const StudioTransportBar = memo(function StudioTransportBar(p: StudioTran
   }, [aspectOpen]);
 
   return (
-    <div className="no-scrollbar mt-1.5 md:mt-2.5 w-full max-w-[780px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-[10px] border border-[var(--studio-border)] bg-[var(--studio-panel)] flex flex-nowrap items-center justify-between gap-x-1.5 md:gap-x-2 overflow-x-auto min-w-0">
+    <div
+      className="no-scrollbar mt-1.5 md:mt-2.5 w-full max-w-[780px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-[10px] border border-[var(--studio-border)] bg-[var(--studio-panel)] flex flex-nowrap items-center justify-between gap-x-1.5 md:gap-x-2 overflow-x-auto min-w-0"
+      style={{
+        WebkitMaskImage: "linear-gradient(to right, black calc(100% - 12px), transparent 100%)",
+        maskImage: "linear-gradient(to right, black calc(100% - 12px), transparent 100%)",
+      }}
+    >
       <div className="flex items-center gap-0.5 md:gap-1 shrink-0">
         <button
           type="button"

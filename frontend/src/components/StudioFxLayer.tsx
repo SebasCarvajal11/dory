@@ -45,6 +45,7 @@ export function StudioFxCanvas({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const maskVidRef = useRef<HTMLVideoElement>(null);
   const rendererRef = useRef<StudioWebglRenderer | null>(null);
+  const canvasCssSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
   const isVideoMask = clip.kind === "video" && Boolean(clip.bgMaskPath);
@@ -88,7 +89,14 @@ export function StudioFxCanvas({
     };
     el.addEventListener("webglcontextlost", onLost);
     el.addEventListener("webglcontextrestored", onRestored);
+    const updateCssSize = () => {
+      canvasCssSizeRef.current = { w: el.clientWidth, h: el.clientHeight };
+    };
+    updateCssSize();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateCssSize) : null;
+    ro?.observe(el);
     return () => {
+      ro?.disconnect();
       el.removeEventListener("webglcontextlost", onLost);
       el.removeEventListener("webglcontextrestored", onRestored);
       rendererRef.current?.dispose();
@@ -194,11 +202,13 @@ export function StudioFxCanvas({
           const nw = src instanceof HTMLVideoElement ? src.videoWidth : src.naturalWidth;
           const nh = src instanceof HTMLVideoElement ? src.videoHeight : src.naturalHeight;
           const qScale = cur.project.previewQuality === "quarter" ? 0.35 : cur.project.previewQuality === "half" ? 0.6 : 1;
-          const cap = cur.project.previewQuality === "quarter" ? 420 : cur.project.previewQuality === "half" ? 640 : 960;
+          const cap = cur.project.previewQuality === "quarter" ? 420 : cur.project.previewQuality === "half" ? 720 : 1920;
           const dpr = Math.min(2, window.devicePixelRatio || 1);
           const safeAspect = Math.max(0.05, cur.aspect || nw / Math.max(1, nh));
-          let rawW = Math.max(64, canvas.clientWidth * dpr * qScale);
-          let rawH = cur.fitMode === "none" ? rawW / safeAspect : Math.max(64, canvas.clientHeight * dpr * qScale);
+          const cssW = canvasCssSizeRef.current.w || canvas.clientWidth;
+          const cssH = canvasCssSizeRef.current.h || canvas.clientHeight;
+          let rawW = Math.max(64, cssW * dpr * qScale);
+          let rawH = cur.fitMode === "none" ? rawW / safeAspect : Math.max(64, cssH * dpr * qScale);
           const maxDim = Math.max(rawW, rawH);
           if (maxDim > cap) {
             const k = cap / maxDim;
@@ -269,11 +279,46 @@ export function StudioFxCanvas({
     };
   }, [playing, isVideoMask, mediaRef]);
 
-  // Only invalidate draw cache when visual properties actually change — NOT on every playhead tick!
+  // Only invalidate draw cache when visual/color/geometry properties actually change —
+  // NOT on playhead ticks or unrelated project edits (name, subtitles, chapters).
   useEffect(() => {
     lastDrawKeyRef.current = "";
     drawFrameRef.current();
-  }, [playing, clip, project, compareOriginal, lutAsset, cropMode, aspect, fitMode]);
+  }, [
+    playing,
+    clip.id,
+    clip.src,
+    clip.cropX,
+    clip.cropY,
+    clip.cropW,
+    clip.cropH,
+    clip.flipH,
+    clip.rotation,
+    clip.mask,
+    clip.chromaEnabled,
+    clip.chromaColor,
+    clip.chromaSimilarity,
+    clip.chromaBlend,
+    clip.bgMaskPath,
+    clip.colorAdjust,
+    project.previewQuality,
+    project.filterPreset,
+    project.brightness,
+    project.contrast,
+    project.saturation,
+    project.temperature,
+    project.tint,
+    project.sharpness,
+    project.shadows,
+    project.highlights,
+    project.vignette,
+    project.lutPath,
+    compareOriginal,
+    lutAsset,
+    cropMode,
+    aspect,
+    fitMode,
+  ]);
 
   const canvasStyle: React.CSSProperties | undefined =
     fitMode === "none" ? { aspectRatio: String(Math.max(0.05, aspect)) } : undefined;

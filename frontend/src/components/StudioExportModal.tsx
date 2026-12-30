@@ -41,6 +41,8 @@ interface StudioExportModalProps {
   canExportAudio?: boolean;
   hasVideo: boolean;
   hasSubs: boolean;
+  missingCount?: number;
+  localOnlyCount?: number;
   busy?: string | null;
   onClose: () => void;
   onUpdateProject: (patch: Partial<StudioProject>) => void;
@@ -339,6 +341,28 @@ export function StudioExportModal(p: StudioExportModalProps) {
       </div>
 
       <div className="p-4 sm:p-5 flex flex-col gap-3.5 overflow-y-auto studio-scroll">
+        {(p.missingCount ?? 0) > 0 && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-[9px] border border-rose-500/40 bg-rose-500/12 px-3 py-2 text-[11.5px] text-rose-100"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+            <span>
+              Hay <strong>{p.missingCount}</strong> clip(s) sin archivo disponible. Reconéctalos o elimínalos antes de exportar para evitar errores.
+            </span>
+          </div>
+        )}
+        {(p.localOnlyCount ?? 0) > 0 && (p.missingCount ?? 0) === 0 && (
+          <div
+            role="status"
+            className="flex items-start gap-2 rounded-[9px] border border-sky-400/35 bg-sky-500/12 px-3 py-2 text-[11.5px] text-sky-100"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-300" />
+            <span>
+              Hay <strong>{p.localOnlyCount}</strong> clip(s) guardados solo en este dispositivo. Se subirán automáticamente al exportar.
+            </span>
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Formato de exportación">
           {FORMAT_CARDS.map((f) => {
             const Icon = f.icon;

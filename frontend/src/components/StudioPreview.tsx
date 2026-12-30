@@ -73,10 +73,70 @@ function putBoundedRevAudio(key: string, url: string) {
   reversedAudioCache.set(key, url);
 }
 
-function useReversedAudioSrc(clip: StudioClip, enabled: boolean, isLocalOnly = false): string | null {
+const SUPPORTS_CTX_FILTER = (() => {
+  if (typeof document === "undefined") return false;
+  try {
+    const c = document.createElement("canvas");
+    const ctx = c.getContext("2d");
+    return Boolean(ctx && "filter" in ctx);
+  } catch {
+    return false;
+  }
+})();
+
+let blurScratchCanvas: HTMLCanvasElement | null = null;
+function drawBlurredBackdrop(
+  ctx: CanvasRenderingContext2D,
+  canvas: HTMLCanvasElement,
+  vid: HTMLVideoElement,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number,
+  blurFilter?: string
+) {
+  ctx.save();
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (SUPPORTS_CTX_FILTER && blurFilter && blurFilter !== "none") {
+    ctx.filter = blurFilter;
+    ctx.drawImage(vid, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+  } else {
+    // Fallback for iOS/Safari where ctx.filter is ignored or unavailable:
+    // multi-stage downscale -> upscale creates a smooth soft blur with zero dependencies.
+    if (!blurScratchCanvas) blurScratchCanvas = document.createElement("canvas");
+    const tw = Math.max(16, Math.min(48, Math.round(canvas.width / 8)));
+    const th = Math.max(16, Math.min(48, Math.round(canvas.height / 8)));
+    if (blurScratchCanvas.width !== tw || blurScratchCanvas.height !== th) {
+      blurScratchCanvas.width = tw;
+      blurScratchCanvas.height = th;
+    }
+    const sctx = blurScratchCanvas.getContext("2d");
+    if (sctx) {
+      sctx.imageSmoothingEnabled = true;
+      sctx.drawImage(vid, sx, sy, sw, sh, 0, 0, tw, th);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(blurScratchCanvas, 0, 0, tw, th, 0, 0, canvas.width, canvas.height);
+    } else {
+      ctx.drawImage(vid, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+    }
+  }
+  ctx.restore();
+}
+
+function useReversedAudioSrc(
+  clip: StudioClip,
+  enabled: boolean,
+  isLocalOnly = false,
+  localUrlMap?: Record<string, string>
+): string | null {
   const key = `${clip.src}|${clip.sourceStart.toFixed(2)}|${(clip.duration * clip.speed).toFixed(2)}`;
   const [revSrc, setRevSrc] = useState<string | null>(() => reversedAudioCache.get(key) ?? null);
   useEffect(() => {
+    const revLocalHit = localUrlMap?.[`rev:${key}`];
+    if (revLocalHit) {
+      setRevSrc(revLocalHit);
+      return;
+    }
     if (!enabled || isLocalOnly || !clip.src || clip.duration * clip.speed > 45.05) {
       setRevSrc(null);
       return;
@@ -90,7 +150,7 @@ function useReversedAudioSrc(clip: StudioClip, enabled: boolean, isLocalOnly = f
         .extractReversedAudio(clip.src, clip.sourceStart, clip.duration * clip.speed)
         .then((p) => {
           reversedAudioPending.delete(key);
-          const u = convertFileSrc(p);
+          const u = localUrlMap?.[p] || convertFileSrc(p);
           if (u) putBoundedRevAudio(key, u);
           return u || null;
         })
@@ -102,7 +162,7 @@ function useReversedAudioSrc(clip: StudioClip, enabled: boolean, isLocalOnly = f
     }
     void req.then((u) => { if (alive) setRevSrc(u); });
     return () => { alive = false; };
-  }, [enabled, isLocalOnly, key, clip.src, clip.sourceStart, clip.duration, clip.speed]);
+  }, [enabled, isLocalOnly, key, clip.src, clip.sourceStart, clip.duration, clip.speed, localUrlMap]);
   return revSrc;
 }
 
@@ -528,11 +588,7 @@ function SyncedVideo({
       const sy = Math.max(0, Math.min(vh - 1, Math.round(vh * (clip.cropY || 0))));
       const sw = Math.max(1, Math.min(vw - sx, Math.round(vw * (clip.cropW || 1))));
       const sh = Math.max(1, Math.min(vh - sy, Math.round(vh * (clip.cropH || 1))));
-      ctx.save();
-      ctx.filter = blurFilter && blurFilter !== "none" ? blurFilter : "none";
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(vid, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-      ctx.restore();
+      drawBlurredBackdrop(ctx, canvas, vid, sx, sy, sw, sh, blurFilter);
     };
     const draw = () => {
       if (!vid.paused) paint(false);
@@ -566,11 +622,7 @@ function SyncedVideo({
       const sy = Math.max(0, Math.min(vh - 1, Math.round(vh * (clip.cropY || 0))));
       const sw = Math.max(1, Math.min(vw - sx, Math.round(vw * (clip.cropW || 1))));
       const sh = Math.max(1, Math.min(vh - sy, Math.round(vh * (clip.cropH || 1))));
-      ctx.save();
-      ctx.filter = blurFilter && blurFilter !== "none" ? blurFilter : "none";
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(vid, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-      ctx.restore();
+      drawBlurredBackdrop(ctx, canvas, vid, sx, sy, sw, sh, blurFilter);
     }
   }, [blurCanvasRef, blurFilter, playing, target, clip.cropX, clip.cropY, clip.cropW, clip.cropH]);
 
@@ -1912,7 +1964,7 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
       })}
 
       {activeAudios.map((a) => {
-        const isSfx = a.name.startsWith("SFX ·");
+        const isSfx = Boolean(a.isSfx || a.audioRole === "sfx" || a.name.startsWith("SFX ·"));
         if (l.missingPaths?.has(a.src)) return null;
         return (
           <SyncedAudio

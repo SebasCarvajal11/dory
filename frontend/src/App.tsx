@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { DORY_WALLPAPERS, type WallpaperId } from "./components/desktop/apps";
 import { SystemApp } from "./components/apps/SystemApp";
@@ -11,15 +11,27 @@ import {
 } from "./components/home/DoryHomeHub";
 import { Dialog } from "./components/ui/Dialog";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
-import { EditorStudioWindow, type StudioLaunchIntent } from "./views/EditorStudioWindow";
-import { api, setUploadStatusHandler, type SessionInfo } from "./lib/api";
+import type { StudioLaunchIntent } from "./views/EditorStudioWindow";
 import {
+  abortActiveUpload,
+  api,
+  downloadProjectJson,
+  setUploadStatusHandler,
+  type SessionInfo,
+  type UploadProgressState,
+} from "./lib/api";
+import {
+  clearLocalAutosave,
   hasAutosavedDraft,
   loadAutosavedProject,
   loadSavedProjectPath,
 } from "./lib/studioPersistence";
 import { getProjectDuration } from "./types/studio";
 import { registerHostWindowActions } from "./lib/tauriWindow";
+
+const EditorStudioWindow = lazy(() =>
+  import("./views/EditorStudioWindow").then((m) => ({ default: m.EditorStudioWindow }))
+);
 
 const WALLPAPER_KEY = "dory-wallpaper";
 
@@ -51,10 +63,10 @@ export function App() {
   const [recents, setRecents] = useState<RecentProjectItem[]>([]);
   const [exportsCount, setExportsCount] = useState(0);
   const [draft, setDraft] = useState<DraftSummary | null>(null);
-  const [uploadBanner, setUploadBanner] = useState<string | null>(null);
+  const [uploadState, setUploadState] = useState<UploadProgressState | null>(null);
 
   useEffect(() => {
-    setUploadStatusHandler(setUploadBanner);
+    setUploadStatusHandler(setUploadState);
     return () => setUploadStatusHandler(null);
   }, []);
 
@@ -93,7 +105,6 @@ export function App() {
     return () => window.clearInterval(id);
   }, [refreshHubData]);
 
-  // Refresh live session quota, recents, draft, and exports whenever returning to hub
   useEffect(() => {
     if (view === "hub" && !exportsOpen && !settingsOpen) {
       void refreshHubData();
@@ -118,7 +129,36 @@ export function App() {
     setView("studio");
   }, []);
 
-  // Wire Dory Studio's close/back action directly back to the hub
+  const handleDownloadDraft = useCallback(() => {
+    if (!hasAutosavedDraft()) return;
+    const proj = loadAutosavedProject();
+    downloadProjectJson(JSON.stringify(proj, null, 2), proj.name);
+  }, []);
+
+  const handleDeleteDraft = useCallback(() => {
+    clearLocalAutosave();
+    void api.clearStudioAutosave().catch(() => {});
+    setDraft(null);
+  }, []);
+
+  const handleDownloadRecent = useCallback(async (item: RecentProjectItem) => {
+    try {
+      const json = await api.openStudioProjectPath(item.path);
+      downloadProjectJson(json, item.name);
+    } catch {
+      // Ignore network failure silently on hub
+    }
+  }, []);
+
+  const handleDeleteRecent = useCallback(async (item: RecentProjectItem) => {
+    try {
+      await api.deleteStudioProject(item.path);
+      setRecents((prev) => prev.filter((r) => r.path !== item.path));
+    } catch {
+      // Ignore
+    }
+  }, []);
+
   useEffect(() => {
     registerHostWindowActions({
       minimize: returnToHub,
@@ -141,11 +181,24 @@ export function App() {
           onLaunchStudio={launchStudio}
           onOpenExports={() => setExportsOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
+          onDownloadDraft={handleDownloadDraft}
+          onDeleteDraft={handleDeleteDraft}
+          onDownloadRecent={(it) => void handleDownloadRecent(it)}
+          onDeleteRecent={(it) => void handleDeleteRecent(it)}
         />
       ) : (
         <div className="h-[100dvh] w-screen overflow-hidden">
           <ErrorBoundary scope="Dory Studio">
-            <EditorStudioWindow launchIntent={launchIntent} hideWindowControls />
+            <Suspense
+              fallback={
+                <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[var(--studio-bg)] text-[var(--studio-text-secondary)]">
+                  <div className="h-7 w-7 animate-spin rounded-full border-2 border-[var(--studio-border-strong)] border-t-[var(--accent)]" />
+                  <span className="text-[12.5px] font-medium">Cargando Dory Studio…</span>
+                </div>
+              }
+            >
+              <EditorStudioWindow launchIntent={launchIntent} hideWindowControls />
+            </Suspense>
           </ErrorBoundary>
         </div>
       )}
@@ -182,14 +235,35 @@ export function App() {
         </div>
       </Dialog>
 
-      {/* Upload progress pill */}
-      {uploadBanner && (
+      {/* Real upload progress pill with Cancel button */}
+      {uploadState && (
         <div
-          className="dory-window fixed bottom-20 left-1/2 z-[1050] flex max-w-[calc(100vw-32px)] -translate-x-1/2 items-center gap-2 rounded-xl px-3.5 py-2 text-[12px] font-medium text-white"
+          role="status"
+          aria-live="polite"
+          className="dory-window fixed bottom-20 left-1/2 z-[1050] flex w-[min(360px,calc(100vw-24px))] -translate-x-1/2 flex-col gap-1.5 rounded-xl border border-white/15 px-3.5 py-2.5 text-[12px] font-medium text-white shadow-xl"
           style={{ marginBottom: "env(safe-area-inset-bottom, 0px)" }}
         >
-          <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-sky-400" />
-          <span className="truncate">{uploadBanner}</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-sky-400" />
+              <span className="truncate">{uploadState.label}</span>
+            </div>
+            {uploadState.canCancel && (
+              <button
+                type="button"
+                onClick={abortActiveUpload}
+                className="shrink-0 cursor-pointer rounded-md border border-white/20 bg-white/10 px-2 py-0.5 text-[11px] font-medium text-white/90 hover:bg-rose-500/80 hover:border-rose-400/60 transition-colors"
+              >
+                Cancelar
+              </button>
+            )}
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+            <div
+              className="h-full rounded-full bg-sky-400 transition-[width] duration-150"
+              style={{ width: `${Math.max(2, Math.min(100, uploadState.percent))}%` }}
+            />
+          </div>
         </div>
       )}
     </div>

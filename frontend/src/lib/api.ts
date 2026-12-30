@@ -84,11 +84,16 @@ export interface SessionInfo {
   sessionId: string;
   usedBytes: number;
   maxSessionBytes: number;
-  globalUsedBytes: number;
-  maxGlobalBytes: number;
   freeDiskBytes: number | null;
   maxUploadBytes: number;
   ttlDays: number;
+}
+
+export interface UploadProgressState {
+  label: string;
+  percent: number;
+  fileName: string;
+  canCancel: boolean;
 }
 
 export interface ExportListItem {
@@ -99,9 +104,54 @@ export interface ExportListItem {
   modifiedAt: number;
 }
 
-let pendingUploadHandler: ((msg: string | null) => void) | null = null;
-export function setUploadStatusHandler(fn: ((msg: string | null) => void) | null) {
+let pendingUploadHandler: ((state: UploadProgressState | null) => void) | null = null;
+let activeUploadCancel: (() => void) | null = null;
+
+export function setUploadStatusHandler(fn: ((state: UploadProgressState | null) => void) | null) {
   pendingUploadHandler = fn;
+}
+
+export function abortActiveUpload() {
+  activeUploadCancel?.();
+  activeUploadCancel = null;
+}
+
+/** Triggers a direct browser download of a `.dory.json` project file (works completely offline). */
+export function downloadProjectJson(projectJson: string, name?: string | null) {
+  const safeStem = (name || "Proyecto_Dory")
+    .replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ._ -]+/g, "_")
+    .trim()
+    .slice(0, 64) || "Proyecto_Dory";
+  const blob = new Blob([projectJson], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${safeStem}.dory.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+const PRECHECK_HEAD_BYTES = 2 * 1024 * 1024;
+const CHUNK_UPLOAD_THRESHOLD_BYTES = 25 * 1024 * 1024;
+const CHUNK_SIZE_BYTES = 8 * 1024 * 1024;
+
+async function computeHeadSha256(file: Blob): Promise<string | null> {
+  try {
+    if (typeof crypto === "undefined" || !crypto.subtle) return null;
+    const head = file.slice(0, PRECHECK_HEAD_BYTES);
+    const buf = await head.arrayBuffer();
+    const digest = await crypto.subtle.digest("SHA-256", buf);
+    const bytes = new Uint8Array(digest);
+    let hex = "";
+    for (let i = 0; i < bytes.length; i++) {
+      hex += bytes[i].toString(16).padStart(2, "0");
+    }
+    return hex;
+  } catch {
+    return null;
+  }
 }
 
 const syncInFlightByPath = new Map<string, Promise<UploadedMediaItem>>();
@@ -209,42 +259,137 @@ export async function syncLocalMediaPathsToServer(
   return { missingOnBoth, failedUploads, pathMap, uploadedCount };
 }
 
-export async function uploadFileToServer(file: File): Promise<UploadedMediaItem> {
-  pendingUploadHandler?.(`Subiendo ${file.name}… 0%`);
-  try {
-    const res = await new Promise<UploadedMediaItem>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      const form = new FormData();
-      form.append("file", file, file.name);
-      xhr.open("POST", `${getApiBase()}/api/media/upload`);
-      xhr.withCredentials = true;
-      xhr.upload.onprogress = (ev) => {
-        if (ev.lengthComputable && ev.total > 0) {
-          const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
-          pendingUploadHandler?.(`Subiendo ${file.name}… ${pct}%`);
-        }
-      };
-      xhr.onload = () => {
-        if (xhr.status >= 200 && xhr.status < 300) {
-          try {
-            resolve(JSON.parse(xhr.responseText) as UploadedMediaItem);
-          } catch {
-            reject(new Error("Respuesta inválida del servidor al subir el archivo."));
-          }
-        } else {
-          reject(new Error(xhr.responseText || `Error HTTP ${xhr.status}`));
-        }
-      };
-      xhr.onerror = () => reject(new Error("Error de red al subir el archivo."));
-      xhr.onabort = () => reject(new Error("Subida cancelada."));
-      xhr.send(form);
+async function uploadFileChunked(file: File, onCancelReady: (fn: () => void) => void): Promise<UploadedMediaItem> {
+  const totalChunks = Math.ceil(file.size / CHUNK_SIZE_BYTES);
+  const uploadId = `u_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  const ctrl = new AbortController();
+  onCancelReady(() => ctrl.abort());
+  for (let i = 0; i < totalChunks; i++) {
+    if (ctrl.signal.aborted) throw new Error("Subida cancelada.");
+    const start = i * CHUNK_SIZE_BYTES;
+    const end = Math.min(file.size, start + CHUNK_SIZE_BYTES);
+    const chunk = file.slice(start, end);
+    const pct = Math.min(98, Math.round((i / totalChunks) * 100));
+    pendingUploadHandler?.({
+      label: `Subiendo ${file.name} (${i + 1}/${totalChunks})… ${pct}%`,
+      percent: pct,
+      fileName: file.name,
+      canCancel: true,
     });
+    const resp = await fetch(`${getApiBase()}/api/media/upload/chunk`, {
+      method: "POST",
+      credentials: "same-origin",
+      signal: ctrl.signal,
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "X-Upload-Id": uploadId,
+        "X-Chunk-Index": String(i),
+        "X-Chunk-Total": String(totalChunks),
+      },
+      body: chunk,
+    });
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => "");
+      throw new Error(text || `Error HTTP ${resp.status}`);
+    }
+  }
+  pendingUploadHandler?.({
+    label: `Verificando ${file.name}…`,
+    percent: 99,
+    fileName: file.name,
+    canCancel: false,
+  });
+  return reqJson<UploadedMediaItem>("/api/media/upload/complete", {
+    method: "POST",
+    body: JSON.stringify({
+      uploadId,
+      fileName: file.name,
+      totalChunks,
+    }),
+  });
+}
+
+export async function uploadFileToServer(file: File): Promise<UploadedMediaItem> {
+  // Pre-check duplicates BEFORE transferring large videos/audios over the network
+  if (file.size > 0) {
+    const headSha256 = await computeHeadSha256(file);
+    if (headSha256) {
+      try {
+        const pre = await reqJson<{ exists: boolean; existing?: UploadedMediaItem }>(
+          "/api/media/precheck",
+          {
+            method: "POST",
+            body: JSON.stringify({ name: file.name, sizeBytes: file.size, headSha256 }),
+          }
+        );
+        if (pre.exists && pre.existing) {
+          return {
+            ...pre.existing,
+            originalName: pre.existing.originalName || file.name,
+            sizeBytes: pre.existing.sizeBytes || file.size,
+            deduplicated: true,
+          };
+        }
+      } catch {
+        // Non-fatal: proceed with standard upload
+      }
+    }
+  }
+
+  pendingUploadHandler?.({
+    label: `Subiendo ${file.name}… 0%`,
+    percent: 0,
+    fileName: file.name,
+    canCancel: true,
+  });
+  try {
+    let res: UploadedMediaItem;
+    if (file.size >= CHUNK_UPLOAD_THRESHOLD_BYTES) {
+      res = await uploadFileChunked(file, (cancelFn) => {
+        activeUploadCancel = cancelFn;
+      });
+    } else {
+      res = await new Promise<UploadedMediaItem>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        activeUploadCancel = () => xhr.abort();
+        const form = new FormData();
+        form.append("file", file, file.name);
+        xhr.open("POST", `${getApiBase()}/api/media/upload`);
+        xhr.withCredentials = true;
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+            pendingUploadHandler?.({
+              label: `Subiendo ${file.name}… ${pct}%`,
+              percent: pct,
+              fileName: file.name,
+              canCancel: true,
+            });
+          }
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            try {
+              resolve(JSON.parse(xhr.responseText) as UploadedMediaItem);
+            } catch {
+              reject(new Error("Respuesta inválida del servidor al subir el archivo."));
+            }
+          } else {
+            reject(new Error(xhr.responseText || `Error HTTP ${xhr.status}`));
+          }
+        };
+        xhr.onerror = () => reject(new Error("Error de red al subir el archivo."));
+        xhr.onabort = () => reject(new Error("Subida cancelada."));
+        xhr.send(form);
+      });
+    }
     return {
       ...res,
       originalName: res.originalName || file.name,
       sizeBytes: res.sizeBytes || file.size,
     };
   } finally {
+    activeUploadCancel = null;
     pendingUploadHandler?.(null);
   }
 }
@@ -528,6 +673,16 @@ export const api = {
         body: JSON.stringify({ path, name }),
       }
     ),
+  deleteStudioProject: (path: string) =>
+    reqJson<{ ok: boolean }>("/api/studio/projects/delete", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  cleanupBgMasks: (keepPaths: string[]) =>
+    reqJson<{ removed: number }>("/api/studio/bg/cleanup", {
+      method: "POST",
+      body: JSON.stringify({ keepPaths }),
+    }),
   checkFilesExist: (paths: string[]) =>
     reqJson<string[]>("/api/media/exists", {
       method: "POST",
