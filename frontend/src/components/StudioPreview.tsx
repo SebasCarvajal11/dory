@@ -234,6 +234,7 @@ function SyncedVideo({
   playingRef.current = playing;
   const clipSyncPendingRef = useRef(false);
   const lastPausedBlurKeyRef = useRef("");
+  const prevMissingRef = useRef(isMissing);
   const [webglFailed, setWebglFailed] = useState(false);
   const [mediaError, setMediaError] = useState(false);
   const [proxyFailed, setProxyFailed] = useState(false);
@@ -268,12 +269,20 @@ function SyncedVideo({
   }, [clip.id, clip.src]);
   useEffect(() => {
     setProxyFailed(false);
-  }, [clip.src, proxySrc]);
+  }, [clip.src, proxySrc, isMissing]);
   useEffect(() => {
+    const becameAvailable = prevMissingRef.current && !isMissing;
+    prevMissingRef.current = isMissing;
+    const hadError = mediaError;
     setMediaError(false);
     playCooldownUntilRef.current = 0;
     lastPausedBlurKeyRef.current = "";
-  }, [videoSrc]);
+    const el = ref.current;
+    if (el && !isMissing && videoSrc && (becameAvailable || hadError)) {
+      el.load();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoSrc, isMissing]);
   // Reset seek cooldown on clip cut or play state toggle so jump cuts seek immediately
   useEffect(() => {
     lastSeekAtRef.current = 0;
@@ -536,11 +545,12 @@ function SyncedVideo({
     <>
       <video
         ref={ref}
-        src={videoSrc}
+        src={isMissing ? undefined : videoSrc}
         crossOrigin="anonymous"
         playsInline
         preload="auto"
         onError={() => {
+          if (isMissing) return;
           if (useProxy && proxySrc) {
             setProxyFailed(true);
             onProxyError?.(clip.src, proxySrc);
@@ -553,7 +563,7 @@ function SyncedVideo({
       />
       {(mediaError || isMissing) && (
         <div
-          className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#1a0d0f]/92 px-3 text-center"
+          className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#1a0d0f]/92 p-2.5 text-center overflow-hidden"
           onPointerDown={(e) => e.stopPropagation()}
         >
           <AlertTriangle className="w-5 h-5 text-[#ff8585] shrink-0" />
@@ -637,7 +647,7 @@ function SyncedImage({
     setWebglFailed(false);
     setMaskBroken(false);
     setImgError(false);
-  }, [clip.id, clip.src]);
+  }, [clip.id, clip.src, isMissing]);
   const glActive = useWebgl && !webglFailed;
   const src = convertFileSrc((!compareOriginal && !cropMode && !maskBroken && clip.bgMaskPath) || clip.src) || undefined;
   const showMissing = isMissing || imgError || !src;
@@ -663,7 +673,7 @@ function SyncedImage({
       )}
       {showMissing && (
         <div
-          className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#1a0d0f]/92 px-3 text-center"
+          className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#1a0d0f]/92 p-2.5 text-center overflow-hidden"
           onPointerDown={(e) => e.stopPropagation()}
         >
           <AlertTriangle className="w-5 h-5 text-[#ff8585] shrink-0" />
@@ -1250,7 +1260,7 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
         const blurOpacity = anim.opacity * tr.opacity;
         return (
           <>
-            {showBlurBackdrop && baseClip.kind === "image" && convertFileSrc(baseClip.src) && (
+            {showBlurBackdrop && baseClip.kind === "image" && !l.missingPaths?.has(baseClip.src) && convertFileSrc(baseClip.src) && (
               <img
                 src={convertFileSrc(baseClip.src)}
                 alt=""

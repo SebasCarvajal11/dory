@@ -1655,10 +1655,11 @@ export function EditorStudioWindow({
 
   const addMedia = async (kind: "video" | "overlay" | "image" | "audio" | "text") => {
     const targetTrack = resolveTrackId(projectRef.current, kind);
-    if (projectRef.current.tracks.find((t) => t.id === targetTrack)?.locked) {
-      return notify("Desbloquea la pista destino antes de añadir clips.", "error");
-    }
+    const targetLocked = Boolean(projectRef.current.tracks.find((t) => t.id === targetTrack)?.locked);
     if (kind === "text") {
+      if (targetLocked) {
+        return notify("Desbloquea la pista destino antes de añadir clips.", "error");
+      }
       const clip: StudioClip = {
         id: makeClipId("txt"), trackId: targetTrack, kind: "text", name: "Texto", src: "",
         text: "Nuevo título", timelineStart: Number(getPlayhead().toFixed(2)), duration: 3,
@@ -1681,6 +1682,9 @@ export function EditorStudioWindow({
           setPendingUploadRelink({ file, kind, match });
           return;
         }
+      }
+      if (targetLocked) {
+        return notify("Desbloquea la pista destino antes de añadir clips.", "error");
       }
       const uploaded = await uploadFileToServer(file);
       await importMediaPath(uploaded.path, {
@@ -3577,60 +3581,81 @@ export function EditorStudioWindow({
     item: UploadedMediaItem,
     kind: RelinkAssetKind
   ) => {
-    if (kind === "lut") {
-      const updated = {
-        ...projectRef.current,
-        lutPath: projectRef.current.lutPath === oldSrc ? item.path : projectRef.current.lutPath,
-      };
-      commitFn(() => updated);
-      await verifyMediaPaths(updated);
-      notify(`LUT reconectado: ${item.originalName || item.name}`);
-      return;
-    }
-    const info = kind === "image"
-      ? await api.probeVideoInfo(item.path).catch(() => null)
-      : await api.probeVideoInfo(item.path);
-    const dur = kind === "image"
-      ? 4
-      : Math.max(0.5, Number(((info?.durationSeconds ?? 0) > 0.1 ? info!.durationSeconds : 5).toFixed(2)));
-    const origName = item.originalName || info?.name || fileBaseName(item.path);
-    const sizeBytes = item.sizeBytes || info?.sizeBytes || undefined;
-    const nextAsset = {
-      src: item.path,
-      name: info?.name || item.name || fileBaseName(item.path),
-      kind,
-      duration: dur,
-      width: info?.width || undefined,
-      height: info?.height || undefined,
-      fps: info?.fps || undefined,
-      videoBitrateKbps: info?.videoBitrateKbps ?? undefined,
-      audioBitrateKbps: info?.audioBitrateKbps ?? undefined,
-      sampleRate: info?.audioSampleRate ?? undefined,
-      channels: info?.audioChannels ?? undefined,
-      videoCodec: info?.videoCodec ?? undefined,
-      audioCodec: info?.audioCodec ?? undefined,
-      pixFmt: info?.pixFmt ?? undefined,
-      colorSpace: info?.colorSpace ?? undefined,
-      colorPrimaries: info?.colorPrimaries ?? undefined,
-      colorTransfer: info?.colorTransfer ?? undefined,
-      colorRange: info?.colorRange ?? undefined,
-      hasAudio: kind === "video" ? Boolean(info?.hasAudio) : false,
-      fingerprint: {
-        originalName: origName,
-        sizeBytes,
-        durationSec: kind !== "image" ? dur : undefined,
+    try {
+      if (kind === "lut") {
+        const updated = {
+          ...projectRef.current,
+          lutPath: projectRef.current.lutPath === oldSrc ? item.path : projectRef.current.lutPath,
+        };
+        commitFn(() => updated);
+        await verifyMediaPaths(updated);
+        notify(`LUT reconectado: ${item.originalName || item.name}`);
+        return;
+      }
+      const info = kind === "image"
+        ? await api.probeVideoInfo(item.path).catch(() => null)
+        : await api.probeVideoInfo(item.path);
+      const dur = kind === "image"
+        ? 4
+        : Math.max(0.5, Number(((info?.durationSeconds ?? 0) > 0.1 ? info!.durationSeconds : 5).toFixed(2)));
+      const origName = item.originalName || info?.name || fileBaseName(item.path);
+      const sizeBytes = item.sizeBytes || info?.sizeBytes || undefined;
+      const nextAsset = {
+        src: item.path,
+        name: info?.name || item.name || fileBaseName(item.path),
+        kind,
+        duration: dur,
         width: info?.width || undefined,
         height: info?.height || undefined,
-      },
-    };
-    const updated = relinkMediaPath(projectRef.current, oldSrc, nextAsset);
-    commitFn(() => updated);
-    await verifyMediaPaths(updated);
-    notify(
-      item.deduplicated
+        fps: info?.fps || undefined,
+        videoBitrateKbps: info?.videoBitrateKbps ?? undefined,
+        audioBitrateKbps: info?.audioBitrateKbps ?? undefined,
+        sampleRate: info?.audioSampleRate ?? undefined,
+        channels: info?.audioChannels ?? undefined,
+        videoCodec: info?.videoCodec ?? undefined,
+        audioCodec: info?.audioCodec ?? undefined,
+        pixFmt: info?.pixFmt ?? undefined,
+        colorSpace: info?.colorSpace ?? undefined,
+        colorPrimaries: info?.colorPrimaries ?? undefined,
+        colorTransfer: info?.colorTransfer ?? undefined,
+        colorRange: info?.colorRange ?? undefined,
+        hasAudio: kind === "video" ? Boolean(info?.hasAudio) : false,
+        fingerprint: {
+          originalName: origName,
+          sizeBytes,
+          durationSec: kind !== "image" ? dur : undefined,
+          width: info?.width || undefined,
+          height: info?.height || undefined,
+        },
+      };
+      // Verify any referenced bgMaskPath actually exists in this session before keeping it,
+      // avoiding a phantom missing-media banner and empty Reconnect modal after relinking.
+      const prevClips = projectRef.current.clips.filter((c) => c.src === oldSrc && c.bgMaskPath);
+      const maskPaths = Array.from(new Set(prevClips.map((c) => c.bgMaskPath!).filter(Boolean)));
+      let existingMaskPaths: Set<string> | undefined;
+      if (maskPaths.length > 0) {
+        const existing = await api.checkFilesExist(maskPaths).catch(() => null);
+        if (existing) {
+          existingMaskPaths = new Set(existing);
+        }
+      }
+      const updated = relinkMediaPath(projectRef.current, oldSrc, nextAsset, { existingMaskPaths });
+      const droppedMissingMasks = existingMaskPaths
+        ? maskPaths.some((mp) => !existingMaskPaths!.has(mp))
+        : false;
+      commitFn(() => updated);
+      await verifyMediaPaths(updated);
+      const baseMsg = item.deduplicated
         ? `Reconectado (sin duplicar): ${origName}`
-        : `Medio reconectado: ${origName}`
-    );
+        : `Medio reconectado: ${origName}`;
+      notify(
+        droppedMissingMasks
+          ? `${baseMsg} · Se quitó la máscara de fondo porque no existe en esta sesión.`
+          : baseMsg
+      );
+    } catch (e) {
+      notify(formatUiError(e), "error");
+    }
   }, [commitFn, verifyMediaPaths, notify]);
 
   const relinkAsset = useCallback(async (oldSrc: string, kind: RelinkAssetKind) => {
@@ -3681,6 +3706,12 @@ export function EditorStudioWindow({
         localStorage.setItem(AUTOSAVE_KEY, json);
         localStorage.setItem(AUTOSAVE_SID_KEY, rec.nextSid);
         localStorage.removeItem(AUTOSAVE_DISK_ONLY_KEY);
+      } catch {}
+    } else {
+      try {
+        localStorage.removeItem(AUTOSAVE_KEY);
+        localStorage.setItem(AUTOSAVE_SID_KEY, rec.nextSid);
+        localStorage.setItem(AUTOSAVE_DISK_ONLY_KEY, "1");
       } catch {}
     }
     void verifyMediaPaths(rec.draft);
@@ -5525,10 +5556,21 @@ export function EditorStudioWindow({
             <p className="mt-2 text-[13px] leading-relaxed text-[var(--text-secondary)]">
               El archivo <strong>{pendingUploadRelink.file.name}</strong> ({formatBytes(pendingUploadRelink.file.size)}) coincide con{" "}
               <strong>{pendingUploadRelink.match.fingerprint?.originalName || pendingUploadRelink.match.name}</strong>
+              {pendingUploadRelink.match.fingerprint?.sizeBytes
+                ? ` (${formatBytes(pendingUploadRelink.match.fingerprint.sizeBytes)})`
+                : ""}
               {pendingUploadRelink.match.clipCount > 0
-                ? ` (${pendingUploadRelink.match.clipCount} clip${pendingUploadRelink.match.clipCount === 1 ? "" : "s"} sin conexión)`
+                ? ` · ${pendingUploadRelink.match.clipCount} clip${pendingUploadRelink.match.clipCount === 1 ? "" : "s"} sin conexión`
                 : ""}.
             </p>
+            {Boolean(
+              pendingUploadRelink.match.fingerprint?.sizeBytes &&
+              pendingUploadRelink.match.fingerprint.sizeBytes !== pendingUploadRelink.file.size
+            ) && (
+              <p className="mt-2 text-[11.5px] leading-relaxed text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-[7px] px-2.5 py-1.5">
+                El tamaño difiere del archivo original. Confirma que es el video correcto antes de reconectarlo.
+              </p>
+            )}
             <p className="mt-2 text-[12px] leading-relaxed text-[var(--text-secondary)]">
               Si lo reconectas en su sitio, se conservan todos tus cortes, trims, keyframes, subtítulos, transiciones y ajustes.
             </p>

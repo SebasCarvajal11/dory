@@ -188,6 +188,73 @@ describe("media fingerprint & relinkMediaPath", () => {
     expect(relinked.bgMaskSourceDuration).toBeNull();
   });
 
+  it("clears bgMask when existingMaskPaths reports the mask is missing on disk even if fingerprint matches", () => {
+    const clip = makeClip({
+      bgMaskPath: "assets/bg/mask_missing.webm",
+      bgMaskSourceStart: 1,
+      bgMaskSourceDuration: 5,
+      fingerprint: {
+        originalName: "IMG_3639.mov",
+        sizeBytes: 50_000_000,
+        durationSec: 20,
+        width: 1920,
+        height: 1080,
+      },
+    });
+    const proj = sanitizeProject({
+      tracks: [{ id: "v1", label: "V1", kind: "video", muted: false, hidden: false, locked: false }],
+      clips: [clip],
+    } as Partial<StudioProject>);
+    const nextAsset = {
+      src: "uploads/IMG_3639.mov",
+      name: "IMG_3639.mov",
+      kind: "video" as const,
+      duration: 20,
+      width: 1920,
+      height: 1080,
+      hasAudio: true,
+      fingerprint: {
+        originalName: "IMG_3639.mov",
+        sizeBytes: 50_000_000,
+        durationSec: 20,
+        width: 1920,
+        height: 1080,
+      },
+    };
+
+    const withMissingMask = relinkMediaPath(proj, clip.src, nextAsset, {
+      existingMaskPaths: new Set(),
+    });
+    expect(withMissingMask.clips[0].bgMaskPath).toBeNull();
+    expect(withMissingMask.clips[0].bgMaskSourceStart).toBeNull();
+    expect(withMissingMask.clips[0].bgMaskSourceDuration).toBeNull();
+
+    const withPresentMask = relinkMediaPath(proj, clip.src, nextAsset, {
+      existingMaskPaths: new Set(["assets/bg/mask_missing.webm"]),
+    });
+    expect(withPresentMask.clips[0].bgMaskPath).toBe("assets/bg/mask_missing.webm");
+    expect(withPresentMask.clips[0].bgMaskSourceStart).toBe(1);
+    expect(withPresentMask.clips[0].bgMaskSourceDuration).toBe(5);
+  });
+
+  it("updates watermark and lutPath on relinkMediaPath", () => {
+    const proj = sanitizeProject({
+      tracks: [{ id: "v1", label: "V1", kind: "video", muted: false, hidden: false, locked: false }],
+      clips: [],
+      watermark: { path: "uploads/old_logo.png", corner: "tr", sizePct: 10, opacity: 1, marginPct: 3, enabled: true },
+      lutPath: "uploads/old.cube",
+    } as Partial<StudioProject>);
+
+    const wmUpdated = relinkMediaPath(proj, "uploads/old_logo.png", {
+      src: "uploads/new_logo.png",
+      name: "new_logo.png",
+      kind: "image",
+      duration: 4,
+    });
+    expect(wmUpdated.watermark?.path).toBe("uploads/new_logo.png");
+    expect(wmUpdated.lutPath).toBe("uploads/old.cube");
+  });
+
   it("doesMediaFingerprintMatch requires strong agreement when sizeBytes is absent", () => {
     const clip = makeClip({
       sourceDuration: 15,

@@ -615,7 +615,8 @@ export function suggestProjectFilename(name: string | undefined): string {
 export function relinkMediaPath(
   project: StudioProject,
   oldPath: string,
-  next: StudioMediaAsset
+  next: StudioMediaAsset,
+  opts?: { existingMaskPaths?: Set<string> }
 ): StudioProject {
   const clips = project.clips.map((c) => {
     if (c.src !== oldPath) return c;
@@ -630,7 +631,10 @@ export function relinkMediaPath(
     const nextDur = Number(clampedDur.toFixed(3));
     const maxFade = Number((nextDur * 0.48).toFixed(2));
     const shrunk = nextDur < c.duration - 0.01;
-    const keepBgMask = Boolean(c.bgMaskPath) && doesMediaFingerprintMatch(c, next);
+    const maskExists =
+      Boolean(c.bgMaskPath) &&
+      (!opts?.existingMaskPaths || opts.existingMaskPaths.has(c.bgMaskPath!));
+    const keepBgMask = maskExists && doesMediaFingerprintMatch(c, next);
     const nextFingerprint = mergeMediaFingerprint(c.fingerprint, {
       originalName: next.fingerprint?.originalName ?? next.name ?? c.name,
       sizeBytes: next.fingerprint?.sizeBytes,

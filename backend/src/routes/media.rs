@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io::SeekFrom;
 use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use axum::body::Body;
@@ -243,6 +245,21 @@ pub async fn upload_media(
         let ext_clone = ext.clone();
         let tmp_clone = tmp_dest.clone();
         let (final_dest, deduplicated) = spawn_blocking_in_session(move || -> Result<(std::path::PathBuf, bool), String> {
+            // Serialize dedup + unique path allocation + rename per upload directory
+            // so concurrent uploads in the same session never overwrite or duplicate each other
+            // without blocking unrelated sessions during byte comparison.
+            static DIR_LOCKS: OnceLock<Mutex<HashMap<std::path::PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+            let dir_lock = {
+                let mut map = DIR_LOCKS
+                    .get_or_init(|| Mutex::new(HashMap::new()))
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if map.len() > 256 {
+                    map.retain(|_, m| Arc::strong_count(m) > 1);
+                }
+                Arc::clone(map.entry(dir_clone.clone()).or_insert_with(|| Arc::new(Mutex::new(()))))
+            };
+            let _lock = dir_lock.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = find_identical_upload(&dir_clone, &stem_clone, &ext_clone, total, &tmp_clone) {
                 let _ = fs::remove_file(&tmp_clone);
                 return Ok((existing, true));
