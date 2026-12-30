@@ -143,7 +143,7 @@ function escapeRegExp(raw: string): string {
   return raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function alignWordsAfterReplace(clip: StudioClip, nextText: string) {
+export function alignWordsAfterReplace(clip: StudioClip, nextText: string) {
   const tokens = nextText.trim().split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return [];
   if (clip.words.length === tokens.length) {

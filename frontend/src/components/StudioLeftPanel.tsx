@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   BookmarkPlus,
   Captions,
+  Check,
   Download,
   Eye,
   FileText,
@@ -14,6 +15,7 @@ import {
   Mic,
   Music,
   Palette,
+  Pencil,
   Plus,
   ReplaceAll,
   RotateCcw,
@@ -90,6 +92,7 @@ interface StudioLeftPanelProps {
   fillerCount: number;
   onRemoveFillers: () => void;
   onCutSubClip: (clipId: string) => void;
+  onUpdateSubText?: (clipId: string, nextText: string) => void;
   onDeleteSubLine?: (clipId: string) => void;
   onClearSubs?: (trackId?: string) => void;
   onImportSrt: () => void;
@@ -185,6 +188,8 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
   const [replaceOpen, setReplaceOpen] = useState(false);
   const [replaceWith, setReplaceWith] = useState("");
   const [matchCase, setMatchCase] = useState(false);
+  const [editingSubId, setEditingSubId] = useState<string | null>(null);
+  const [editingSubText, setEditingSubText] = useState("");
   const [colorScope, setColorScope] = useState<"clip" | "project">("project");
 
   const selectedVisualClip =
@@ -1024,42 +1029,116 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                 <div className="flex flex-col gap-1">
                   {filteredSubs.map((c) => {
                     const trLabel = subTracks.length > 1 ? subTracks.find((t) => t.id === c.trackId)?.label : null;
+                    const rowLocked = Boolean(p.project.tracks.find((t) => t.id === c.trackId)?.locked);
+                    const isEditing = editingSubId === c.id;
+                    const commitInlineSub = () => {
+                      const next = editingSubText;
+                      setEditingSubId(null);
+                      if (next === c.text) return;
+                      p.onUpdateSubText?.(c.id, next);
+                    };
                     return (
-                    <div key={c.id} className="px-2 py-1.5 rounded-[6px] bg-white/4 hover:bg-white/8 flex items-center gap-1.5">
-                      <button type="button" onClick={() => { p.onSelectClip(c.id); p.onSeek(c.timelineStart); }} className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer">
-                        {trLabel && (
-                          <span className="font-mono text-[9.5px] px-1 py-0.5 rounded bg-white/8 text-white/60 shrink-0">{trLabel}</span>
-                        )}
-                        <span className="font-mono text-[11px] tabular text-[#c084fc] shrink-0">{formatTimecode(c.timelineStart)}</span>
-                        <span className="text-[11px] text-white/85 truncate">{c.text}</span>
-                        {c.edited && (
-                          <span
-                            className="w-1.5 h-1.5 rounded-full bg-amber-400/90 shrink-0"
-                            title="Editado manualmente"
+                    <div key={c.id} className={`px-2 py-1.5 rounded-[6px] flex gap-1.5 ${isEditing ? "flex-col bg-white/8 ring-1 ring-[var(--accent)]/60" : "items-center bg-white/4 hover:bg-white/8"}`}>
+                      {isEditing ? (
+                        <>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-[10.5px] tabular text-[#c084fc]">
+                              {trLabel ? `${trLabel} · ` : ""}{formatTimecode(c.timelineStart)}
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={commitInlineSub}
+                                aria-label="Guardar subtítulo"
+                                title="Guardar (Enter)"
+                                className="h-6 px-2 rounded-[5px] bg-[var(--accent)] text-white flex items-center gap-1 text-[10.5px] font-medium cursor-pointer hover:brightness-110"
+                              >
+                                <Check className="w-3 h-3" /> Guardar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingSubId(null)}
+                                aria-label="Cancelar edición"
+                                title="Cancelar (Escape)"
+                                className="h-6 w-6 rounded-[5px] bg-white/8 text-white/70 hover:text-white hover:bg-white/15 flex items-center justify-center cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                          <textarea
+                            rows={2}
+                            autoFocus
+                            value={editingSubText}
+                            onChange={(e) => setEditingSubText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && !e.shiftKey) {
+                                e.preventDefault();
+                                commitInlineSub();
+                              } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                setEditingSubId(null);
+                              }
+                            }}
+                            aria-label="Editar texto del subtítulo"
+                            className="w-full p-1.5 rounded-[5px] bg-[var(--studio-bg)] border border-white/12 text-[12px] text-white resize-none focus:border-[var(--accent)] focus:outline-none"
                           />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={v1Locked}
-                        onClick={() => p.onCutSubClip(c.id)}
-                        aria-label="Cortar frase del video"
-                        title={v1LockHint ?? "Cortar esta frase del video"}
-                        className="p-1 rounded hover:bg-[#ff6b6b]/20 disabled:opacity-30 text-white/45 hover:text-[#ff8585] cursor-pointer shrink-0"
-                      >
-                        <Scissors className="w-3 h-3" />
-                      </button>
-                      {p.onDeleteSubLine && (
-                        <button
-                          type="button"
-                          disabled={Boolean(p.project.tracks.find((t) => t.id === c.trackId)?.locked)}
-                          onClick={() => p.onDeleteSubLine?.(c.id)}
-                          aria-label="Eliminar línea de subtítulo"
-                          title={p.project.tracks.find((t) => t.id === c.trackId)?.locked ? "Pista bloqueada" : "Eliminar solo esta línea"}
-                          className="p-1 rounded hover:bg-[#ff6b6b]/20 disabled:opacity-30 text-white/40 hover:text-[#ff8585] cursor-pointer shrink-0"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
+                        </>
+                      ) : (
+                        <>
+                          <button type="button" onClick={() => { p.onSelectClip(c.id); p.onSeek(c.timelineStart); }} className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer">
+                            {trLabel && (
+                              <span className="font-mono text-[9.5px] px-1 py-0.5 rounded bg-white/8 text-white/60 shrink-0">{trLabel}</span>
+                            )}
+                            <span className="font-mono text-[11px] tabular text-[#c084fc] shrink-0">{formatTimecode(c.timelineStart)}</span>
+                            <span className="text-[11px] text-white/85 truncate">{c.text}</span>
+                            {c.edited && (
+                              <span
+                                className="w-1.5 h-1.5 rounded-full bg-amber-400/90 shrink-0"
+                                title="Editado manualmente"
+                              />
+                            )}
+                          </button>
+                          {p.onUpdateSubText && (
+                            <button
+                              type="button"
+                              disabled={rowLocked}
+                              onClick={() => {
+                                p.onSelectClip(c.id);
+                                p.onSeek(c.timelineStart);
+                                setEditingSubId(c.id);
+                                setEditingSubText(c.text);
+                              }}
+                              aria-label="Editar texto del subtítulo"
+                              title={rowLocked ? "Pista bloqueada" : "Editar texto"}
+                              className="p-1 rounded hover:bg-[var(--accent-soft)] disabled:opacity-30 text-white/55 hover:text-[var(--accent-text)] cursor-pointer shrink-0"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={v1Locked}
+                            onClick={() => p.onCutSubClip(c.id)}
+                            aria-label="Cortar frase del video"
+                            title={v1LockHint ?? "Cortar esta frase del video"}
+                            className="p-1 rounded hover:bg-[#ff6b6b]/20 disabled:opacity-30 text-white/45 hover:text-[#ff8585] cursor-pointer shrink-0"
+                          >
+                            <Scissors className="w-3 h-3" />
+                          </button>
+                          {p.onDeleteSubLine && (
+                            <button
+                              type="button"
+                              disabled={rowLocked}
+                              onClick={() => p.onDeleteSubLine?.(c.id)}
+                              aria-label="Eliminar línea de subtítulo"
+                              title={rowLocked ? "Pista bloqueada" : "Eliminar solo esta línea"}
+                              className="p-1 rounded hover:bg-[#ff6b6b]/20 disabled:opacity-30 text-white/40 hover:text-[#ff8585] cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                     );

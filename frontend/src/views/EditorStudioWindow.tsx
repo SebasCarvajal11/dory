@@ -79,6 +79,7 @@ import {
 import {
   applyContextualEmojis,
   applySmartEmphasis,
+  alignWordsAfterReplace,
   buildTranscriptText,
   countEditedSubtitles,
   findSubtitleTargets,
@@ -5141,6 +5142,26 @@ export function EditorStudioWindow({
           onLangChange={setSubLang} onMaxWordsChange={setMaxWords}
           onAutoSubs={() => runAutoSubs()} fillerCount={fillerRanges.length} onRemoveFillers={removeFillers}
           onCutSubClip={cutSubClipFromVideo}
+          onUpdateSubText={(clipId, nextText) => {
+            const trimmed = nextText.trim();
+            if (!trimmed) {
+              handleDeleteSubLine(clipId);
+              return;
+            }
+            commitFn((cur) => ({
+              ...cur,
+              clips: cur.clips.map((c) => {
+                if (c.id !== clipId || c.kind !== "subtitle") return c;
+                return {
+                  ...c,
+                  text: nextText,
+                  name: trimmed.slice(0, 24) || c.name,
+                  words: alignWordsAfterReplace(c, nextText),
+                  edited: true,
+                };
+              }),
+            }), `sub-edit-${clipId}`);
+          }}
           onDeleteSubLine={handleDeleteSubLine}
           onClearSubs={handleClearSubTrack}
           onImportSrt={importSrt} onExportSrt={exportSrt}
