@@ -804,38 +804,30 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
                 <button type="button" disabled={p.busy !== null} onClick={p.onAutoSubs} className="aura-btn-accent w-full py-2 text-[12px] flex items-center justify-center gap-1.5 cursor-pointer">
                   <Sparkles className="w-3.5 h-3.5" /> {p.busy === "whisper" ? "Transcribiendo…" : "Generar automáticos"}
                 </button>
-                <div className="grid grid-cols-3 gap-1">
-                  <select value={p.subLang} onChange={(e) => p.onLangChange(e.target.value)} className="px-1.5 py-1 rounded-[6px] bg-white/8 text-[11px] text-white">
-                    <option value="es" className="bg-[#18181c]">ES</option>
-                    <option value="en" className="bg-[#18181c]">EN</option>
-                    <option value="pt" className="bg-[#18181c]">PT</option>
-                    <option value="fr" className="bg-[#18181c]">FR</option>
-                    <option value="auto" className="bg-[#18181c]">Auto</option>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <select aria-label="Idioma de subtítulos" value={p.subLang} onChange={(e) => p.onLangChange(e.target.value)} className="px-2 py-1.5 rounded-[6px] bg-white/8 text-[11px] text-white">
+                    <option value="es" className="bg-[#18181c]">Español (ES)</option>
+                    <option value="en" className="bg-[#18181c]">Inglés (EN)</option>
+                    <option value="pt" className="bg-[#18181c]">Portugués (PT)</option>
+                    <option value="fr" className="bg-[#18181c]">Francés (FR)</option>
+                    <option value="auto" className="bg-[#18181c]">Auto-detectar</option>
                   </select>
-                  <select value={p.subModel} onChange={(e) => p.onModelChange(e.target.value)} className="px-1.5 py-1 rounded-[6px] bg-white/8 text-[11px] text-white">
-                    <option value="tiny" className="bg-[#18181c]">Rápido</option>
-                    <option value="base" className="bg-[#18181c]">Preciso</option>
-                    <option value="small" className="bg-[#18181c]">Alta</option>
-                  </select>
-                  <select value={p.maxWords} onChange={(e) => p.onMaxWordsChange(Number(e.target.value))} className="px-1.5 py-1 rounded-[6px] bg-white/8 text-[11px] text-white">
+                  <select aria-label="Palabras por subtítulo" value={p.maxWords} onChange={(e) => p.onMaxWordsChange(Number(e.target.value))} className="px-2 py-1.5 rounded-[6px] bg-white/8 text-[11px] text-white">
                     <option value={0} className="bg-[#18181c]">Frases</option>
-                    <option value={2} className="bg-[#18181c]">2 pal.</option>
-                    <option value={3} className="bg-[#18181c]">3 pal.</option>
-                    <option value={4} className="bg-[#18181c]">4 pal.</option>
-                    <option value={6} className="bg-[#18181c]">6 pal.</option>
+                    <option value={2} className="bg-[#18181c]">2 palabras</option>
+                    <option value={3} className="bg-[#18181c]">3 palabras</option>
+                    <option value={4} className="bg-[#18181c]">4 palabras</option>
+                    <option value={6} className="bg-[#18181c]">6 palabras</option>
                   </select>
+                </div>
+                <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-[6px] bg-[var(--accent-soft)]/60 border border-[var(--accent-border)]/50 text-[10.5px] text-[var(--studio-text-secondary)]">
+                  <span>Motor IA</span>
+                  <span className="font-mono font-semibold text-[var(--accent-text)]">Large v3 Turbo</span>
                 </div>
                 {subMetaLabel && subClips.length > 0 && (
                   <div className="text-[10.5px] text-[var(--studio-text-muted)] px-0.5 truncate" title={subMetaLabel}>
                     {subMetaLabel}
                   </div>
-                )}
-                {ramHint?.note &&
-                  ((ramHint.recommendedModel === "tiny" && p.subModel !== "tiny") ||
-                    (ramHint.recommendedModel === "base" && p.subModel === "small")) && (
-                  <span className="text-[10.5px] text-amber-300/90 bg-amber-500/10 border border-amber-500/25 rounded-[6px] px-2 py-1">
-                    {ramHint.note}
-                  </span>
                 )}
                 {!(p.hasWhisper && p.hasOpencv && p.hasBgModel) && (
                 <div className="p-2 rounded-[7px] border border-[var(--studio-border)] bg-[var(--studio-elevated)]/60 flex flex-col gap-1.5 text-[10.5px]">

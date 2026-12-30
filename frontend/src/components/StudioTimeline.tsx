@@ -19,7 +19,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { formatTimecode } from "../lib/editorPresets";
-import { getPlayhead, usePlayhead } from "../lib/playheadStore";
+import { getPlayhead, subscribePlayhead, usePlayhead } from "../lib/playheadStore";
 import {
   findFreeStartOnTrack,
   hasOverlapOnTrack,
@@ -76,6 +76,7 @@ interface StudioTimelineProps {
   busyHook?: boolean;
   heightPx: number;
   isMobile?: boolean;
+  playing?: boolean;
   autoCutDb: number;
   autoCutMinSec: number;
   autoCutPunchIn: boolean;
@@ -236,6 +237,7 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
   const [tracksSheetOpen, setTracksSheetOpen] = useState(false);
   const pinchRef = useRef<{ startDist: number; startPx: number } | null>(null);
   const touchTapRef = useRef<{ x: number; y: number; sec: number } | null>(null);
+  const userScrollPauseUntilRef = useRef<number>(0);
   const [trMenu, setTrMenu] = useState<{ clipId: string; trackId: string; x: number; y: number } | null>(null);
   const [renamingTrackId, setRenamingTrackId] = useState<string | null>(null);
   const [trackNameDraft, setTrackNameDraft] = useState("");
@@ -990,6 +992,50 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
   const ctxTrackLocked = Boolean(ctxClip && tracks.find((t) => t.id === ctxClip.trackId)?.locked);
   const dropInd = props.dropIndicator;
 
+  // Auto-follow playhead during playback so the user always sees where they are
+  useEffect(() => {
+    if (!props.playing) return;
+    let lastScrollTarget = -1;
+    const follow = () => {
+      const scroller = scrollRef.current;
+      if (!scroller) return;
+      if (scrubbingRef.current || dragRef.current || marqueeRef.current || pinchRef.current) return;
+      if (Date.now() < userScrollPauseUntilRef.current) return;
+      const viewW = scroller.clientWidth;
+      if (viewW < 60) return;
+      const px = liveStateRef.current.pxPerSec;
+      const phX = getPlayhead() * px;
+      const curLeft = scroller.scrollLeft;
+      const maxScroll = Math.max(0, scroller.scrollWidth - viewW);
+      if (maxScroll <= 1) return;
+
+      let nextLeft: number | null = null;
+      if (liveStateRef.current.props.isMobile) {
+        // CapCut-style continuous center follow on mobile phones
+        const desired = Math.max(0, Math.min(maxScroll, phX - viewW * 0.42));
+        if (phX < curLeft + 24 || Math.abs(desired - curLeft) > 1.5) {
+          nextLeft = desired;
+        }
+      } else {
+        // Smooth page-follow on tablet/desktop (keep head inside [8%, 82%] window)
+        const rightLimit = curLeft + viewW * 0.82;
+        const leftLimit = curLeft + viewW * 0.04;
+        if (phX > rightLimit || phX < curLeft) {
+          nextLeft = Math.max(0, Math.min(maxScroll, phX - viewW * 0.18));
+        } else if (phX < leftLimit && curLeft > 0) {
+          nextLeft = Math.max(0, Math.min(maxScroll, phX - viewW * 0.18));
+        }
+      }
+
+      if (nextLeft !== null && Math.abs(nextLeft - lastScrollTarget) > 0.5) {
+        lastScrollTarget = nextLeft;
+        scroller.scrollLeft = nextLeft;
+      }
+    };
+    follow();
+    return subscribePlayhead(follow);
+  }, [props.playing]);
+
   // Prevent browser page zoom during 2-finger pinch on timeline
   useEffect(() => {
     const scroller = scrollRef.current;
@@ -1305,7 +1351,11 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
         {/* Scrollable Lanes */}
         <div
           ref={scrollRef}
+          onWheel={(e) => {
+            if (!e.ctrlKey) userScrollPauseUntilRef.current = Date.now() + 1400;
+          }}
           onTouchStart={(e) => {
+            userScrollPauseUntilRef.current = Date.now() + 1400;
             if (e.touches.length === 2) {
               const dx = e.touches[0].clientX - e.touches[1].clientX;
               const dy = e.touches[0].clientY - e.touches[1].clientY;
@@ -1313,6 +1363,7 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
             }
           }}
           onTouchMove={(e) => {
+            userScrollPauseUntilRef.current = Date.now() + 1400;
             if (e.touches.length === 2 && pinchRef.current) {
               const dx = e.touches[0].clientX - e.touches[1].clientX;
               const dy = e.touches[0].clientY - e.touches[1].clientY;

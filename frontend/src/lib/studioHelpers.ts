@@ -226,8 +226,9 @@ export function cuesToSubtitleClips(
       fontSize: 34,
       words: (cue.words ?? []).map((w) => {
         const ws = Math.max(0, Number(((w.start - cue.start) / sp).toFixed(3)));
-        const we = Math.max(ws + 0.05, Number(((w.end - cue.start) / sp).toFixed(3)));
-        return { word: w.word, start: ws, end: we };
+        const rawWe = Math.max(ws + 0.05, Number(((w.end - cue.start) / sp).toFixed(3)));
+        const we = Math.min(rawWe, Number((ws + 1.6 / sp).toFixed(3)));
+        return { word: w.word, start: ws, end: Math.max(ws + 0.05, we) };
       }),
       ...DEFAULT_CLIP_FX,
     };

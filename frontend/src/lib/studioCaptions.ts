@@ -1,6 +1,8 @@
 import type { StudioClip, StudioProject, StudioSubMeta } from "../types/studio";
 
 export const SUB_MODEL_LABELS: Record<string, string> = {
+  "large-v3-turbo": "Large v3 Turbo",
+  "large-v3": "Large v3",
   tiny: "Rápido",
   base: "Preciso",
   small: "Alta",

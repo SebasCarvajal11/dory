@@ -1,5 +1,6 @@
 use std::fs;
 use std::process::Stdio;
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +11,7 @@ use crate::core::models::SubtitleCue;
 use crate::core::python_runtime::find_python_for_module;
 
 const SUBS_MARKER: &str = "DORY_SUBS_JSON:";
+pub const BEST_WHISPER_MODEL: &str = "large-v3-turbo";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,7 +32,7 @@ pub struct WhisperClipResult {
 
 pub async fn generate_auto_subtitles_batch(
     clips: Vec<WhisperClipInput>,
-    model_size: String,
+    _model_size: String,
     language: String,
     max_words: Option<u32>,
 ) -> Result<Vec<WhisperClipResult>, String> {
@@ -38,6 +40,7 @@ pub async fn generate_auto_subtitles_batch(
         if clips.is_empty() {
             return Ok(Vec::new());
         }
+        let started_at = Instant::now();
         let _job = try_acquire_heavy_job("transcripción de subtítulos IA")?;
         let py = find_python_for_module("faster_whisper")
             .ok_or("Whisper no está instalado en el servidor.")?;
@@ -65,24 +68,33 @@ pub async fn generate_auto_subtitles_batch(
             if cl.source_duration > 0.1 {
                 ff_args.extend(["-t".into(), format!("{:.3}", cl.source_duration)]);
             }
+            // Gentle high-pass + dynamic normalization improves soft voice recognition without touching the source file
             ff_args.extend([
                 "-i".into(), cl.path.clone(),
-                "-vn".into(), "-ac".into(), "1".into(), "-ar".into(), "16000".into(),
+                "-vn".into(),
+                "-af".into(), "highpass=f=70,dynaudnorm=f=150:g=15:p=0.9".into(),
+                "-ac".into(), "1".into(), "-ar".into(), "16000".into(),
                 "-sample_fmt".into(), "s16".into(), wav_str.clone(),
             ]);
-            let ok = match low_priority_command(&ffmpeg)
+            let (ok, err_msg) = match low_priority_command(&ffmpeg)
                 .args(&ff_args)
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .spawn()
             {
                 Ok(child) => {
                     set_active_pid(child.id());
-                    let r = child.wait_with_output().map(|o| o.status.success()).unwrap_or(false);
+                    let r = match child.wait_with_output() {
+                        Ok(o) => {
+                            let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                            (o.status.success(), stderr)
+                        }
+                        Err(e) => (false, e.to_string()),
+                    };
                     clear_active_pid();
                     r
                 }
-                Err(_) => false,
+                Err(e) => (false, e.to_string()),
             };
             if is_cancelled() {
                 let _ = fs::remove_file(&wav_path);
@@ -96,10 +108,15 @@ pub async fn generate_auto_subtitles_batch(
                 manifest.push(serde_json::json!({ "id": cl.id, "wav": wav_str }));
             } else {
                 let _ = fs::remove_file(&wav_path);
+                tracing::warn!(clip_id = %cl.id, path = %cl.path, error = %err_msg, "Whisper FFmpeg audio extraction failed");
                 early_errors.push(WhisperClipResult {
                     id: cl.id.clone(),
                     cues: Vec::new(),
-                    error: Some("Sin pista de audio válida.".to_string()),
+                    error: Some(if err_msg.is_empty() {
+                        "Sin pista de audio válida.".to_string()
+                    } else {
+                        format!("Error extrayendo audio: {err_msg}")
+                    }),
                 });
             }
         }
@@ -117,12 +134,22 @@ pub async fn generate_auto_subtitles_batch(
                 format!("No se pudo preparar lote de transcripción: {e}")
             })?;
 
-        let safe_model = match model_size.as_str() {
-            "tiny" | "base" | "small" | "medium" => model_size.as_str(),
-            _ => "tiny",
-        };
         let lang_arg = if language == "auto" { "" } else { language.as_str() };
         let mw = max_words.unwrap_or(0).to_string();
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .max(2)
+            .to_string();
+
+        tracing::info!(
+            model = BEST_WHISPER_MODEL,
+            lang = if lang_arg.is_empty() { "auto" } else { lang_arg },
+            max_words = %mw,
+            clips = manifest.len(),
+            threads = %threads,
+            "Starting Whisper transcription batch"
+        );
 
         let py_script = r#"
 import json, os, sys, wave
@@ -130,65 +157,125 @@ import numpy as np
 sys.stdout.reconfigure(encoding="utf-8")
 from faster_whisper import WhisperModel
 
+MAX_WORD_DUR = 1.6
+PAUSE_SPLIT_SEC = 0.70
+MAX_CUE_DUR = 3.8
+
 def load_pcm16_mono(wav_path):
     with wave.open(wav_path, "rb") as wf:
         raw = wf.readframes(wf.getnframes())
     return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
 
+def sanitize_word(word_obj):
+    wt = (word_obj.word or "").strip()
+    if not wt:
+        return None
+    ws = max(0.0, round(float(word_obj.start), 2))
+    we = max(ws + 0.05, round(float(word_obj.end), 2))
+    if we - ws > MAX_WORD_DUR:
+        est = min(MAX_WORD_DUR, max(0.35, len(wt) * 0.14))
+        we = round(ws + est, 2)
+    return {"word": wt, "start": ws, "end": we}
+
+def split_into_cues(words, max_words, start_idx):
+    cues = []
+    idx = start_idx
+    if not words:
+        return cues, idx
+    groups = []
+    cur = []
+    for w in words:
+        if cur:
+            gap = w["start"] - cur[-1]["end"]
+            dur_if_added = w["end"] - cur[0]["start"]
+            hit_words = max_words > 0 and len(cur) >= max_words
+            hit_pause = gap > PAUSE_SPLIT_SEC
+            hit_dur = max_words > 0 and dur_if_added > MAX_CUE_DUR
+            if hit_words or hit_pause or hit_dur:
+                groups.append(cur)
+                cur = []
+        cur.append(w)
+    if cur:
+        groups.append(cur)
+    for g in groups:
+        idx += 1
+        cs = g[0]["start"]
+        ce = max(cs + 0.12, g[-1]["end"])
+        cues.append({
+            "id": f"cue-{idx}",
+            "start": round(cs, 2),
+            "end": round(ce, 2),
+            "text": " ".join(c["word"] for c in g),
+            "words": g,
+        })
+    return cues, idx
+
+def run_transcribe(model, audio, lang, use_vad):
+    kwargs = {
+        "beam_size": 5,
+        "best_of": 5,
+        "temperature": (0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
+        "word_timestamps": True,
+        "condition_on_previous_text": False,
+        "hallucination_silence_threshold": 1.5,
+        "repetition_penalty": 1.05,
+        "no_speech_threshold": 0.65 if use_vad else 0.78,
+        "vad_filter": use_vad,
+    }
+    if use_vad:
+        kwargs["vad_parameters"] = {
+            "threshold": 0.35,
+            "min_speech_duration_ms": 150,
+            "min_silence_duration_ms": 650,
+            "speech_pad_ms": 300,
+        }
+    if lang:
+        kwargs["language"] = lang
+    segments, _ = model.transcribe(audio, **kwargs)
+    return list(segments)
+
 manifest_path, model_size, lang, max_words = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 with open(manifest_path, "r", encoding="utf-8") as f:
     items = json.load(f)
 
-threads = max(2, (os.cpu_count() or 4) // 2)
+threads = max(2, int(os.environ.get("DORY_WHISPER_THREADS", os.cpu_count() or 4)))
 model_dir = os.environ.get("DORY_WHISPER_CACHE", "/data/cache/whisper")
 os.makedirs(model_dir, exist_ok=True)
-model = WhisperModel(model_size, device="cpu", compute_type="int8", cpu_threads=threads, num_workers=1, download_root=model_dir)
+model = WhisperModel(
+    model_size,
+    device="cpu",
+    compute_type="int8",
+    cpu_threads=threads,
+    num_workers=1,
+    download_root=model_dir,
+)
 results = []
 for item in items:
     cid = item["id"]
     try:
         audio = load_pcm16_mono(item["wav"])
-        kwargs = {
-            "vad_filter": True,
-            "vad_parameters": {"min_silence_duration_ms": 400, "speech_pad_ms": 200},
-            "word_timestamps": True,
-            "condition_on_previous_text": False,
-        }
-        if lang:
-            kwargs["language"] = lang
-        segments, _ = model.transcribe(audio, **kwargs)
+        segments = run_transcribe(model, audio, lang, use_vad=True)
+        # Fallback without VAD when music/soft voice causes Silero VAD to drop everything
+        if len(segments) == 0 and len(audio) >= 8000:
+            segments = run_transcribe(model, audio, lang, use_vad=False)
         cues = []
         idx = 0
         for seg in segments:
-            words = []
-            for w in (seg.words or []):
-                wt = w.word.strip()
-                if not wt: continue
-                ws = max(0.0, round(w.start, 2))
-                we = max(ws + 0.05, round(w.end, 2))
-                words.append({"word": wt, "start": ws, "end": we})
-            if max_words > 0 and words:
-                for i in range(0, len(words), max_words):
-                    chunk = words[i:i+max_words]
-                    idx += 1
-                    nxt = words[i+max_words]["start"] if i + max_words < len(words) else None
-                    ce = max(chunk[0]["start"] + 0.1, chunk[-1]["end"])
-                    if nxt is not None and nxt > chunk[0]["start"]:
-                        ce = min(ce, nxt)
-                    cues.append({
-                        "id": f"cue-{idx}",
-                        "start": chunk[0]["start"],
-                        "end": ce,
-                        "text": " ".join(c["word"] for c in chunk),
-                        "words": chunk,
-                    })
+            words = [sw for w in (seg.words or []) if (sw := sanitize_word(w)) is not None]
+            if words:
+                seg_cues, idx = split_into_cues(words, max_words, idx)
+                cues.extend(seg_cues)
             else:
-                t = seg.text.strip()
+                t = (seg.text or "").strip()
                 if t:
                     idx += 1
-                    s = max(0.0, round(seg.start, 2))
-                    e = max(s + 0.25, round(seg.end, 2))
-                    cues.append({"id": f"cue-{idx}", "start": s, "end": e, "text": t, "words": words})
+                    s = max(0.0, round(float(seg.start), 2))
+                    e = max(s + 0.25, min(s + 5.0, round(float(seg.end), 2)))
+                    cues.append({"id": f"cue-{idx}", "start": s, "end": e, "text": t, "words": []})
+        # Ensure consecutive cues never overlap
+        for i in range(len(cues) - 1):
+            if cues[i]["end"] > cues[i + 1]["start"]:
+                cues[i]["end"] = max(cues[i]["start"] + 0.1, round(cues[i + 1]["start"], 2))
         results.append({"id": cid, "cues": cues, "error": None})
     except Exception as exc:
         results.append({"id": cid, "cues": [], "error": str(exc)})
@@ -197,10 +284,12 @@ print("DORY_SUBS_JSON:" + json.dumps(results, ensure_ascii=False))
 
         let py_child = low_priority_command(&py.to_string_lossy())
             .env("PYTHONIOENCODING", "utf-8")
+            .env("OMP_NUM_THREADS", &threads)
+            .env("DORY_WHISPER_THREADS", &threads)
             .env("OMP_WAIT_POLICY", "PASSIVE")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .args(["-c", py_script, &manifest_str, safe_model, lang_arg, &mw])
+            .args(["-c", py_script, &manifest_str, BEST_WHISPER_MODEL, lang_arg, &mw])
             .spawn();
         let output = match py_child {
             Ok(child) => {
@@ -220,10 +309,9 @@ print("DORY_SUBS_JSON:" + json.dumps(results, ensure_ascii=False))
         }
         let output = output.map_err(|e| format!("No se pudieron generar los subtítulos: {e}"))?;
         if !output.status.success() {
-            return Err(format!(
-                "Error generando subtítulos: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            tracing::error!(elapsed_ms = started_at.elapsed().as_millis() as u64, error = %stderr, "Whisper process failed");
+            return Err(format!("Error generando subtítulos: {stderr}"));
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
         let json_payload = stdout
@@ -233,6 +321,15 @@ print("DORY_SUBS_JSON:" + json.dumps(results, ensure_ascii=False))
             .ok_or_else(|| "La transcripción no devolvió subtítulos válidos.".to_string())?;
         let mut parsed: Vec<WhisperClipResult> = serde_json::from_str(json_payload)
             .map_err(|e| format!("No se pudieron leer los subtítulos: {e}"))?;
+        let total_cues: usize = parsed.iter().map(|r| r.cues.len()).sum();
+        let err_count = parsed.iter().filter(|r| r.error.is_some()).count();
+        tracing::info!(
+            model = BEST_WHISPER_MODEL,
+            elapsed_ms = started_at.elapsed().as_millis() as u64,
+            total_cues,
+            err_count,
+            "Finished Whisper transcription batch"
+        );
         parsed.extend(early_errors);
         Ok(parsed)
     })

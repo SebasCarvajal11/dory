@@ -506,7 +506,7 @@ export const api = {
     }),
   generateAutoSubtitlesBatch: (
     clips: { id: string; path: string; sourceStart: number; sourceDuration: number }[],
-    modelSize = "base",
+    modelSize = "large-v3-turbo",
     language = "es",
     maxWords?: number
   ) =>

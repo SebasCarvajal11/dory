@@ -174,7 +174,7 @@ export function EditorStudioWindow() {
   const [hasOpencv, setHasOpencv] = useState(false);
   const [hasBgModel, setHasBgModel] = useState(false);
   const [subLang, setSubLang] = useState("es");
-  const [subModel, setSubModel] = useState("tiny");
+  const [subModel, setSubModel] = useState("large-v3-turbo");
   const [maxWords, setMaxWords] = useState(3);
   const [autoCutDb, setAutoCutDb] = useState(-32);
   const [autoCutMinSec, setAutoCutMinSec] = useState(0.5);
@@ -4851,6 +4851,7 @@ export function EditorStudioWindow() {
         busyAutoCut={busy === "autocut"} busyHook={busy === "hook"}
         heightPx={viewport.isMobile ? mobileTimelineHeight : viewport.isTablet ? tabletTimelineHeight : layout.timelineHeight}
         isMobile={viewport.isMobile}
+        playing={playing}
         autoCutDb={autoCutDb} autoCutMinSec={autoCutMinSec} autoCutPunchIn={autoCutPunchIn}
         autoCutStyle={autoCutStyle} autoCutAutoDb={autoCutAutoDb}
         autoCutLeadPad={autoCutLeadPad} autoCutTailPad={autoCutTailPad}

@@ -85,12 +85,5 @@ pub fn available_ram_mb() -> u64 {
 }
 
 pub fn recommended_whisper_model() -> (&'static str, Option<String>) {
-    let ram = available_ram_mb();
-    if ram >= 10_000 {
-        ("small", None)
-    } else if ram >= 4_000 {
-        ("base", None)
-    } else {
-        ("tiny", Some("Memoria justa: se recomienda el modelo Tiny.".to_string()))
-    }
+    (crate::studio::studio_whisper::BEST_WHISPER_MODEL, None)
 }
