@@ -56,6 +56,24 @@ pub async fn auto_reframe_faces(
     .map_err(|e| e.to_string())?
 }
 
+fn format_reframe_error(stderr: &str) -> String {
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("no se pudo abrir el video")
+        || lower.contains("moov atom not found")
+        || lower.contains("invalid data found")
+    {
+        return "No se pudo abrir el video para seguir el rostro.".to_string();
+    }
+    if lower.contains("modelos de detección de rostro")
+        || lower.contains("cascadeclassifier")
+        || lower.contains("haarcascades")
+    {
+        return "OpenCV con soporte de detección de rostros no está disponible en el servidor."
+            .to_string();
+    }
+    "No se pudo seguir el rostro en este clip.".to_string()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn auto_reframe_sync(
     path: &str,
@@ -75,10 +93,11 @@ fn auto_reframe_sync(
     let _job = try_acquire_heavy_job("seguimiento de rostro")?;
     let py = find_python_for_opencv_haar()
         .ok_or("OpenCV con soporte de detección de rostros no está disponible en el servidor.")?;
-    let safe_dur = source_duration.max(0.5);
-    let safe_speed = speed.clamp(0.5, 2.0);
+    let safe_start = if source_start.is_finite() { source_start.max(0.0) } else { 0.0 };
+    let safe_dur = if source_duration.is_finite() { source_duration.max(0.5) } else { 0.5 };
+    let safe_speed = if speed.is_finite() { speed.clamp(0.5, 2.0) } else { 1.0 };
     let py_script = r#"
-import json, math, sys
+import json, math, os, sys
 import cv2
 
 path = sys.argv[1]
@@ -90,10 +109,25 @@ cap = cv2.VideoCapture(path)
 if not cap.isOpened():
     raise RuntimeError("No se pudo abrir el video con OpenCV")
 
-frontal = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-profile = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_profileface.xml")
+hc = cv2.data.haarcascades
+frontal = cv2.CascadeClassifier(os.path.join(hc, "haarcascade_frontalface_default.xml"))
+profile = cv2.CascadeClassifier(os.path.join(hc, "haarcascade_profileface.xml"))
 if frontal.empty() or profile.empty():
     raise RuntimeError("No se pudieron cargar los modelos de detección de rostro de OpenCV.")
+
+def detect_faces(g):
+    found = frontal.detectMultiScale(g, scaleFactor=1.12, minNeighbors=4, minSize=(22, 22))
+    if len(found) > 0:
+        return found
+    found = profile.detectMultiScale(g, scaleFactor=1.12, minNeighbors=4, minSize=(22, 22))
+    if len(found) > 0:
+        return found
+    flipped = cv2.flip(g, 1)
+    found_r = profile.detectMultiScale(flipped, scaleFactor=1.12, minNeighbors=4, minSize=(22, 22))
+    if len(found_r) > 0:
+        gw = g.shape[1]
+        return [(gw - (fx + fw), fy, fw, fh) for (fx, fy, fw, fh) in found_r]
+    return ()
 
 step_sec = 0.4 if dur_s <= 60 else (0.75 if dur_s <= 240 else 1.2)
 samples = []
@@ -140,10 +174,11 @@ while t <= dur_s:
     scale = 320.0 / max(1, w)
     small = cv2.resize(frame, (320, max(120, int(h * scale))))
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-    gray = cv2.equalizeHist(gray)
-    faces = frontal.detectMultiScale(gray, scaleFactor=1.12, minNeighbors=4, minSize=(22, 22))
+    # Try raw grayscale first: global equalizeHist crushes facial contrast on uniform backgrounds
+    # (walls, studio backdrops, sky). Fall back to equalizeHist only for dark/low-contrast frames.
+    faces = detect_faces(gray)
     if len(faces) == 0:
-        faces = profile.detectMultiScale(gray, scaleFactor=1.12, minNeighbors=4, minSize=(22, 22))
+        faces = detect_faces(cv2.equalizeHist(gray))
     if len(faces) > 0:
         if found_any:
             def score_face(b):
@@ -206,7 +241,7 @@ print("DORY_REFRAME_JSON:" + json.dumps(payload))
             "-c",
             py_script,
             path,
-            &format!("{source_start:.3}"),
+            &format!("{safe_start:.3}"),
             &format!("{safe_dur:.3}"),
             &format!("{safe_speed:.3}"),
             &format!("{:.4}", crop_x.clamp(0.0, 0.9)),
@@ -231,7 +266,8 @@ print("DORY_REFRAME_JSON:" + json.dumps(payload))
     }
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("No se pudo seguir el rostro: {}", err.trim()));
+        tracing::warn!(error = %err.trim(), "Reframe Python process failed");
+        return Err(format_reframe_error(&err));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     let json_payload = stdout
@@ -241,4 +277,26 @@ print("DORY_REFRAME_JSON:" + json.dumps(payload))
         .ok_or_else(|| "No se detectó un movimiento de rostro válido.".to_string())?;
     serde_json::from_str::<Vec<ReframePoint>>(json_payload)
         .map_err(|e| format!("No se pudieron leer las posiciones del rostro: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_reframe_error;
+
+    #[test]
+    fn hides_python_traceback_and_paths_in_reframe_errors() {
+        let tb = "moov atom not found\nTraceback (most recent call last):\n  File \"<string>\", line 12, in <module>\nRuntimeError: No se pudo abrir el video con OpenCV";
+        assert_eq!(
+            format_reframe_error(tb),
+            "No se pudo abrir el video para seguir el rostro."
+        );
+        assert_eq!(
+            format_reframe_error("AttributeError: module 'cv2' has no attribute 'CascadeClassifier'"),
+            "OpenCV con soporte de detección de rostros no está disponible en el servidor."
+        );
+        assert_eq!(
+            format_reframe_error("unexpected crash at /data/sessions/abc/uploads/x.mp4"),
+            "No se pudo seguir el rostro en este clip."
+        );
+    }
 }

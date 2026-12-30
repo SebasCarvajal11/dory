@@ -677,13 +677,14 @@ pub async fn record_recent(Json(req): Json<RecordRecentReq>) -> Json<Vec<RecentP
 pub async fn ai_status() -> Json<serde_json::Value> {
     let status = crate::core::session::spawn_blocking_in_session(|| {
         use crate::core::python_runtime::{
-            available_ram_mb, find_onnx_model, find_python_bin, find_python_for_module,
-            find_python_for_opencv_haar, find_vocal_model, recommended_whisper_model,
+            available_ram_mb, find_onnx_model, find_vocal_model, probe_ai_runtime,
+            recommended_whisper_model,
         };
-        let py = find_python_bin();
-        let has_whisper = find_python_for_module("faster_whisper").is_some();
-        let has_opencv = find_python_for_opencv_haar().is_some();
-        let has_onnx = find_python_for_module("onnxruntime").is_some();
+        let probe = probe_ai_runtime();
+        let py = probe.python_bin;
+        let has_whisper = probe.has_whisper;
+        let has_opencv = probe.has_opencv_haar;
+        let has_onnx = probe.has_onnxruntime;
         let bg_model = find_onnx_model().is_some();
         let vocal_model = find_vocal_model().is_some();
         let free_ram_mb = available_ram_mb();

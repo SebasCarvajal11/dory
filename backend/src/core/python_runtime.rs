@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::core::exec::silent_command;
 
@@ -37,7 +36,7 @@ pub fn find_python_bin() -> Option<PathBuf> {
 }
 
 fn can_run_python_check(python: &Path, check_script: &str) -> bool {
-    Command::new(python)
+    silent_command(&python.to_string_lossy())
         .args(["-c", check_script])
         .output()
         .map(|o| o.status.success())
@@ -54,6 +53,95 @@ pub fn find_python_for_module(module: &str) -> Option<PathBuf> {
         Some(py)
     } else {
         None
+    }
+}
+
+pub fn find_python_for_modules(modules: &[&str]) -> Option<PathBuf> {
+    let py = find_python_bin()?;
+    let script = modules
+        .iter()
+        .map(|m| format!("import {m}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    if can_run_python_check(&py, &script) {
+        Some(py)
+    } else {
+        None
+    }
+}
+
+pub struct AiRuntimeProbe {
+    pub python_bin: Option<PathBuf>,
+    pub has_whisper: bool,
+    pub has_opencv_haar: bool,
+    pub has_onnxruntime: bool,
+}
+
+/// Probes all AI Python capabilities in a single subprocess to avoid spawning
+/// multiple heavy Python interpreters per `/api/studio/ai/status` request.
+pub fn probe_ai_runtime() -> AiRuntimeProbe {
+    let Some(py) = find_python_bin() else {
+        return AiRuntimeProbe {
+            python_bin: None,
+            has_whisper: false,
+            has_opencv_haar: false,
+            has_onnxruntime: false,
+        };
+    };
+    let script = r#"
+import json, os
+
+def has_mod(name):
+    try:
+        __import__(name)
+        return True
+    except Exception:
+        return False
+
+has_cv = False
+try:
+    import cv2
+    hc = getattr(getattr(cv2, "data", None), "haarcascades", "")
+    if hasattr(cv2, "CascadeClassifier") and hc:
+        ok = True
+        for n in ("haarcascade_frontalface_default.xml", "haarcascade_profileface.xml"):
+            p = os.path.join(hc, n)
+            if not os.path.isfile(p) or os.path.getsize(p) == 0 or cv2.CascadeClassifier(p).empty():
+                ok = False
+                break
+        has_cv = ok
+except Exception:
+    has_cv = False
+
+print(json.dumps({
+    "whisper": has_mod("faster_whisper"),
+    "opencv": has_cv,
+    "onnxruntime": has_mod("onnxruntime"),
+}))
+"#;
+    let out = silent_command(&py.to_string_lossy())
+        .args(["-c", script])
+        .output();
+    if let Ok(o) = out {
+        if o.status.success() {
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) {
+                return AiRuntimeProbe {
+                    python_bin: Some(py),
+                    has_whisper: v.get("whisper").and_then(|x| x.as_bool()).unwrap_or(false),
+                    has_opencv_haar: v.get("opencv").and_then(|x| x.as_bool()).unwrap_or(false),
+                    has_onnxruntime: v
+                        .get("onnxruntime")
+                        .and_then(|x| x.as_bool())
+                        .unwrap_or(false),
+                };
+            }
+        }
+    }
+    AiRuntimeProbe {
+        python_bin: Some(py),
+        has_whisper: false,
+        has_opencv_haar: false,
+        has_onnxruntime: false,
     }
 }
 

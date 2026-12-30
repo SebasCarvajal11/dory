@@ -266,12 +266,25 @@ fn format_silence_error(stderr: &str) -> String {
     {
         return "Este clip no tiene pista de audio.".to_string();
     }
-    let detail = stderr
+    if lower.contains("invalid data found when processing input")
+        || lower.contains("moov atom not found")
+        || lower.contains("could not find codec")
+        || lower.contains("end of file")
+    {
+        return "El archivo de audio o video está dañado o no es válido.".to_string();
+    }
+    let raw = stderr
         .lines()
         .rev()
         .find(|l| !l.trim().is_empty())
         .unwrap_or("Error desconocido")
         .trim();
+    // Avoid leaking internal server filesystem paths (e.g. /data/sessions/<sid>/uploads/...)
+    let detail = if raw.contains(": ") && (raw.starts_with('/') || raw.contains("/sessions/")) {
+        raw.rsplit(": ").next().unwrap_or("Error desconocido").trim()
+    } else {
+        raw
+    };
     format!("No se pudieron analizar los silencios: {detail}")
 }
 
@@ -550,8 +563,14 @@ mod tests {
     #[test]
     fn keeps_last_non_empty_line_for_other_silence_errors() {
         assert_eq!(
-            format_silence_error("line 1\nInvalid data found when processing input\n\n"),
-            "No se pudieron analizar los silencios: Invalid data found when processing input"
+            format_silence_error(
+                "/data/sessions/5887f883/uploads/corrupt.mp4: Invalid data found when processing input\n"
+            ),
+            "El archivo de audio o video está dañado o no es válido."
+        );
+        assert_eq!(
+            format_silence_error("/data/sessions/5887f883/uploads/x.mp4: Permission denied\n\n"),
+            "No se pudieron analizar los silencios: Permission denied"
         );
         assert_eq!(
             format_silence_error("   \n"),

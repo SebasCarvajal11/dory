@@ -11,7 +11,7 @@ use crate::core::job_control::{
     unique_stamp,
 };
 use crate::core::python_runtime::{
-    find_onnx_model, find_python_for_module, find_python_for_opencv_haar,
+    find_onnx_model, find_python_for_modules, find_python_for_opencv_haar,
 };
 
 const MAX_BG_VIDEO_SECS: f64 = 90.0;
@@ -94,7 +94,7 @@ fn remove_bg_sync(
     }
     let model_path = find_onnx_model();
     let (py, use_onnx) = if model_path.is_some() {
-        if let Some(ort_py) = find_python_for_module("onnxruntime") {
+        if let Some(ort_py) = find_python_for_modules(&["onnxruntime", "cv2", "numpy"]) {
             (ort_py, true)
         } else if let Some(cv_py) = find_python_for_opencv_haar() {
             (cv_py, false)
@@ -156,8 +156,8 @@ else:
     sw, sh = max(32, int(w * scale)), max(32, int(h * scale))
     small = cv2.resize(img, (sw, sh))
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-    cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-    faces = cascade.detectMultiScale(gray, 1.15, 4, minSize=(24, 24))
+    cascade = cv2.CascadeClassifier(os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml"))
+    faces = () if cascade.empty() else cascade.detectMultiScale(gray, 1.15, 4, minSize=(24, 24))
     mask = np.zeros((sh, sw), np.uint8)
     if len(faces) > 0:
         fx, fy, fw, fh = max(faces, key=lambda b: b[2] * b[3])
@@ -230,7 +230,7 @@ encoded.tofile(dst)
     let out_str = out_mask.to_string_lossy().to_string();
     let safe_dur = source_duration.max(0.5);
     let py_script = r#"
-import sys, os, subprocess
+import math, sys, os, subprocess
 import cv2
 import numpy as np
 
@@ -240,7 +240,8 @@ probed_h = int(sys.argv[8]) if len(sys.argv) > 8 else 0
 cap = cv2.VideoCapture(src)
 if not cap.isOpened():
     raise RuntimeError("No se pudo abrir el video")
-src_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+raw_fps = cap.get(cv2.CAP_PROP_FPS)
+src_fps = raw_fps if (raw_fps and math.isfinite(raw_fps) and 1.0 <= raw_fps <= 240.0) else 30.0
 fps = min(src_fps, 15.0)
 if probed_w > 0 and probed_h > 0:
     orig_w, orig_h = probed_w, probed_h
@@ -266,7 +267,9 @@ if use_onnx:
     mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
     std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 else:
-    cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    cascade = cv2.CascadeClassifier(os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml"))
+    if cascade.empty():
+        raise RuntimeError("No se pudieron cargar los modelos de detección de rostro de OpenCV.")
 
 dec_cmd = [ffmpeg, "-hide_banner", "-loglevel", "error"]
 if ss > 0.01:
