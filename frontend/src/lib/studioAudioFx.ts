@@ -15,8 +15,7 @@ interface PitchTapSet {
   envB: AudioBufferSourceNode;
 }
 
-interface MediaAudioGraph {
-  src: MediaElementAudioSourceNode;
+interface FullFxChain {
   hp: BiquadFilterNode;
   eqLow: BiquadFilterNode;
   eqHigh: BiquadFilterNode;
@@ -35,16 +34,29 @@ interface MediaAudioGraph {
   delay: DelayNode;
   feedback: GainNode;
   wet: GainNode;
-  gain: GainNode;
 }
 
-function stopPitchTaps(g: MediaAudioGraph) {
-  if (!g.pitchTaps) return;
-  for (const node of [g.pitchTaps.modA, g.pitchTaps.modB, g.pitchTaps.envA, g.pitchTaps.envB]) {
+interface MediaAudioGraph {
+  src: MediaElementAudioSourceNode;
+  gain: GainNode;
+  fx: FullFxChain | null;
+  // Last applied parameter snapshot to avoid redundant setTargetAtTime calls per frame
+  lastMuted: boolean | null;
+  lastGain: number;
+  lastHpFreq: number;
+  lastEqKey: string;
+  lastFxKey: string;
+  lastEchoOn: boolean | null;
+  lastUseComp: boolean | null;
+}
+
+function stopPitchTaps(chain: FullFxChain) {
+  if (!chain.pitchTaps) return;
+  for (const node of [chain.pitchTaps.modA, chain.pitchTaps.modB, chain.pitchTaps.envA, chain.pitchTaps.envB]) {
     try { node.stop(); } catch { /* already stopped */ }
     try { node.disconnect(); } catch { /* already disconnected */ }
   }
-  g.pitchTaps = null;
+  chain.pitchTaps = null;
 }
 
 function buildLoopingRampBuffer(
@@ -66,66 +78,65 @@ function buildLoopingRampBuffer(
 
 function updatePitchShifter(
   ctx: AudioContext,
-  g: MediaAudioGraph,
+  chain: FullFxChain,
   mode: "none" | "deep" | "high",
   now: number
 ) {
-  if (g.pitchMode !== mode) {
-    stopPitchTaps(g);
-    g.pitchMode = mode;
-    if (mode === "deep" || mode === "high") {
-      // Exact time-domain pitch shift via 2-tap modulated DelayNode with Hann crossfade:
-      // d(delay)/dt = 1 - ratio  =>  read rate = ratio (0.80x deep, 1.25x high)
-      const ratio = mode === "deep" ? 0.8 : 1.25;
-      const winSec = 0.08;
-      const minDelay = 0.005;
-      const slope = 1 - ratio;
-      const cycleSec = winSec / Math.abs(slope);
+  if (chain.pitchMode === mode) return;
+  stopPitchTaps(chain);
+  chain.pitchMode = mode;
+  if (mode === "deep" || mode === "high") {
+    // Exact time-domain pitch shift via 2-tap modulated DelayNode with Hann crossfade:
+    // d(delay)/dt = 1 - ratio  =>  read rate = ratio (0.80x deep, 1.25x high)
+    const ratio = mode === "deep" ? 0.8 : 1.25;
+    const winSec = 0.08;
+    const minDelay = 0.005;
+    const slope = 1 - ratio;
+    const cycleSec = winSec / Math.abs(slope);
 
-      const makeMod = (phaseOffset: number) => {
-        const s = ctx.createBufferSource();
-        s.buffer = buildLoopingRampBuffer(ctx, cycleSec, phaseOffset, (p) =>
-          slope > 0 ? minDelay + p * winSec : minDelay + (1 - p) * winSec
-        );
-        s.loop = true;
-        return s;
-      };
-      const makeEnv = (phaseOffset: number) => {
-        const s = ctx.createBufferSource();
-        // Hann window: two taps offset by 0.5 sum to constant 1.0 and hit 0 at wrap point
-        s.buffer = buildLoopingRampBuffer(ctx, cycleSec, phaseOffset, (p) =>
-          0.5 * (1 - Math.cos(2 * Math.PI * p))
-        );
-        s.loop = true;
-        return s;
-      };
+    const makeMod = (phaseOffset: number) => {
+      const s = ctx.createBufferSource();
+      s.buffer = buildLoopingRampBuffer(ctx, cycleSec, phaseOffset, (p) =>
+        slope > 0 ? minDelay + p * winSec : minDelay + (1 - p) * winSec
+      );
+      s.loop = true;
+      return s;
+    };
+    const makeEnv = (phaseOffset: number) => {
+      const s = ctx.createBufferSource();
+      // Hann window: two taps offset by 0.5 sum to constant 1.0 and hit 0 at wrap point
+      s.buffer = buildLoopingRampBuffer(ctx, cycleSec, phaseOffset, (p) =>
+        0.5 * (1 - Math.cos(2 * Math.PI * p))
+      );
+      s.loop = true;
+      return s;
+    };
 
-      const modA = makeMod(0);
-      const modB = makeMod(0.5);
-      const envA = makeEnv(0);
-      const envB = makeEnv(0.5);
+    const modA = makeMod(0);
+    const modB = makeMod(0.5);
+    const envA = makeEnv(0);
+    const envB = makeEnv(0.5);
 
-      g.pitchDelayA.delayTime.setValueAtTime(0, now);
-      g.pitchDelayB.delayTime.setValueAtTime(0, now);
-      g.pitchWinA.gain.setValueAtTime(0, now);
-      g.pitchWinB.gain.setValueAtTime(0, now);
+    chain.pitchDelayA.delayTime.setValueAtTime(0, now);
+    chain.pitchDelayB.delayTime.setValueAtTime(0, now);
+    chain.pitchWinA.gain.setValueAtTime(0, now);
+    chain.pitchWinB.gain.setValueAtTime(0, now);
 
-      modA.connect(g.pitchDelayA.delayTime);
-      modB.connect(g.pitchDelayB.delayTime);
-      envA.connect(g.pitchWinA.gain);
-      envB.connect(g.pitchWinB.gain);
+    modA.connect(chain.pitchDelayA.delayTime);
+    modB.connect(chain.pitchDelayB.delayTime);
+    envA.connect(chain.pitchWinA.gain);
+    envB.connect(chain.pitchWinB.gain);
 
-      modA.start(now);
-      modB.start(now);
-      envA.start(now);
-      envB.start(now);
-      g.pitchTaps = { modA, modB, envA, envB };
-    }
+    modA.start(now);
+    modB.start(now);
+    envA.start(now);
+    envB.start(now);
+    chain.pitchTaps = { modA, modB, envA, envB };
   }
 
   const active = mode === "deep" || mode === "high";
-  g.pitchDry.gain.setTargetAtTime(active ? 0 : 1, now, 0.02);
-  g.pitchWet.gain.setTargetAtTime(active ? 1 : 0, now, 0.02);
+  chain.pitchDry.gain.setTargetAtTime(active ? 0 : 1, now, 0.02);
+  chain.pitchWet.gain.setTargetAtTime(active ? 1 : 0, now, 0.02);
 }
 
 let sharedCtx: AudioContext | null = null;
@@ -145,19 +156,25 @@ function installResumeHook() {
   window.addEventListener("keydown", resume, { passive: true });
 }
 
+function getSharedLimiter(ctx: AudioContext): DynamicsCompressorNode {
+  if (!sharedLimiter) {
+    sharedLimiter = ctx.createDynamicsCompressor();
+    sharedLimiter.threshold.value = -1.5;
+    sharedLimiter.knee.value = 3;
+    sharedLimiter.ratio.value = 12;
+    sharedLimiter.attack.value = 0.003;
+    sharedLimiter.release.value = 0.08;
+    sharedLimiter.connect(ctx.destination);
+  }
+  return sharedLimiter;
+}
+
 function getAudioContext(): AudioContext | null {
   try {
     installResumeHook();
     if (!sharedCtx) {
       const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       sharedCtx = new Ctx();
-      sharedLimiter = sharedCtx.createDynamicsCompressor();
-      sharedLimiter.threshold.value = -1.5;
-      sharedLimiter.knee.value = 3;
-      sharedLimiter.ratio.value = 12;
-      sharedLimiter.attack.value = 0.003;
-      sharedLimiter.release.value = 0.08;
-      sharedLimiter.connect(sharedCtx.destination);
     }
     if (sharedCtx.state === "suspended") void sharedCtx.resume().catch(() => {});
     return sharedCtx;
@@ -166,76 +183,118 @@ function getAudioContext(): AudioContext | null {
   }
 }
 
-function ensureGraph(el: HTMLMediaElement, ctx: AudioContext): MediaAudioGraph | null {
+function attachFullFxChain(g: MediaAudioGraph, ctx: AudioContext): FullFxChain {
+  if (g.fx) return g.fx;
+  // Rewire lightweight `src -> gain -> destination` into the full FX chain once
+  try { g.src.disconnect(g.gain); } catch { /* ignore */ }
+  try { g.gain.disconnect(ctx.destination); } catch { /* ignore */ }
+
+  const hp = ctx.createBiquadFilter();
+  hp.type = "highpass";
+  const eqLow = ctx.createBiquadFilter();
+  eqLow.type = "peaking";
+  const eqHigh = ctx.createBiquadFilter();
+  eqHigh.type = "peaking";
+  const fxHp = ctx.createBiquadFilter();
+  fxHp.type = "highpass";
+  const fxLp = ctx.createBiquadFilter();
+  fxLp.type = "lowpass";
+  const fxMid = ctx.createBiquadFilter();
+  fxMid.type = "peaking";
+  const pitchDry = ctx.createGain();
+  pitchDry.gain.value = 1;
+  const pitchWet = ctx.createGain();
+  pitchWet.gain.value = 0;
+  const pitchDelayA = ctx.createDelay(0.25);
+  const pitchDelayB = ctx.createDelay(0.25);
+  const pitchWinA = ctx.createGain();
+  pitchWinA.gain.value = 0;
+  const pitchWinB = ctx.createGain();
+  pitchWinB.gain.value = 0;
+  const comp = ctx.createDynamicsCompressor();
+  const delay = ctx.createDelay(0.5);
+  delay.delayTime.value = 0.18;
+  const feedback = ctx.createGain();
+  feedback.gain.value = 0;
+  const wet = ctx.createGain();
+  wet.gain.value = 0;
+
+  g.src.connect(hp);
+  hp.connect(eqLow);
+  eqLow.connect(eqHigh);
+  eqHigh.connect(fxHp);
+  fxHp.connect(fxLp);
+  fxLp.connect(fxMid);
+  fxMid.connect(pitchDry);
+  pitchDry.connect(comp);
+  fxMid.connect(pitchDelayA);
+  pitchDelayA.connect(pitchWinA);
+  pitchWinA.connect(pitchWet);
+  fxMid.connect(pitchDelayB);
+  pitchDelayB.connect(pitchWinB);
+  pitchWinB.connect(pitchWet);
+  pitchWet.connect(comp);
+  comp.connect(g.gain);
+
+  comp.connect(delay);
+  delay.connect(feedback);
+  feedback.connect(delay);
+  delay.connect(wet);
+  wet.connect(g.gain);
+
+  g.gain.connect(getSharedLimiter(ctx));
+
+  const chain: FullFxChain = {
+    hp, eqLow, eqHigh, fxHp, fxLp, fxMid,
+    pitchDry, pitchWet, pitchDelayA, pitchDelayB, pitchWinA, pitchWinB,
+    pitchMode: "none", pitchTaps: null,
+    comp, delay, feedback, wet,
+  };
+  g.fx = chain;
+  // Reset cached FX state so all parameters are initialized on first pass
+  g.lastHpFreq = -1;
+  g.lastEqKey = "";
+  g.lastFxKey = "";
+  g.lastEchoOn = null;
+  g.lastUseComp = null;
+  return chain;
+}
+
+function ensureSimpleGraph(el: HTMLMediaElement, ctx: AudioContext): MediaAudioGraph | null {
   const existing = graphs.get(el);
   if (existing) return existing;
   try {
     const src = ctx.createMediaElementSource(el);
-    const hp = ctx.createBiquadFilter();
-    hp.type = "highpass";
-    const eqLow = ctx.createBiquadFilter();
-    eqLow.type = "peaking";
-    const eqHigh = ctx.createBiquadFilter();
-    eqHigh.type = "peaking";
-    const fxHp = ctx.createBiquadFilter();
-    fxHp.type = "highpass";
-    const fxLp = ctx.createBiquadFilter();
-    fxLp.type = "lowpass";
-    const fxMid = ctx.createBiquadFilter();
-    fxMid.type = "peaking";
-    const pitchDry = ctx.createGain();
-    pitchDry.gain.value = 1;
-    const pitchWet = ctx.createGain();
-    pitchWet.gain.value = 0;
-    const pitchDelayA = ctx.createDelay(0.25);
-    const pitchDelayB = ctx.createDelay(0.25);
-    const pitchWinA = ctx.createGain();
-    pitchWinA.gain.value = 0;
-    const pitchWinB = ctx.createGain();
-    pitchWinB.gain.value = 0;
-    const comp = ctx.createDynamicsCompressor();
-    const delay = ctx.createDelay(0.5);
-    delay.delayTime.value = 0.18;
-    const feedback = ctx.createGain();
-    const wet = ctx.createGain();
     const gain = ctx.createGain();
-
-    src.connect(hp);
-    hp.connect(eqLow);
-    eqLow.connect(eqHigh);
-    eqHigh.connect(fxHp);
-    fxHp.connect(fxLp);
-    fxLp.connect(fxMid);
-    fxMid.connect(pitchDry);
-    pitchDry.connect(comp);
-    fxMid.connect(pitchDelayA);
-    pitchDelayA.connect(pitchWinA);
-    pitchWinA.connect(pitchWet);
-    fxMid.connect(pitchDelayB);
-    pitchDelayB.connect(pitchWinB);
-    pitchWinB.connect(pitchWet);
-    pitchWet.connect(comp);
-    comp.connect(gain);
-
-    comp.connect(delay);
-    delay.connect(feedback);
-    feedback.connect(delay);
-    delay.connect(wet);
-    wet.connect(gain);
-
-    gain.connect(sharedLimiter ?? ctx.destination);
-
+    gain.gain.value = 1;
+    src.connect(gain);
+    gain.connect(ctx.destination);
     const g: MediaAudioGraph = {
-      src, hp, eqLow, eqHigh, fxHp, fxLp, fxMid,
-      pitchDry, pitchWet, pitchDelayA, pitchDelayB, pitchWinA, pitchWinB,
-      pitchMode: "none", pitchTaps: null,
-      comp, delay, feedback, wet, gain,
+      src,
+      gain,
+      fx: null,
+      lastMuted: null,
+      lastGain: -1,
+      lastHpFreq: -1,
+      lastEqKey: "",
+      lastFxKey: "",
+      lastEchoOn: null,
+      lastUseComp: null,
     };
     graphs.set(el, g);
     return g;
   } catch {
     return null;
   }
+}
+
+function ensureGraph(el: HTMLMediaElement, ctx: AudioContext, requireFullFx: boolean): MediaAudioGraph | null {
+  const g = ensureSimpleGraph(el, ctx);
+  if (!g) return null;
+  if (requireFullFx && !g.fx) {
+    attachFullFxChain(g, ctx);
+  }
+  return g;
 }
 
 function needsAudioGraph(gain: number, fx: AudioFxConfig): boolean {
@@ -256,16 +315,23 @@ export function disposeStudioAudioFx(el: HTMLMediaElement | null | undefined) {
   // one createMediaElementSource(el) per HTMLMediaElement lifetime, so
   // disconnecting leaves the element permanently silent on reuse/StrictMode.
   // Because `graphs` is a WeakMap, GC collects it when the DOM node goes away.
-  stopPitchTaps(g);
-  g.pitchMode = "none";
+  if (g.fx) {
+    stopPitchTaps(g.fx);
+    g.fx.pitchMode = "none";
+  }
+  g.lastMuted = true;
+  g.lastGain = 0;
+  g.lastEchoOn = false;
   if (sharedCtx) {
     const now = sharedCtx.currentTime;
     try {
-      g.feedback.gain.cancelScheduledValues(now);
-      g.wet.gain.cancelScheduledValues(now);
+      if (g.fx) {
+        g.fx.feedback.gain.cancelScheduledValues(now);
+        g.fx.wet.gain.cancelScheduledValues(now);
+        g.fx.feedback.gain.setValueAtTime(0, now);
+        g.fx.wet.gain.setValueAtTime(0, now);
+      }
       g.gain.gain.cancelScheduledValues(now);
-      g.feedback.gain.setValueAtTime(0, now);
-      g.wet.gain.setValueAtTime(0, now);
       g.gain.gain.setValueAtTime(0, now);
     } catch { /* context may already be closed */ }
   }
@@ -287,13 +353,22 @@ export function applyStudioAudioFx(
     const existing = graphs.get(el);
     if (existing && sharedCtx) {
       el.muted = false;
-      const now = sharedCtx.currentTime;
-      existing.gain.gain.setTargetAtTime(0, now, 0.025);
-      existing.feedback.gain.setTargetAtTime(0, now, 0.02);
-      existing.wet.gain.setTargetAtTime(0, now, 0.02);
-      if (existing.pitchMode !== "none") {
-        stopPitchTaps(existing);
-        existing.pitchMode = "none";
+      if (existing.lastMuted !== true) {
+        existing.lastMuted = true;
+        existing.lastGain = 0;
+        const now = sharedCtx.currentTime;
+        existing.gain.gain.setTargetAtTime(0, now, 0.025);
+        if (existing.fx) {
+          existing.fx.feedback.gain.setTargetAtTime(0, now, 0.02);
+          existing.fx.wet.gain.setTargetAtTime(0, now, 0.02);
+          existing.lastEchoOn = false;
+          if (existing.fx.pitchMode !== "none") {
+            stopPitchTaps(existing.fx);
+            existing.fx.pitchMode = "none";
+            existing.fx.pitchDry.gain.setTargetAtTime(1, now, 0.02);
+            existing.fx.pitchWet.gain.setTargetAtTime(0, now, 0.02);
+          }
+        }
       }
     } else {
       el.muted = true;
@@ -303,8 +378,11 @@ export function applyStudioAudioFx(
   }
 
   el.muted = false;
-  const iosForceGainNode = isIosWebKit() && Math.abs(targetGain - 1) > 0.01;
-  if (!graphs.has(el) && !needsAudioGraph(targetGain, fx) && !iosForceGainNode) {
+  const requireFullFx = needsAudioGraph(targetGain, fx);
+  // On iOS WebKit HTMLMediaElement.volume is read-only; use a lightweight 2-node gain-only graph
+  // when no EQ/FX/compression/boost is active instead of allocating the full 12+ node chain.
+  const iosNeedsSimpleGain = isIosWebKit() && Math.abs(targetGain - 1) > 0.01;
+  if (!graphs.has(el) && !requireFullFx && !iosNeedsSimpleGain) {
     el.volume = Math.max(0, Math.min(1, targetGain));
     return;
   }
@@ -314,7 +392,7 @@ export function applyStudioAudioFx(
     el.volume = Math.max(0, Math.min(1, targetGain));
     return;
   }
-  const g = ensureGraph(el, ctx);
+  const g = ensureGraph(el, ctx, requireFullFx);
   if (!g) {
     el.volume = Math.max(0, Math.min(1, targetGain));
     return;
@@ -322,65 +400,90 @@ export function applyStudioAudioFx(
 
   const now = ctx.currentTime;
   el.volume = 1;
+  g.lastMuted = false;
 
-  // Highpass cleanup (enhanceVoice / EQ)
-  const hpFreq =
-    fx.voiceEq === "clarity" ? 100
-      : fx.voiceEq === "podcast" || fx.voiceEq === "broadcast" ? 85
-        : fx.voiceEq === "natural" ? 75
-          : fx.enhanceVoice && fx.isSpeech ? 80 : 10;
-  g.hp.frequency.setTargetAtTime(hpFreq, now, 0.02);
+  const chain = g.fx;
+  if (chain) {
+    // Highpass cleanup (enhanceVoice / EQ)
+    const hpFreq =
+      fx.voiceEq === "clarity" ? 100
+        : fx.voiceEq === "podcast" || fx.voiceEq === "broadcast" ? 85
+          : fx.voiceEq === "natural" ? 75
+            : fx.enhanceVoice && fx.isSpeech ? 80 : 10;
+    if (g.lastHpFreq !== hpFreq) {
+      g.lastHpFreq = hpFreq;
+      chain.hp.frequency.setTargetAtTime(hpFreq, now, 0.02);
+    }
 
-  // Voice EQ bands matching FFmpeg studio_filters.rs (smooth parameter ramps)
-  if (fx.voiceEq === "natural") {
-    g.eqLow.frequency.setTargetAtTime(220, now, 0.02); g.eqLow.Q.setTargetAtTime(1.0, now, 0.02); g.eqLow.gain.setTargetAtTime(-1.5, now, 0.02);
-    g.eqHigh.frequency.setTargetAtTime(3200, now, 0.02); g.eqHigh.Q.setTargetAtTime(1.0, now, 0.02); g.eqHigh.gain.setTargetAtTime(1.5, now, 0.02);
-  } else if (fx.voiceEq === "podcast") {
-    g.eqLow.frequency.setTargetAtTime(160, now, 0.02); g.eqLow.Q.setTargetAtTime(1.2, now, 0.02); g.eqLow.gain.setTargetAtTime(3.0, now, 0.02);
-    g.eqHigh.frequency.setTargetAtTime(3500, now, 0.02); g.eqHigh.Q.setTargetAtTime(1.0, now, 0.02); g.eqHigh.gain.setTargetAtTime(2.5, now, 0.02);
-  } else if (fx.voiceEq === "clarity") {
-    g.eqLow.frequency.setTargetAtTime(280, now, 0.02); g.eqLow.Q.setTargetAtTime(1.0, now, 0.02); g.eqLow.gain.setTargetAtTime(-2.5, now, 0.02);
-    g.eqHigh.frequency.setTargetAtTime(4200, now, 0.02); g.eqHigh.Q.setTargetAtTime(1.0, now, 0.02); g.eqHigh.gain.setTargetAtTime(3.5, now, 0.02);
-  } else if (fx.voiceEq === "broadcast") {
-    g.eqLow.frequency.setTargetAtTime(180, now, 0.02); g.eqLow.Q.setTargetAtTime(1.0, now, 0.02); g.eqLow.gain.setTargetAtTime(2.5, now, 0.02);
-    g.eqHigh.frequency.setTargetAtTime(3600, now, 0.02); g.eqHigh.Q.setTargetAtTime(1.0, now, 0.02); g.eqHigh.gain.setTargetAtTime(3.0, now, 0.02);
-  } else {
-    g.eqLow.gain.setTargetAtTime(0, now, 0.02);
-    g.eqHigh.gain.setTargetAtTime(0, now, 0.02);
+    // Voice EQ bands matching FFmpeg studio_filters.rs (smooth parameter ramps)
+    const eqKey = fx.voiceEq || "none";
+    if (g.lastEqKey !== eqKey) {
+      g.lastEqKey = eqKey;
+      if (eqKey === "natural") {
+        chain.eqLow.frequency.setTargetAtTime(220, now, 0.02); chain.eqLow.Q.setTargetAtTime(1.0, now, 0.02); chain.eqLow.gain.setTargetAtTime(-1.5, now, 0.02);
+        chain.eqHigh.frequency.setTargetAtTime(3200, now, 0.02); chain.eqHigh.Q.setTargetAtTime(1.0, now, 0.02); chain.eqHigh.gain.setTargetAtTime(1.5, now, 0.02);
+      } else if (eqKey === "podcast") {
+        chain.eqLow.frequency.setTargetAtTime(160, now, 0.02); chain.eqLow.Q.setTargetAtTime(1.2, now, 0.02); chain.eqLow.gain.setTargetAtTime(3.0, now, 0.02);
+        chain.eqHigh.frequency.setTargetAtTime(3500, now, 0.02); chain.eqHigh.Q.setTargetAtTime(1.0, now, 0.02); chain.eqHigh.gain.setTargetAtTime(2.5, now, 0.02);
+      } else if (eqKey === "clarity") {
+        chain.eqLow.frequency.setTargetAtTime(280, now, 0.02); chain.eqLow.Q.setTargetAtTime(1.0, now, 0.02); chain.eqLow.gain.setTargetAtTime(-2.5, now, 0.02);
+        chain.eqHigh.frequency.setTargetAtTime(4200, now, 0.02); chain.eqHigh.Q.setTargetAtTime(1.0, now, 0.02); chain.eqHigh.gain.setTargetAtTime(3.5, now, 0.02);
+      } else if (eqKey === "broadcast") {
+        chain.eqLow.frequency.setTargetAtTime(180, now, 0.02); chain.eqLow.Q.setTargetAtTime(1.0, now, 0.02); chain.eqLow.gain.setTargetAtTime(2.5, now, 0.02);
+        chain.eqHigh.frequency.setTargetAtTime(3600, now, 0.02); chain.eqHigh.Q.setTargetAtTime(1.0, now, 0.02); chain.eqHigh.gain.setTargetAtTime(3.0, now, 0.02);
+      } else {
+        chain.eqLow.gain.setTargetAtTime(0, now, 0.02);
+        chain.eqHigh.gain.setTargetAtTime(0, now, 0.02);
+      }
+    }
+
+    // Voice FX matching FFmpeg studio_filters.rs
+    const fxKey = fx.voiceEffect || "none";
+    if (g.lastFxKey !== fxKey) {
+      g.lastFxKey = fxKey;
+      chain.fxHp.frequency.setTargetAtTime(fxKey === "radio" ? 320 : fxKey === "phone" ? 450 : 10, now, 0.02);
+      chain.fxLp.frequency.setTargetAtTime(fxKey === "radio" ? 3200 : fxKey === "phone" ? 2800 : 20000, now, 0.02);
+      if (fxKey === "phone") {
+        chain.fxMid.frequency.setTargetAtTime(1200, now, 0.02); chain.fxMid.Q.setTargetAtTime(1.4, now, 0.02); chain.fxMid.gain.setTargetAtTime(4, now, 0.02);
+      } else {
+        chain.fxMid.gain.setTargetAtTime(0, now, 0.02);
+      }
+    }
+
+    // Real-time pitch shifter for deep (0.80x) / high (1.25x)
+    const nextPitch: "none" | "deep" | "high" =
+      fx.voiceEffect === "deep" ? "deep" : fx.voiceEffect === "high" ? "high" : "none";
+    updatePitchShifter(ctx, chain, nextPitch, now);
+
+    // Echo (aligned closer to FFmpeg aecho=0.8:0.85:180:0.32 wet/dry decay balance)
+    const echoOn = fx.voiceEffect === "echo";
+    if (g.lastEchoOn !== echoOn) {
+      g.lastEchoOn = echoOn;
+      chain.feedback.gain.setTargetAtTime(echoOn ? 0.32 : 0, now, 0.02);
+      chain.wet.gain.setTargetAtTime(echoOn ? 0.34 : 0, now, 0.02);
+    }
+
+    // Dynamics compression for Podcast / Broadcast / Clarity / Radio / LUFS Normalize
+    const useComp =
+      fx.normalizeLufs ||
+      fx.voiceEq === "podcast" ||
+      fx.voiceEq === "broadcast" ||
+      fx.voiceEq === "clarity" ||
+      fx.voiceEffect === "radio";
+    if (g.lastUseComp !== useComp) {
+      g.lastUseComp = useComp;
+      chain.comp.threshold.setTargetAtTime(useComp ? -18 : 0, now, 0.02);
+      chain.comp.ratio.setTargetAtTime(useComp ? 4 : 1, now, 0.02);
+      chain.comp.attack.setTargetAtTime(0.015, now, 0.01);
+      chain.comp.release.setTargetAtTime(0.18, now, 0.02);
+    }
   }
-
-  // Voice FX matching FFmpeg studio_filters.rs
-  g.fxHp.frequency.setTargetAtTime(fx.voiceEffect === "radio" ? 320 : fx.voiceEffect === "phone" ? 450 : 10, now, 0.02);
-  g.fxLp.frequency.setTargetAtTime(fx.voiceEffect === "radio" ? 3200 : fx.voiceEffect === "phone" ? 2800 : 20000, now, 0.02);
-  if (fx.voiceEffect === "phone") {
-    g.fxMid.frequency.setTargetAtTime(1200, now, 0.02); g.fxMid.Q.setTargetAtTime(1.4, now, 0.02); g.fxMid.gain.setTargetAtTime(4, now, 0.02);
-  } else {
-    g.fxMid.gain.setTargetAtTime(0, now, 0.02);
-  }
-
-  // Real-time pitch shifter for deep (0.80x) / high (1.25x)
-  const nextPitch: "none" | "deep" | "high" =
-    fx.voiceEffect === "deep" ? "deep" : fx.voiceEffect === "high" ? "high" : "none";
-  updatePitchShifter(ctx, g, nextPitch, now);
-
-  // Echo (aligned closer to FFmpeg aecho=0.8:0.85:180:0.32 wet/dry decay balance)
-  const echoOn = fx.voiceEffect === "echo";
-  g.feedback.gain.setTargetAtTime(echoOn ? 0.32 : 0, now, 0.02);
-  g.wet.gain.setTargetAtTime(echoOn ? 0.34 : 0, now, 0.02);
-
-  // Dynamics compression for Podcast / Broadcast / Clarity / Radio / LUFS Normalize
-  const useComp =
-    fx.normalizeLufs ||
-    fx.voiceEq === "podcast" ||
-    fx.voiceEq === "broadcast" ||
-    fx.voiceEq === "clarity" ||
-    fx.voiceEffect === "radio";
-  g.comp.threshold.setTargetAtTime(useComp ? -18 : 0, now, 0.02);
-  g.comp.ratio.setTargetAtTime(useComp ? 4 : 1, now, 0.02);
-  g.comp.attack.setTargetAtTime(0.015, now, 0.01);
-  g.comp.release.setTargetAtTime(0.18, now, 0.02);
 
   const lufsBoost = fx.normalizeLufs ? 1.18 : 1.0;
-  const smoothTime = 0.06; // smooth attack/release for ducking with zero clicks
-  g.gain.gain.setTargetAtTime(Math.min(2.5, Math.max(0, targetGain * lufsBoost)), now, smoothTime);
+  const finalGain = Math.min(2.5, Math.max(0, targetGain * lufsBoost));
+  if (Math.abs(g.lastGain - finalGain) > 0.002) {
+    g.lastGain = finalGain;
+    const smoothTime = 0.06; // smooth attack/release for ducking with zero clicks
+    g.gain.gain.setTargetAtTime(finalGain, now, smoothTime);
+  }
 }

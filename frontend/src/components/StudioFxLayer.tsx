@@ -52,6 +52,12 @@ export function StudioFxCanvas({
   latestRef.current = { clip, project, compareOriginal, lutAsset, cropMode, aspect, fitMode, isVideoMask };
   const lastDrawKeyRef = useRef("");
   const drawFrameRef = useRef<() => void>(() => {});
+  const maskTargetRef = useRef(0);
+  const maskLastSeekAtRef = useRef(0);
+  const maskPlayInFlightRef = useRef(false);
+  const maskPlayCooldownUntilRef = useRef(0);
+
+  const maskSrc = isVideoMask ? convertFileSrc(clip.bgMaskPath || "") : "";
 
   useEffect(() => {
     const el = canvasRef.current;
@@ -88,6 +94,30 @@ export function StudioFxCanvas({
     };
   }, []);
 
+  // Reset seek cooldown when switching clip or mask source
+  useEffect(() => {
+    maskLastSeekAtRef.current = 0;
+    maskPlayCooldownUntilRef.current = 0;
+  }, [clip.id, maskSrc, playing]);
+
+  // Bind metadata/seeked catch-up listener once per mask source (not every playhead tick)
+  useEffect(() => {
+    if (!isVideoMask) return;
+    const mv = maskVidRef.current;
+    if (!mv) return;
+    const syncToLatest = () => {
+      if (mv.readyState >= 1 && !mv.seeking && Math.abs(mv.currentTime - maskTargetRef.current) > 0.04) {
+        mv.currentTime = maskTargetRef.current;
+      }
+    };
+    mv.addEventListener("loadedmetadata", syncToLatest);
+    mv.addEventListener("seeked", syncToLatest);
+    return () => {
+      mv.removeEventListener("loadedmetadata", syncToLatest);
+      mv.removeEventListener("seeked", syncToLatest);
+    };
+  }, [isVideoMask, maskSrc]);
+
   useEffect(() => {
     if (!isVideoMask) return;
     const mv = maskVidRef.current;
@@ -98,26 +128,36 @@ export function StudioFxCanvas({
       ? clip.sourceStart + Math.max(0, clip.duration - local) * clip.speed
       : local * clip.speed + clip.sourceStart;
     const target = Math.max(0, effSrc - origin);
+    maskTargetRef.current = target;
     const effRate = Math.min(4, Math.max(0.25, clip.speed * (playbackRate > 0 ? playbackRate : 1)));
-    mv.playbackRate = effRate;
+    if (Math.abs(mv.playbackRate - effRate) > 0.001) mv.playbackRate = effRate;
+    const now = performance.now();
     if (clip.reversed || playbackRate < 0 || compareOriginal || cropMode) {
       if (!mv.paused) mv.pause();
-      if (Math.abs(mv.currentTime - target) > 0.08) mv.currentTime = target;
+      if (mv.readyState >= 1 && !mv.seeking && Math.abs(mv.currentTime - target) > 0.08) {
+        if (!playing || now - maskLastSeekAtRef.current >= 100) {
+          maskLastSeekAtRef.current = now;
+          mv.currentTime = target;
+        }
+      }
       return;
     }
-    const seekTol = playing ? Math.max(0.18, 0.2 * effRate) : 0.04;
-    const syncMask = () => {
-      if (mv.readyState >= 1 && Math.abs(mv.currentTime - target) > seekTol) {
+    const seekTol = playing ? Math.max(0.25, 0.25 * effRate) : 0.04;
+    if (mv.readyState >= 1 && !mv.seeking && Math.abs(mv.currentTime - target) > seekTol) {
+      if (!playing || now - maskLastSeekAtRef.current >= 250) {
+        maskLastSeekAtRef.current = now;
         mv.currentTime = target;
       }
-    };
-    syncMask();
-    mv.addEventListener("loadedmetadata", syncMask);
-    if (playing && mv.paused) void mv.play().catch(() => {});
+    }
+    if (playing && mv.paused && !maskPlayInFlightRef.current && now >= maskPlayCooldownUntilRef.current) {
+      maskPlayInFlightRef.current = true;
+      void mv.play().catch(() => {
+        maskPlayCooldownUntilRef.current = performance.now() + 500;
+      }).finally(() => {
+        maskPlayInFlightRef.current = false;
+      });
+    }
     if (!playing && !mv.paused) mv.pause();
-    return () => {
-      mv.removeEventListener("loadedmetadata", syncMask);
-    };
   }, [isVideoMask, playhead, playing, playbackRate, compareOriginal, cropMode, clip.timelineStart, clip.sourceStart, clip.duration, clip.speed, clip.reversed, clip.bgMaskSourceStart]);
 
   useEffect(() => {
@@ -156,8 +196,8 @@ export function StudioFxCanvas({
           }
           const maskEl = cur.isVideoMask && maskVidRef.current && maskVidRef.current.readyState >= 2 ? maskVidRef.current : null;
           const drawKey = `${src instanceof HTMLVideoElement ? src.currentTime.toFixed(4) : src.currentSrc}|${maskEl instanceof HTMLVideoElement ? maskEl.currentTime.toFixed(4) : ""}|${canvas.width}x${canvas.height}|${cur.compareOriginal}|${cur.cropMode}|${cur.clip.id}`;
-          if (!force && !resized && playing && drawKey === lastDrawKeyRef.current) {
-            raf = requestAnimationFrame(() => render(false));
+          if (!force && !resized && drawKey === lastDrawKeyRef.current) {
+            if (playing) raf = requestAnimationFrame(() => render(false));
             return;
           }
           lastDrawKeyRef.current = drawKey;
@@ -211,12 +251,12 @@ export function StudioFxCanvas({
     };
   }, [playing, isVideoMask, mediaRef]);
 
+  // Only invalidate draw cache when visual properties actually change — NOT on every playhead tick!
   useEffect(() => {
     lastDrawKeyRef.current = "";
     drawFrameRef.current();
-  }, [playing, playhead, clip, project, compareOriginal, lutAsset, cropMode, aspect, fitMode]);
+  }, [playing, clip, project, compareOriginal, lutAsset, cropMode, aspect, fitMode]);
 
-  const maskSrc = isVideoMask ? convertFileSrc(clip.bgMaskPath || "") : "";
   const canvasStyle: React.CSSProperties | undefined =
     fitMode === "none" ? { aspectRatio: String(Math.max(0.05, aspect)) } : undefined;
   return (

@@ -27,6 +27,7 @@ interface StudioPreviewProps {
   safeZones: boolean;
   showGuides: boolean;
   proxyMap?: Record<string, string>;
+  onProxyError?: (src: string, badProxyPath: string) => void;
   masterVolume: number;
   masterMuted: boolean;
   dragOver?: boolean;
@@ -127,6 +128,42 @@ function shouldUseWebglFx(
   return false;
 }
 
+function UpcomingPreloadVideo({
+  clip,
+  proxySrc,
+  useProxy,
+  onProxyError,
+}: {
+  clip: StudioClip;
+  proxySrc?: string;
+  useProxy: boolean;
+  onProxyError?: (src: string, badProxyPath: string) => void;
+}) {
+  const [proxyFailed, setProxyFailed] = useState(false);
+  useEffect(() => {
+    setProxyFailed(false);
+  }, [clip.src, proxySrc]);
+  const activeProxy = Boolean(useProxy && proxySrc && !proxyFailed);
+  const upUrl = convertFileSrc(activeProxy ? proxySrc! : clip.src);
+  if (!upUrl) return null;
+  return (
+    <video
+      src={upUrl}
+      crossOrigin="anonymous"
+      playsInline
+      preload="metadata"
+      muted
+      onError={() => {
+        if (activeProxy && proxySrc) {
+          setProxyFailed(true);
+          onProxyError?.(clip.src, proxySrc);
+        }
+      }}
+      className="hidden"
+    />
+  );
+}
+
 function SyncedVideo({
   clip,
   project,
@@ -147,6 +184,7 @@ function SyncedVideo({
   aspect,
   fitMode = "none",
   proxySrc,
+  onProxyError,
 }: {
   clip: StudioClip;
   project: StudioProject;
@@ -167,11 +205,23 @@ function SyncedVideo({
   aspect?: number;
   fitMode?: "none" | "contain" | "cover";
   proxySrc?: string;
+  onProxyError?: (src: string, badProxyPath: string) => void;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
   const revAudRef = useRef<HTMLAudioElement>(null);
+  const lastSeekAtRef = useRef(0);
+  const playInFlightRef = useRef(false);
+  const playCooldownUntilRef = useRef(0);
+  const revLastSeekAtRef = useRef(0);
+  const revPlayInFlightRef = useRef(false);
+  const revPlayCooldownUntilRef = useRef(0);
+  const revTargetRef = useRef(0);
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  const lastPausedBlurKeyRef = useRef("");
   const [webglFailed, setWebglFailed] = useState(false);
   const [mediaError, setMediaError] = useState(false);
+  const [proxyFailed, setProxyFailed] = useState(false);
   const glActive = Boolean(useWebgl) && !webglFailed;
   const local = Math.max(0, playhead - clip.timelineStart);
   const target = clip.reversed
@@ -184,7 +234,7 @@ function SyncedVideo({
     : clip.volume;
   const envVol = computeAudioEnvelope({ ...clip, volume: animVol }, playhead, ducked) * masterGain;
   const revAudioSrc = useReversedAudioSrc(clip, clip.reversed && !muted && clip.hasEmbeddedAudio);
-  const useProxy = Boolean(proxySrc && project.previewQuality && project.previewQuality !== "full");
+  const useProxy = Boolean(proxySrc && !proxyFailed && project.previewQuality && project.previewQuality !== "full");
   const videoSrc = convertFileSrc(useProxy ? proxySrc! : clip.src) || undefined;
   const fxCfg = useMemo(
     () => ({
@@ -197,13 +247,24 @@ function SyncedVideo({
     [clip.voiceEq, clip.voiceEffect, project.enhanceVoice, project.normalizeLufs]
   );
 
-  // Reset WebGL / media error flags whenever the clip or source URL changes
+  // Reset WebGL / proxy / media error flags cleanly
   useEffect(() => {
     setWebglFailed(false);
   }, [clip.id, clip.src]);
   useEffect(() => {
+    setProxyFailed(false);
+  }, [clip.src, proxySrc]);
+  useEffect(() => {
     setMediaError(false);
+    playCooldownUntilRef.current = 0;
   }, [videoSrc]);
+  // Reset seek cooldown on clip cut or play state toggle so jump cuts seek immediately
+  useEffect(() => {
+    lastSeekAtRef.current = 0;
+    revLastSeekAtRef.current = 0;
+    playCooldownUntilRef.current = 0;
+    revPlayCooldownUntilRef.current = 0;
+  }, [clip.id, playing]);
 
   useEffect(() => {
     const el = ref.current;
@@ -223,76 +284,136 @@ function SyncedVideo({
     const el = ref.current;
     if (!el) return;
     const effRate = Math.min(4, Math.max(0.25, clip.speed * (playbackRate > 0 ? playbackRate : 1)));
-    el.playbackRate = effRate;
+    if (Math.abs(el.playbackRate - effRate) > 0.001) el.playbackRate = effRate;
     applyStudioAudioFx(el, envVol, muted || clip.reversed || playbackRate < 0, fxCfg);
   }, [clip.speed, clip.reversed, playbackRate, envVol, muted, fxCfg]);
+
+  // Bind reversed audio catch-up listener once per source (not every playhead tick)
+  useEffect(() => {
+    const ra = revAudRef.current;
+    if (!ra || !revAudioSrc) return;
+    const syncToLatest = () => {
+      if (ra.readyState >= 1 && !ra.seeking && Math.abs(ra.currentTime - revTargetRef.current) > 0.04) {
+        ra.currentTime = revTargetRef.current;
+      }
+    };
+    ra.addEventListener("loadedmetadata", syncToLatest);
+    ra.addEventListener("seeked", syncToLatest);
+    return () => {
+      ra.removeEventListener("loadedmetadata", syncToLatest);
+      ra.removeEventListener("seeked", syncToLatest);
+    };
+  }, [revAudioSrc]);
 
   useEffect(() => {
     const ra = revAudRef.current;
     if (!ra || !clip.reversed) return;
     const effRate = Math.min(4, Math.max(0.25, clip.speed * (playbackRate > 0 ? playbackRate : 1)));
-    ra.playbackRate = effRate;
+    if (Math.abs(ra.playbackRate - effRate) > 0.001) ra.playbackRate = effRate;
     applyStudioAudioFx(ra, envVol, muted || playbackRate < 0, fxCfg);
-  const revT = Math.max(0, local * clip.speed);
-    const syncRev = () => {
-      if (ra.readyState >= 1 && Math.abs(ra.currentTime - revT) > (playing ? Math.max(0.18, 0.2 * effRate) : 0.04)) {
-        ra.currentTime = revT;
-      }
-    };
+    const revT = Math.max(0, local * clip.speed);
+    revTargetRef.current = revT;
+    const now = performance.now();
+    const seekTol = playing ? Math.max(0.25, 0.25 * effRate) : 0.04;
     if (playbackRate < 0 || !playing) {
       if (!ra.paused) ra.pause();
-      syncRev();
-      ra.addEventListener("loadedmetadata", syncRev);
-      return () => ra.removeEventListener("loadedmetadata", syncRev);
+      if (ra.readyState >= 1 && !ra.seeking && Math.abs(ra.currentTime - revT) > seekTol) {
+        revLastSeekAtRef.current = now;
+        ra.currentTime = revT;
+      }
+      return;
     }
-    syncRev();
-    ra.addEventListener("loadedmetadata", syncRev);
-    if (playing && ra.paused) void ra.play().catch(() => {});
-    return () => ra.removeEventListener("loadedmetadata", syncRev);
+    if (ra.readyState >= 1 && !ra.seeking && Math.abs(ra.currentTime - revT) > seekTol && now - revLastSeekAtRef.current >= 250) {
+      revLastSeekAtRef.current = now;
+      ra.currentTime = revT;
+    }
+    if (playing && ra.paused && !revPlayInFlightRef.current && now >= revPlayCooldownUntilRef.current) {
+      revPlayInFlightRef.current = true;
+      void ra.play().catch(() => {
+        revPlayCooldownUntilRef.current = performance.now() + 500;
+      }).finally(() => {
+        revPlayInFlightRef.current = false;
+      });
+    }
   }, [revAudioSrc, clip.reversed, clip.speed, playbackRate, envVol, muted, fxCfg, local, playing]);
 
   useEffect(() => {
     const el = ref.current;
-    if (!el || !playing || clip.reversed || muted || !clip.hasEmbeddedAudio || mediaError) return;
-    return registerMasterClock(`vid-${clip.id}`, clip.trackId === "v1" ? 10 : 5, () => {
-      if (el.paused) return null;
-      if (el.seeking || el.readyState < 2) {
+    if (!el || !playing || clip.reversed || mediaError) return;
+    const hasAud = !muted && clip.hasEmbeddedAudio;
+    const priority = clip.trackId === "v1" ? (hasAud ? 10 : 7) : (hasAud ? 6 : 4);
+    return registerMasterClock(`vid-${clip.id}`, priority, () => {
+      if (el.ended) return null;
+      if (el.seeking || el.readyState < 3) {
         return { time: getPlayhead(), buffering: true };
       }
-      const timelineT = clip.timelineStart + (el.currentTime - clip.sourceStart) / Math.max(0.25, clip.speed || 1);
-      return { time: Math.max(clip.timelineStart, timelineT), buffering: false };
+      if (el.paused) return null;
+      const rawTimelineT = clip.timelineStart + (el.currentTime - clip.sourceStart) / Math.max(0.25, clip.speed || 1);
+      // Guard against stale currentTime when reusing <video> across jump cuts before seek finishes
+      if (rawTimelineT < clip.timelineStart - 0.25) {
+        return { time: getPlayhead(), buffering: true };
+      }
+      if (rawTimelineT > clip.timelineStart + clip.duration + 0.5) {
+        return null;
+      }
+      return { time: Math.max(clip.timelineStart, rawTimelineT), buffering: false };
     });
-  }, [playing, clip.id, clip.trackId, clip.reversed, muted, clip.hasEmbeddedAudio, clip.timelineStart, clip.sourceStart, clip.speed, mediaError]);
+  }, [playing, clip.id, clip.trackId, clip.reversed, muted, clip.hasEmbeddedAudio, clip.timelineStart, clip.sourceStart, clip.duration, clip.speed, mediaError]);
 
-  // Restore exact frame when switching proxy/full source while paused
+  // Restore exact frame when switching proxy/full source or after seek finishes while paused
   useEffect(() => {
     const el = ref.current;
     if (!el || !videoSrc) return;
     const onLoaded = () => {
-      if (Math.abs(el.currentTime - targetRef.current) > 0.03) {
+      if (el.readyState >= 1 && !el.seeking && Math.abs(el.currentTime - targetRef.current) > 0.03) {
+        el.currentTime = targetRef.current;
+      }
+    };
+    const onSeeked = () => {
+      if (!playingRef.current && el.readyState >= 1 && Math.abs(el.currentTime - targetRef.current) > 0.04) {
         el.currentTime = targetRef.current;
       }
     };
     el.addEventListener("loadedmetadata", onLoaded);
     el.addEventListener("loadeddata", onLoaded);
+    el.addEventListener("seeked", onSeeked);
     return () => {
       el.removeEventListener("loadedmetadata", onLoaded);
       el.removeEventListener("loadeddata", onLoaded);
+      el.removeEventListener("seeked", onSeeked);
     };
   }, [videoSrc]);
 
   useEffect(() => {
     const el = ref.current;
     if (!el || mediaError) return;
+    const now = performance.now();
     if (clip.reversed || playbackRate < 0) {
       if (!el.paused) el.pause();
-      if (Math.abs(el.currentTime - target) > 0.08) el.currentTime = target;
+      if (el.readyState >= 1 && !el.seeking && Math.abs(el.currentTime - target) > 0.08) {
+        if (!playing || now - lastSeekAtRef.current >= 100) {
+          lastSeekAtRef.current = now;
+          el.currentTime = target;
+        }
+      }
       return;
     }
     const effRate = Math.min(4, Math.max(0.25, clip.speed * (playbackRate > 0 ? playbackRate : 1)));
-    const seekTol = playing ? Math.max(0.16, 0.2 * effRate) : 0.04;
-    if (Math.abs(el.currentTime - target) > seekTol) el.currentTime = target;
-    if (playing && el.paused) void el.play().catch(() => {});
+    const seekTol = playing ? Math.max(0.25, 0.25 * effRate) : 0.04;
+    if (el.readyState >= 1 && !el.seeking && Math.abs(el.currentTime - target) > seekTol) {
+      if (!playing || now - lastSeekAtRef.current >= 250) {
+        lastSeekAtRef.current = now;
+        el.currentTime = target;
+      }
+    }
+    if (playing && el.paused && !playInFlightRef.current && now >= playCooldownUntilRef.current) {
+      playInFlightRef.current = true;
+      void el.play().catch(() => {
+        playCooldownUntilRef.current = performance.now() + 500;
+      }).finally(() => {
+        playInFlightRef.current = false;
+      });
+    }
     if (!playing && !el.paused) el.pause();
   }, [target, playing, playbackRate, clip.reversed, clip.speed, mediaError, videoSrc]);
 
@@ -304,25 +425,27 @@ function SyncedVideo({
     if (!ctx) return;
     let raf = 0;
     let lastVidT = -1;
+    let lastPaintAt = 0;
     const paint = (force = false) => {
-      if (vid.readyState >= 2) {
-        if (!force && Math.abs(vid.currentTime - lastVidT) < 0.015) return;
-        lastVidT = vid.currentTime;
-        const vw = vid.videoWidth || canvas.width;
-        const vh = vid.videoHeight || canvas.height;
-        const sx = Math.max(0, Math.min(vw - 1, Math.round(vw * (clip.cropX || 0))));
-        const sy = Math.max(0, Math.min(vh - 1, Math.round(vh * (clip.cropY || 0))));
-        const sw = Math.max(1, Math.min(vw - sx, Math.round(vw * (clip.cropW || 1))));
-        const sh = Math.max(1, Math.min(vh - sy, Math.round(vh * (clip.cropH || 1))));
-        ctx.save();
-        ctx.filter = blurFilter && blurFilter !== "none" ? blurFilter : "none";
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(vid, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-        ctx.restore();
-      }
+      if (vid.readyState < 2 || vid.seeking) return;
+      const now = performance.now();
+      if (!force && (now - lastPaintAt < 80 || Math.abs(vid.currentTime - lastVidT) < 0.04)) return;
+      lastPaintAt = now;
+      lastVidT = vid.currentTime;
+      const vw = vid.videoWidth || canvas.width;
+      const vh = vid.videoHeight || canvas.height;
+      const sx = Math.max(0, Math.min(vw - 1, Math.round(vw * (clip.cropX || 0))));
+      const sy = Math.max(0, Math.min(vh - 1, Math.round(vh * (clip.cropY || 0))));
+      const sw = Math.max(1, Math.min(vw - sx, Math.round(vw * (clip.cropW || 1))));
+      const sh = Math.max(1, Math.min(vh - sy, Math.round(vh * (clip.cropH || 1))));
+      ctx.save();
+      ctx.filter = blurFilter && blurFilter !== "none" ? blurFilter : "none";
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(vid, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+      ctx.restore();
     };
     const draw = () => {
-      paint(false);
+      if (!vid.paused) paint(false);
       if (playing) raf = requestAnimationFrame(draw);
     };
     const onEvent = () => paint(true);
@@ -341,7 +464,10 @@ function SyncedVideo({
     if (playing) return;
     const canvas = blurCanvasRef?.current;
     const vid = ref.current;
-    if (!canvas || !vid || vid.readyState < 2) return;
+    if (!canvas || !vid || vid.readyState < 2 || vid.seeking) return;
+    const key = `${vid.currentTime.toFixed(3)}|${blurFilter || ""}|${clip.cropX}|${clip.cropY}|${clip.cropW}|${clip.cropH}`;
+    if (key === lastPausedBlurKeyRef.current) return;
+    lastPausedBlurKeyRef.current = key;
     const ctx = canvas.getContext("2d");
     if (ctx) {
       const vw = vid.videoWidth || canvas.width;
@@ -366,7 +492,14 @@ function SyncedVideo({
         crossOrigin="anonymous"
         playsInline
         preload="auto"
-        onError={() => setMediaError(true)}
+        onError={() => {
+          if (useProxy && proxySrc) {
+            setProxyFailed(true);
+            onProxyError?.(clip.src, proxySrc);
+            return;
+          }
+          setMediaError(true);
+        }}
         className={glActive ? "absolute w-[2px] h-[2px] opacity-[0.001] pointer-events-none" : className}
         style={glActive ? undefined : style}
       />
@@ -484,11 +617,16 @@ function SyncedAudio({
   masterGain: number;
 }) {
   const ref = useRef<HTMLAudioElement>(null);
+  const lastSeekAtRef = useRef(0);
+  const playInFlightRef = useRef(false);
+  const playCooldownUntilRef = useRef(0);
+  const targetRef = useRef(0);
   const revAudioSrc = useReversedAudioSrc(clip, clip.reversed && !muted);
   const local = Math.max(0, playhead - clip.timelineStart);
   const target = clip.reversed
     ? Math.max(0, local * clip.speed)
     : Math.max(0, local * clip.speed + clip.sourceStart);
+  targetRef.current = target;
   const animVol = hasKeyframesFor(clip, "volume")
     ? getAnimatedClipState(clip, Math.max(0, local)).volume
     : clip.volume;
@@ -503,6 +641,7 @@ function SyncedAudio({
     }),
     [clip.voiceEq, clip.voiceEffect, project.enhanceVoice, project.normalizeLufs, clip.isVoice]
   );
+  const audioSrc = clip.reversed ? (revAudioSrc || undefined) : (convertFileSrc(clip.src) || undefined);
 
   useEffect(() => {
     const el = ref.current;
@@ -512,10 +651,15 @@ function SyncedAudio({
   }, []);
 
   useEffect(() => {
+    lastSeekAtRef.current = 0;
+    playCooldownUntilRef.current = 0;
+  }, [clip.id, audioSrc, playing]);
+
+  useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const effRate = Math.min(4, Math.max(0.25, clip.speed * (playbackRate > 0 ? playbackRate : 1)));
-    el.playbackRate = effRate;
+    if (Math.abs(el.playbackRate - effRate) > 0.001) el.playbackRate = effRate;
     applyStudioAudioFx(el, envVol, muted || playbackRate < 0, fxCfg);
   }, [clip.speed, playbackRate, envVol, muted, fxCfg]);
 
@@ -523,14 +667,38 @@ function SyncedAudio({
     const el = ref.current;
     if (!el || !playing || clip.reversed || muted) return;
     return registerMasterClock(`aud-${clip.id}`, clip.isVoice ? 8 : 3, () => {
-      if (el.paused) return null;
-      if (el.seeking || el.readyState < 2) {
+      if (el.ended) return null;
+      if (el.seeking || el.readyState < 3) {
         return { time: getPlayhead(), buffering: true };
       }
-      const timelineT = clip.timelineStart + (el.currentTime - clip.sourceStart) / Math.max(0.25, clip.speed || 1);
-      return { time: Math.max(clip.timelineStart, timelineT), buffering: false };
+      if (el.paused) return null;
+      const rawTimelineT = clip.timelineStart + (el.currentTime - clip.sourceStart) / Math.max(0.25, clip.speed || 1);
+      if (rawTimelineT < clip.timelineStart - 0.25) {
+        return { time: getPlayhead(), buffering: true };
+      }
+      if (rawTimelineT > clip.timelineStart + clip.duration + 0.5) {
+        return null;
+      }
+      return { time: Math.max(clip.timelineStart, rawTimelineT), buffering: false };
     });
-  }, [playing, clip.id, clip.isVoice, clip.reversed, muted, clip.timelineStart, clip.sourceStart, clip.speed]);
+  }, [playing, clip.id, clip.isVoice, clip.reversed, muted, clip.timelineStart, clip.sourceStart, clip.duration, clip.speed]);
+
+  // Bind metadata/seeked catch-up once per audio source
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !audioSrc) return;
+    const syncToLatest = () => {
+      if (el.readyState >= 1 && !el.seeking && Math.abs(el.currentTime - targetRef.current) > 0.04) {
+        el.currentTime = targetRef.current;
+      }
+    };
+    el.addEventListener("loadedmetadata", syncToLatest);
+    el.addEventListener("seeked", syncToLatest);
+    return () => {
+      el.removeEventListener("loadedmetadata", syncToLatest);
+      el.removeEventListener("seeked", syncToLatest);
+    };
+  }, [audioSrc]);
 
   useEffect(() => {
     const el = ref.current;
@@ -540,22 +708,25 @@ function SyncedAudio({
       return;
     }
     const effRate = Math.min(4, Math.max(0.25, clip.speed * (playbackRate > 0 ? playbackRate : 1)));
-    const seekTol = playing ? Math.max(0.16, 0.2 * effRate) : 0.04;
-    const syncAudio = () => {
-      if (el.readyState >= 1 && Math.abs(el.currentTime - target) > seekTol) {
+    const seekTol = playing ? Math.max(0.25, 0.25 * effRate) : 0.04;
+    const now = performance.now();
+    if (el.readyState >= 1 && !el.seeking && Math.abs(el.currentTime - target) > seekTol) {
+      if (!playing || now - lastSeekAtRef.current >= 250) {
+        lastSeekAtRef.current = now;
         el.currentTime = target;
       }
-    };
-    syncAudio();
-    el.addEventListener("loadedmetadata", syncAudio);
-    if (playing && el.paused) void el.play().catch(() => {});
+    }
+    if (playing && el.paused && !playInFlightRef.current && now >= playCooldownUntilRef.current) {
+      playInFlightRef.current = true;
+      void el.play().catch(() => {
+        playCooldownUntilRef.current = performance.now() + 500;
+      }).finally(() => {
+        playInFlightRef.current = false;
+      });
+    }
     if (!playing && !el.paused) el.pause();
-    return () => {
-      el.removeEventListener("loadedmetadata", syncAudio);
-    };
   }, [target, playing, playbackRate, clip.speed, clip.reversed, revAudioSrc]);
 
-  const audioSrc = clip.reversed ? (revAudioSrc || undefined) : (convertFileSrc(clip.src) || undefined);
   return <audio ref={ref} src={audioSrc} crossOrigin="anonymous" preload="auto" />;
 }
 
@@ -630,6 +801,7 @@ interface PreviewActiveLayersProps {
   compareOriginal: boolean;
   lutAsset: LutCubeAsset | null;
   proxyMap?: Record<string, string>;
+  onProxyError?: (src: string, badProxyPath: string) => void;
   masterGain: number;
   frameSize: { w: number; h: number };
   fontScale: number;
@@ -863,6 +1035,7 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
                   aspect={uAspect}
                   fitMode={uFit}
                   proxySrc={l.proxyMap?.[underBaseClip.src]}
+                  onProxyError={l.onProxyError}
                   className={uMediaClass}
                   style={{ filter: uCss, ...uMask }}
                 />
@@ -985,7 +1158,7 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
               <div className="w-full h-full" style={cropCss}>
                 {baseClip.kind === "video" ? (
                   <SyncedVideo
-                    key={baseClip.id}
+                    key={`${baseClip.trackId}:${baseClip.src}`}
                     clip={baseClip}
                     project={project}
                     playhead={currentTime}
@@ -1000,6 +1173,7 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
                     aspect={glAspect}
                     fitMode={baseFitMode}
                     proxySrc={l.proxyMap?.[baseClip.src]}
+                    onProxyError={l.onProxyError}
                     blurCanvasRef={showBlurBackdrop ? blurCanvasRef : undefined}
                     blurFilter={blurCssFilter}
                     className={mediaClass}
@@ -1111,6 +1285,7 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
                     cropMode={false}
                     aspect={uAspect}
                     proxySrc={l.proxyMap?.[underOv.src]}
+                    onProxyError={l.onProxyError}
                     style={{ filter: uCss, ...uMask }}
                     className="w-full h-full rounded-[4px] pointer-events-none"
                   />
@@ -1192,6 +1367,7 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
                 cropMode={isCroppingOv}
                 aspect={ovGlAspect}
                 proxySrc={l.proxyMap?.[ov.src]}
+                onProxyError={l.onProxyError}
                 style={{ filter: ovCssFilter, ...maskCss }}
                 className="w-full h-full rounded-[4px] pointer-events-none"
               />
@@ -1429,11 +1605,17 @@ const PreviewActiveLayers = memo(function PreviewActiveLayers(l: PreviewActiveLa
       )}
 
       {upcomingVideos.map((uv) => {
-        const upPath = project.previewQuality && project.previewQuality !== "full" && l.proxyMap?.[uv.src] ? l.proxyMap[uv.src] : uv.src;
-        const upUrl = convertFileSrc(upPath);
-        return uv.id !== baseClip?.id && upUrl ? (
-          <video key={`pre-${uv.id}`} src={upUrl} crossOrigin="anonymous" preload="auto" muted className="hidden" />
-        ) : null;
+        if (uv.id === baseClip?.id || uv.src === baseClip?.src) return null;
+        const usePx = Boolean(project.previewQuality && project.previewQuality !== "full" && l.proxyMap?.[uv.src]);
+        return (
+          <UpcomingPreloadVideo
+            key={`pre-${uv.src}`}
+            clip={uv}
+            proxySrc={l.proxyMap?.[uv.src]}
+            useProxy={usePx}
+            onProxyError={l.onProxyError}
+          />
+        );
       })}
 
       {activeAudios.map((a) => {
@@ -1870,6 +2052,7 @@ export function StudioPreview(p: StudioPreviewProps) {
                 compareOriginal={compareOriginal}
                 lutAsset={lutAsset}
                 proxyMap={p.proxyMap}
+                onProxyError={p.onProxyError}
                 masterGain={masterGain}
                 frameSize={frameSize}
                 fontScale={fontScale}

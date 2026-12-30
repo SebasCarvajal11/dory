@@ -245,6 +245,13 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
   const [floatTip, setFloatTip] = useState<{ text: string; x: number; y: number; tone?: "ok" | "bad" | "alt" } | null>(null);
   const [viewRange, setViewRange] = useState<{ start: number; end: number }>({ start: 0, end: 2400 });
   const scrollRafRef = useRef(0);
+  const pinchRafRef = useRef(0);
+  const scrollerMetricsRef = useRef<{ viewW: number; maxScroll: number; scrollLeft: number; measuredAt: number }>({
+    viewW: 0,
+    maxScroll: 0,
+    scrollLeft: 0,
+    measuredAt: 0,
+  });
 
   const sectionRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -280,11 +287,15 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
   const syncViewRange = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const overscan = 400;
-    const start = Math.max(0, el.scrollLeft - overscan);
-    const end = el.scrollLeft + el.clientWidth + overscan;
+    const viewW = el.clientWidth;
+    const scrollLeft = el.scrollLeft;
+    const maxScroll = Math.max(0, el.scrollWidth - viewW);
+    scrollerMetricsRef.current = { viewW, maxScroll, scrollLeft, measuredAt: performance.now() };
+    const overscan = 800;
+    const start = Math.max(0, scrollLeft - overscan);
+    const end = scrollLeft + viewW + overscan;
     setViewRange((prev) =>
-      Math.abs(prev.start - start) < 40 && Math.abs(prev.end - end) < 40 ? prev : { start, end }
+      Math.abs(prev.start - start) < 300 && Math.abs(prev.end - end) < 300 ? prev : { start, end }
     );
   }, []);
   useEffect(() => {
@@ -296,6 +307,7 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
     return () => {
       ro.disconnect();
       if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
+      if (pinchRafRef.current) cancelAnimationFrame(pinchRafRef.current);
     };
   }, [syncViewRange, timelineWidth]);
   const selectedClip = clips.find((c) => c.id === selectedClipId) ?? null;
@@ -1002,24 +1014,45 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
   useEffect(() => {
     if (!props.playing) return;
     let lastScrollTarget = -1;
+    let wasPausedForUser = false;
     const follow = () => {
       const scroller = scrollRef.current;
       if (!scroller) return;
       if (scrubbingRef.current || dragRef.current || marqueeRef.current || pinchRef.current) return;
-      if (Date.now() < userScrollPauseUntilRef.current) return;
-      const viewW = scroller.clientWidth;
-      if (viewW < 60) return;
+      if (Date.now() < userScrollPauseUntilRef.current) {
+        wasPausedForUser = true;
+        return;
+      }
+      const now = performance.now();
+      const metrics = scrollerMetricsRef.current;
+      // Only measure layout dimensions occasionally (ResizeObserver & scroll keep them fresh)
+      if (metrics.viewW < 60 || now - metrics.measuredAt > 1000) {
+        const viewW = scroller.clientWidth;
+        const scrollLeft = scroller.scrollLeft;
+        const maxScroll = Math.max(0, scroller.scrollWidth - viewW);
+        metrics.viewW = viewW;
+        metrics.maxScroll = maxScroll;
+        metrics.scrollLeft = scrollLeft;
+        metrics.measuredAt = now;
+        lastScrollTarget = scrollLeft;
+        wasPausedForUser = false;
+      } else if (wasPausedForUser) {
+        const scrollLeft = scroller.scrollLeft;
+        metrics.scrollLeft = scrollLeft;
+        lastScrollTarget = scrollLeft;
+        wasPausedForUser = false;
+      }
+      const { viewW, maxScroll } = metrics;
+      if (viewW < 60 || maxScroll <= 1) return;
       const px = liveStateRef.current.pxPerSec;
       const phX = getPlayhead() * px;
-      const curLeft = scroller.scrollLeft;
-      const maxScroll = Math.max(0, scroller.scrollWidth - viewW);
-      if (maxScroll <= 1) return;
+      const curLeft = lastScrollTarget >= 0 ? lastScrollTarget : metrics.scrollLeft;
 
       let nextLeft: number | null = null;
       if (liveStateRef.current.props.isMobile) {
-        // CapCut-style continuous center follow on mobile phones
+        // CapCut-style continuous center follow on mobile phones (coalesced to >=3px steps)
         const desired = Math.max(0, Math.min(maxScroll, phX - viewW * 0.42));
-        if (phX < curLeft + 24 || Math.abs(desired - curLeft) > 1.5) {
+        if (phX < curLeft + 24 || Math.abs(desired - curLeft) >= 3) {
           nextLeft = desired;
         }
       } else {
@@ -1033,8 +1066,9 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
         }
       }
 
-      if (nextLeft !== null && Math.abs(nextLeft - lastScrollTarget) > 0.5) {
+      if (nextLeft !== null && Math.abs(nextLeft - lastScrollTarget) >= 1) {
         lastScrollTarget = nextLeft;
+        metrics.scrollLeft = nextLeft;
         scroller.scrollLeft = nextLeft;
       }
     };
@@ -1384,11 +1418,17 @@ export const StudioTimeline = memo(function StudioTimeline(props: StudioTimeline
                 const { startDist, startPx, anchorX, anchorSec } = pinchRef.current;
                 const ratio = dist / startDist;
                 const next = Math.max(12, Math.min(220, Math.round(startPx * ratio)));
-                setPxPerSec(next);
+                if (next !== liveStateRef.current.pxPerSec) {
+                  setPxPerSec(next);
+                }
                 const scroller = scrollRef.current;
                 if (scroller) {
-                  requestAnimationFrame(() => {
-                    scroller.scrollLeft = Math.max(0, anchorSec * next - anchorX);
+                  if (pinchRafRef.current) cancelAnimationFrame(pinchRafRef.current);
+                  pinchRafRef.current = requestAnimationFrame(() => {
+                    pinchRafRef.current = 0;
+                    const targetLeft = Math.max(0, anchorSec * next - anchorX);
+                    scroller.scrollLeft = targetLeft;
+                    scrollerMetricsRef.current.scrollLeft = targetLeft;
                   });
                 }
               }

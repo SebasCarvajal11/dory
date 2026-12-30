@@ -344,7 +344,37 @@ export function EditorStudioWindow({
       setMissingPaths(new Set());
       return;
     }
-    const missing = await api.checkFilesExist(paths).catch(() => []);
+    // Non-blocking discovery of already-generated preview proxies on disk (survives reloads)
+    const videoPaths = Array.from(
+      new Set(proj.clips.filter((c) => c.kind === "video" && c.src).map((c) => c.src))
+    );
+    if (videoPaths.length > 0) {
+      const startEpoch = projectEpochRef.current;
+      void api
+        .lookupPreviewProxies(videoPaths)
+        .then((found) => {
+          if (projectEpochRef.current !== startEpoch) return;
+          const entries = Object.entries(found);
+          if (entries.length === 0) return;
+          setProxyMap((prev) => {
+            let changed = false;
+            const next = { ...prev };
+            for (const [src, pxPath] of entries) {
+              if (next[src] !== pxPath) {
+                next[src] = pxPath;
+                changed = true;
+              }
+            }
+            return changed ? next : prev;
+          });
+        })
+        .catch(() => {});
+    }
+    // /api/media/exists returns the paths that DO exist; invert to find missing ones
+    const existing = await api.checkFilesExist(paths).catch(() => null);
+    if (!existing) return;
+    const existingSet = new Set(existing);
+    const missing = paths.filter((p) => !existingSet.has(p));
     setMissingPaths(new Set(missing));
     if (missing.length > 0) {
       notify(`${missing.length} archivo(s) de medio no encontrados en disco.`, "error");
@@ -962,16 +992,14 @@ export function EditorStudioWindow({
         const master = readMasterClock();
         if (master) {
           if (master.buffering) {
+            // Hold playhead while active media is buffering/seeking instead of racing ahead
             if (bufferingSinceRef.current === null) bufferingSinceRef.current = now;
-            if (now - bufferingSinceRef.current < 1500) {
-              rafRef.current = requestAnimationFrame(tick);
-              return;
-            }
-          } else {
-            bufferingSinceRef.current = null;
-            if (Math.abs(master.time - next) <= 0.45) {
-              next = master.time;
-            }
+            rafRef.current = requestAnimationFrame(tick);
+            return;
+          }
+          bufferingSinceRef.current = null;
+          if (Number.isFinite(master.time) && master.time >= 0 && master.time <= totalDur + 0.25) {
+            next = master.time;
           }
         } else {
           bufferingSinceRef.current = null;
@@ -3223,6 +3251,15 @@ export function EditorStudioWindow({
     }
   }, [notify]);
 
+  const handleProxyError = useCallback((src: string, badProxyPath: string) => {
+    setProxyMap((prev) => {
+      if (prev[src] !== badProxyPath) return prev;
+      const next = { ...prev };
+      delete next[src];
+      return next;
+    });
+  }, []);
+
   const generateLightProxies = useCallback(async () => {
     const cur = projectRef.current;
     const uniqueVideos = Array.from(
@@ -3486,7 +3523,11 @@ export function EditorStudioWindow({
     const req = collectExportRequiredPaths(cur, opts);
     const allToCheck = [...req.mediaPaths, ...req.maskPaths, ...(req.lutPath ? [req.lutPath] : [])];
     if (allToCheck.length === 0) return true;
-    const missing = await api.checkFilesExist(allToCheck).catch(() => []);
+    // /api/media/exists returns the paths that DO exist; invert to find missing ones
+    const existing = await api.checkFilesExist(allToCheck).catch(() => null);
+    if (!existing) return true;
+    const existingSet = new Set(existing);
+    const missing = Array.from(new Set(allToCheck.filter((p) => !existingSet.has(p))));
     if (missing.length === 0) return true;
     const missingSet = new Set(missing);
     setMissingPaths((prev) => {
@@ -4691,6 +4732,7 @@ export function EditorStudioWindow({
           compareOriginal={compareColor}
           safeZones={safeZones} showGuides={showGuides}
           proxyMap={proxyMap}
+          onProxyError={handleProxyError}
           masterVolume={masterVolume} masterMuted={masterMuted}
           dragOver={dragOver}
           internalDragOver={activeDrag?.target?.zone === "preview-canvas"}

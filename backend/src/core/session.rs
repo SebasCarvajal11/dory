@@ -576,6 +576,50 @@ pub fn cleanup_orphan_temps() {
     }
 }
 
+fn prune_stale_proxies(proxies_dir: &Path, now: u64, proxy_ttl: u64) {
+    let Ok(entries) = fs::read_dir(proxies_dir) else {
+        return;
+    };
+    for e in entries.filter_map(Result::ok) {
+        let sp = e.path();
+        if !sp.is_file() {
+            continue;
+        }
+        let mtime = fs::metadata(&sp)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(now);
+        if now.saturating_sub(mtime) > proxy_ttl {
+            let _ = fs::remove_file(&sp);
+        }
+    }
+}
+
+fn clear_cache_preserving_proxies(cache: &Path, now: u64, proxy_ttl: u64) -> bool {
+    let Ok(entries) = fs::read_dir(cache) else {
+        return false;
+    };
+    let mut removed_any = false;
+    for e in entries.filter_map(Result::ok) {
+        let p = e.path();
+        if p.is_dir() && p.file_name().and_then(|n| n.to_str()) == Some("proxies") {
+            prune_stale_proxies(&p, now, proxy_ttl);
+            continue;
+        }
+        let ok = if p.is_dir() {
+            fs::remove_dir_all(&p).is_ok()
+        } else {
+            fs::remove_file(&p).is_ok()
+        };
+        if ok {
+            removed_any = true;
+        }
+    }
+    removed_any
+}
+
 pub fn sweep_stale_sessions() {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -583,6 +627,7 @@ pub fn sweep_stale_sessions() {
         .unwrap_or(0);
     let ttl = session_ttl_secs();
     let cache_ttl = 24 * 3600u64;
+    let proxy_ttl = 14 * 24 * 3600u64;
     let mut removed_sessions = 0u32;
     let mut cleared_caches = 0u32;
 
@@ -617,11 +662,14 @@ pub fn sweep_stale_sessions() {
             }
         } else if age > cache_ttl {
             let cache = dir.join("cache");
-            if cache.is_dir() && dir_size_bytes(&cache) > 0 {
-                if fs::remove_dir_all(&cache).is_ok() {
-                    let _ = fs::create_dir_all(&cache);
-                    cleared_caches += 1;
-                }
+            if cache.is_dir() && clear_cache_preserving_proxies(&cache, now, proxy_ttl) {
+                cleared_caches += 1;
+            }
+        } else {
+            // Keep active session proxies up to 14 days
+            let proxies = dir.join("cache").join("proxies");
+            if proxies.is_dir() {
+                prune_stale_proxies(&proxies, now, proxy_ttl);
             }
         }
     }
@@ -641,4 +689,41 @@ pub fn spawn_janitor() {
             let _ = tokio::task::spawn_blocking(sweep_stale_sessions).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_cache_keeps_fresh_proxies_and_prunes_stale() {
+        let base = std::env::temp_dir().join(format!(
+            "dory_cache_test_{}_{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let proxies = base.join("proxies");
+        let filmstrip = base.join("0123456789abcdef");
+        fs::create_dir_all(&proxies).unwrap();
+        fs::create_dir_all(&filmstrip).unwrap();
+        let fresh_proxy = proxies.join("px_fresh.mp4");
+        let stale_temp = base.join("sub_tmp_old.ass");
+        let strip_file = filmstrip.join("thumb_001.jpg");
+        fs::write(&fresh_proxy, b"proxydata").unwrap();
+        fs::write(&stale_temp, b"ass").unwrap();
+        fs::write(&strip_file, b"jpg").unwrap();
+
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let removed = clear_cache_preserving_proxies(&base, now, 14 * 24 * 3600);
+        assert!(removed);
+        assert!(fresh_proxy.is_file(), "fresh proxy must survive 24h cache clear");
+        assert!(!stale_temp.exists(), "temp file must be deleted");
+        assert!(!filmstrip.exists(), "non-proxy cache dir must be deleted");
+
+        // Now simulate proxy older than 14 days by moving `now` forward 15 days
+        prune_stale_proxies(&proxies, now + 15 * 24 * 3600, 14 * 24 * 3600);
+        assert!(!fresh_proxy.exists(), "stale proxy >14d must be pruned");
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

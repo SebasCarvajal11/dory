@@ -83,6 +83,7 @@ async fn main() {
         // Studio engine
         .route("/studio/encoder-info", get(routes::studio::encoder_info))
         .route("/studio/proxy", post(routes::studio::generate_proxy))
+        .route("/studio/proxies/lookup", post(routes::studio::lookup_proxies))
         .route("/studio/scene-cuts", post(routes::studio::detect_scene_cuts))
         .route("/studio/reverse-audio", post(routes::studio::extract_reversed_audio))
         .route("/studio/waveform", post(routes::studio::extract_waveform))

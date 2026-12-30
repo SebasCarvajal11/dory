@@ -217,8 +217,183 @@ pub struct FileQuery {
     pub download: bool,
 }
 
-/// Serves sandboxed media files with full HTTP Range (206 Partial Content) support
-/// so HTML5 <video> and <audio> scrubbing in the editor is instant.
+/// Formats a Unix timestamp (seconds) as an RFC 9110 IMF-fixdate HTTP-date string.
+fn format_http_date(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let sod = secs % 86_400;
+    let hour = sod / 3600;
+    let min = (sod % 3600) / 60;
+    let sec = sod % 60;
+    // Day of week: 1970-01-01 was Thursday (index 4 in Sun=0..Sat=6)
+    let wday = ((days + 4).rem_euclid(7)) as usize;
+    const WDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    // Howard Hinnant's civil_from_days
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!(
+        "{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
+        WDAYS[wday],
+        d,
+        MONTHS[(m - 1) as usize],
+        year,
+        hour,
+        min,
+        sec
+    )
+}
+
+/// Parses an RFC 9110 IMF-fixdate HTTP-date string into Unix timestamp seconds.
+fn parse_http_date(s: &str) -> Option<u64> {
+    let s = s.trim();
+    // Example: "Sun, 06 Nov 1994 08:49:37 GMT"
+    let rest = s.split_once(',')?.1.trim();
+    let mut parts = rest.split_whitespace();
+    let day: u64 = parts.next()?.parse().ok()?;
+    let mon_str = parts.next()?;
+    let year: i64 = parts.next()?.parse().ok()?;
+    let time_str = parts.next()?;
+    let tz = parts.next()?;
+    if tz != "GMT" || parts.next().is_some() {
+        return None;
+    }
+    let month: u64 = match mon_str {
+        "Jan" => 1, "Feb" => 2, "Mar" => 3, "Apr" => 4,
+        "May" => 5, "Jun" => 6, "Jul" => 7, "Aug" => 8,
+        "Sep" => 9, "Oct" => 10, "Nov" => 11, "Dec" => 12,
+        _ => return None,
+    };
+    let mut tparts = time_str.split(':');
+    let hour: u64 = tparts.next()?.parse().ok()?;
+    let min: u64 = tparts.next()?.parse().ok()?;
+    let sec: u64 = tparts.next()?.parse().ok()?;
+    if tparts.next().is_some() || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 {
+        return None;
+    }
+    // Howard Hinnant's days_from_civil
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    if days < 0 {
+        return None;
+    }
+    Some((days as u64) * 86_400 + hour * 3600 + min * 60 + sec)
+}
+
+fn etag_matches_weak(header_val: &str, etag: &str) -> bool {
+    let target = etag.strip_prefix("W/").unwrap_or(etag);
+    header_val.split(',').any(|tok| {
+        let t = tok.trim();
+        t == "*" || t.strip_prefix("W/").unwrap_or(t) == target
+    })
+}
+
+fn if_range_allows_partial(if_range: &str, etag: &str, mtime_secs: u64) -> bool {
+    let v = if_range.trim();
+    if v.starts_with('"') || v.starts_with("W/\"") {
+        // RFC 9110 §13.1.5: If-Range requires strong comparison
+        !v.starts_with("W/") && v == etag
+    } else if let Some(secs) = parse_http_date(v) {
+        secs == mtime_secs
+    } else {
+        false
+    }
+}
+
+fn is_immutable_cache_path(rel_path: &str) -> bool {
+    let normalized = rel_path.replace('\\', "/");
+    let trimmed = normalized.trim_start_matches('/');
+    if let Some(rest) = trimmed.strip_prefix("cache/") {
+        if rest.starts_with("proxies/")
+            || rest.starts_with("wf_")
+            || rest.starts_with("rev_aud_")
+        {
+            return true;
+        }
+        // Hashed filmstrip cache directories: cache/<16 hex chars>/...
+        if let Some((dir, _)) = rest.split_once('/') {
+            return dir.len() == 16 && dir.bytes().all(|b| b.is_ascii_hexdigit());
+        }
+    }
+    false
+}
+
+fn parse_byte_range(rh: &str, total_len: u64) -> Option<Result<(u64, u64), ()>> {
+    let spec = rh.strip_prefix("bytes=")?;
+    let first_spec = spec.split(',').next().unwrap_or("").trim();
+    let (s_str, e_str) = match first_spec.split_once('-') {
+        Some((a, b)) => (a.trim(), b.trim()),
+        None => return Some(Err(())),
+    };
+    let max_chunk = 8 * 1024 * 1024u64; // Exact 8 MB inclusive slice cap
+    if total_len == 0 {
+        return Some(Err(()));
+    }
+    if s_str.is_empty() && !e_str.is_empty() {
+        let suffix_len = match e_str.parse::<u64>() {
+            Ok(v) if v > 0 => v,
+            _ => return Some(Err(())),
+        };
+        let start = total_len.saturating_sub(suffix_len);
+        let end = total_len - 1;
+        return Some(Ok((start, end)));
+    }
+    if s_str.is_empty() {
+        return Some(Err(()));
+    }
+    let start = match s_str.parse::<u64>() {
+        Ok(v) => v,
+        Err(_) => return Some(Err(())),
+    };
+    if start >= total_len {
+        return Some(Err(()));
+    }
+    let end = if !e_str.is_empty() {
+        match e_str.parse::<u64>() {
+            Ok(v) => v.min(total_len - 1),
+            Err(_) => return Some(Err(())),
+        }
+    } else {
+        start
+            .saturating_add(max_chunk.saturating_sub(1))
+            .min(total_len - 1)
+    };
+    if start > end {
+        return Some(Err(()));
+    }
+    Some(Ok((start, end)))
+}
+
+fn range_not_satisfiable_response(total_len: u64, etag: &str, last_modified: &str) -> Response {
+    Response::builder()
+        .status(StatusCode::RANGE_NOT_SATISFIABLE)
+        .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ETAG, etag)
+        .header(header::LAST_MODIFIED, last_modified)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Body::empty())
+        .unwrap()
+}
+
+/// Serves sandboxed media files with full HTTP Range (206 Partial Content),
+/// ETag/Last-Modified conditional 304 revalidation, If-Range, and RFC 9110 416 support
+/// so HTML5 <video> and <audio> scrubbing in the editor is instant and cache-friendly.
 pub async fn serve_media_file(
     Query(q): Query<FileQuery>,
     headers: HeaderMap,
@@ -232,46 +407,57 @@ pub async fn serve_media_file(
     let meta = fs::metadata(&canon)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error leyendo archivo: {e}")))?;
     let total_len = meta.len();
+    let mtime_dur = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .unwrap_or_default();
+    let mtime_secs = mtime_dur.as_secs();
+    let mtime_nanos = mtime_dur.as_nanos();
+    let etag = format!("\"{total_len:x}-{mtime_nanos:x}\"");
+    let last_modified = format_http_date(mtime_secs);
+    let cache_control = if !q.download && is_immutable_cache_path(&q.path) {
+        "private, max-age=86400, immutable"
+    } else {
+        "private, max-age=3600"
+    };
+
+    // Conditional requests: If-None-Match takes precedence over If-Modified-Since
+    let not_modified = if let Some(inm) = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
+        etag_matches_weak(inm, &etag)
+    } else if let Some(ims) = headers.get(header::IF_MODIFIED_SINCE).and_then(|v| v.to_str().ok()) {
+        parse_http_date(ims).map(|ims_secs| mtime_secs <= ims_secs).unwrap_or(false)
+    } else {
+        false
+    };
+    if not_modified {
+        return Ok(Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, &etag)
+            .header(header::LAST_MODIFIED, &last_modified)
+            .header(header::CACHE_CONTROL, cache_control)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .body(Body::empty())
+            .unwrap());
+    }
+
     let mime = mime_guess::from_path(&canon)
         .first_or_octet_stream()
         .to_string();
 
     let range_header = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
-    let (status, start, end) = if let Some(rh) = range_header {
-        if let Some(spec) = rh.strip_prefix("bytes=") {
-            // Only parse the first byte range spec
-            let first_spec = spec.split(',').next().unwrap_or("").trim();
-            let mut parts = first_spec.split('-');
-            let s_str = parts.next().unwrap_or("").trim();
-            let e_str = parts.next().unwrap_or("").trim();
-            let max_chunk = 8 * 1024 * 1024u64; // 8 MB slice cap for responsive scrubbing
-            if s_str.is_empty() && !e_str.is_empty() {
-                // Suffix byte range: bytes=-500 -> last 500 bytes of the file
-                let suffix_len = e_str.parse::<u64>().unwrap_or(0);
-                if suffix_len == 0 || total_len == 0 {
-                    return Err((StatusCode::RANGE_NOT_SATISFIABLE, "Rango inválido.".to_string()));
-                }
-                let start = total_len.saturating_sub(suffix_len);
-                let end = total_len.saturating_sub(1);
-                (StatusCode::PARTIAL_CONTENT, start, end)
-            } else {
-                let start = match s_str.parse::<u64>() {
-                    Ok(v) => v,
-                    Err(_) => return Err((StatusCode::RANGE_NOT_SATISFIABLE, "Rango inválido.".to_string())),
-                };
-                let end = if !e_str.is_empty() {
-                    e_str.parse::<u64>().unwrap_or(total_len.saturating_sub(1))
-                } else {
-                    (start + max_chunk).min(total_len.saturating_sub(1))
-                }
-                .min(total_len.saturating_sub(1));
-                if start >= total_len || start > end {
-                    return Err((StatusCode::RANGE_NOT_SATISFIABLE, "Rango inválido.".to_string()));
-                }
-                (StatusCode::PARTIAL_CONTENT, start, end)
-            }
-        } else {
-            (StatusCode::OK, 0, total_len.saturating_sub(1))
+    let if_range_ok = headers
+        .get(header::IF_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|ir| if_range_allows_partial(ir, &etag, mtime_secs))
+        .unwrap_or(true);
+
+    let (status, start, end) = if let (Some(rh), true) = (range_header, if_range_ok) {
+        match parse_byte_range(rh, total_len) {
+            Some(Ok((s, e))) => (StatusCode::PARTIAL_CONTENT, s, e),
+            Some(Err(())) => return Ok(range_not_satisfiable_response(total_len, &etag, &last_modified)),
+            None => (StatusCode::OK, 0, total_len.saturating_sub(1)),
         }
     } else {
         (StatusCode::OK, 0, total_len.saturating_sub(1))
@@ -294,7 +480,9 @@ pub async fn serve_media_file(
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, read_len.to_string())
-        .header(header::CACHE_CONTROL, "private, max-age=3600")
+        .header(header::CACHE_CONTROL, cache_control)
+        .header(header::ETAG, &etag)
+        .header(header::LAST_MODIFIED, &last_modified)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::CONTENT_SECURITY_POLICY, "default-src 'none'; sandbox");
 
@@ -443,4 +631,80 @@ pub async fn upload_voiceover(
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let rel = to_relative_key(Path::new(&saved));
     Ok(Json(serde_json::json!({ "path": rel })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_date_roundtrip_rfc9110() {
+        assert_eq!(format_http_date(0), "Thu, 01 Jan 1970 00:00:00 GMT");
+        assert_eq!(format_http_date(784_111_777), "Sun, 06 Nov 1994 08:49:37 GMT");
+        assert_eq!(parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT"), Some(784_111_777));
+        assert_eq!(parse_http_date("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+        assert_eq!(parse_http_date("invalid"), None);
+    }
+
+    #[test]
+    fn etag_and_if_range_matching() {
+        let etag = "\"abc-123\"";
+        assert!(etag_matches_weak("\"abc-123\"", etag));
+        assert!(etag_matches_weak("W/\"abc-123\"", etag));
+        assert!(etag_matches_weak("\"other\", W/\"abc-123\"", etag));
+        assert!(etag_matches_weak("*", etag));
+        assert!(!etag_matches_weak("\"def-456\"", etag));
+
+        assert!(if_range_allows_partial("\"abc-123\"", etag, 784_111_777));
+        assert!(!if_range_allows_partial("W/\"abc-123\"", etag, 784_111_777));
+        assert!(!if_range_allows_partial("\"other\"", etag, 784_111_777));
+        assert!(if_range_allows_partial("Sun, 06 Nov 1994 08:49:37 GMT", etag, 784_111_777));
+        assert!(!if_range_allows_partial("Sun, 06 Nov 1994 08:49:38 GMT", etag, 784_111_777));
+    }
+
+    #[test]
+    fn parse_byte_range_exact_chunk_and_416_cases() {
+        let total = 20 * 1024 * 1024u64;
+        let max_chunk = 8 * 1024 * 1024u64;
+        // Open-ended range caps at exact 8 MiB inclusive (end - start + 1 == 8 MiB)
+        let (s, e) = parse_byte_range("bytes=0-", total).unwrap().unwrap();
+        assert_eq!((s, e), (0, max_chunk - 1));
+        assert_eq!(e - s + 1, max_chunk);
+
+        let (s2, e2) = parse_byte_range("bytes=100-", total).unwrap().unwrap();
+        assert_eq!(e2 - s2 + 1, max_chunk);
+
+        // Suffix range
+        assert_eq!(parse_byte_range("bytes=-500", total), Some(Ok((total - 500, total - 1))));
+        assert_eq!(parse_byte_range("bytes=-0", total), Some(Err(())));
+
+        // Out-of-bounds & malformed ranges -> 416
+        assert_eq!(parse_byte_range("bytes=999999999-", total), Some(Err(())));
+        assert_eq!(parse_byte_range("bytes=10-5", total), Some(Err(())));
+        assert_eq!(parse_byte_range("bytes=0-abc", total), Some(Err(())));
+        assert_eq!(parse_byte_range("bytes=0-10-20", total), Some(Err(())));
+        assert_eq!(parse_byte_range("bytes=0-", 0), Some(Err(())));
+        assert_eq!(parse_byte_range("items=0-1", total), None);
+    }
+
+    #[test]
+    fn immutable_cache_path_detection() {
+        assert!(is_immutable_cache_path("cache/proxies/px_0123456789abcdef.mp4"));
+        assert!(is_immutable_cache_path("cache/wf_0123456789abcdef.json"));
+        assert!(is_immutable_cache_path("cache/rev_aud_0123456789abcdef.m4a"));
+        assert!(is_immutable_cache_path("cache/0123456789abcdef/thumb_001.jpg"));
+        assert!(!is_immutable_cache_path("uploads/video.mp4"));
+        assert!(!is_immutable_cache_path("exports/final.mp4"));
+        assert!(!is_immutable_cache_path("cache/voice_123.webm"));
+    }
+
+    #[test]
+    fn serve_416_includes_content_range() {
+        let resp = range_not_satisfiable_response(1234, "\"abc-1\"", "Thu, 01 Jan 1970 00:00:00 GMT");
+        assert_eq!(resp.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_RANGE).and_then(|v| v.to_str().ok()),
+            Some("bytes */1234")
+        );
+    }
 }

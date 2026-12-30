@@ -458,6 +458,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ path }),
     }),
+  lookupPreviewProxies: (paths: string[]) =>
+    reqJson<Record<string, string>>("/api/studio/proxies/lookup", {
+      method: "POST",
+      body: JSON.stringify({ paths }),
+    }),
   detectSceneCuts: (
     path: string,
     sourceStart?: number,

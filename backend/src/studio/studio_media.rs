@@ -135,18 +135,38 @@ fn cache_dir_for(path: &str, mtime: u64, count: u32) -> PathBuf {
     studio_cache_root().join(format!("{:016x}", hasher.finish()))
 }
 
+pub fn proxy_cache_path_for(path: &str) -> PathBuf {
+    let mtime = file_mtime_secs(path);
+    let mut hasher = DefaultHasher::new();
+    "px_v2".hash(&mut hasher);
+    path.hash(&mut hasher);
+    mtime.hash(&mut hasher);
+    studio_cache_root()
+        .join("proxies")
+        .join(format!("px_{:016x}.mp4", hasher.finish()))
+}
+
+pub fn lookup_existing_proxy(path: &str) -> Option<String> {
+    if !Path::new(path).exists() {
+        return None;
+    }
+    let out_path = proxy_cache_path_for(path);
+    if out_path.is_file() && fs::metadata(&out_path).map(|m| m.len() > 4096).unwrap_or(false) {
+        Some(out_path.to_string_lossy().to_string())
+    } else {
+        None
+    }
+}
+
 pub async fn generate_preview_proxy(path: String) -> Result<String, String> {
     crate::core::session::spawn_blocking_in_session(move || {
         if !Path::new(&path).exists() {
             return Err("El archivo de video no existe.".to_string());
         }
-        let mtime = file_mtime_secs(&path);
-        let mut hasher = DefaultHasher::new();
-        path.hash(&mut hasher);
-        mtime.hash(&mut hasher);
-        let proxy_dir = studio_cache_root().join("proxies");
-        let _ = fs::create_dir_all(&proxy_dir);
-        let out_path = proxy_dir.join(format!("px_{:016x}.mp4", hasher.finish()));
+        let out_path = proxy_cache_path_for(&path);
+        if let Some(proxy_dir) = out_path.parent() {
+            let _ = fs::create_dir_all(proxy_dir);
+        }
         if out_path.exists() && fs::metadata(&out_path).map(|m| m.len() > 4096).unwrap_or(false) {
             return Ok(out_path.to_string_lossy().to_string());
         }
@@ -160,7 +180,7 @@ pub async fn generate_preview_proxy(path: String) -> Result<String, String> {
         } else if hw.has_h264_amf {
             vec!["-c:v", "h264_amf", "-quality", "speed", "-qp_i", "30", "-qp_p", "30"]
         } else {
-            vec!["-c:v", "libx264", "-preset", "ultrafast", "-crf", "28"]
+            vec!["-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-sc_threshold", "0"]
         };
         let used_hw = enc_args[1] != "libx264";
         let tmp_path = out_path.with_extension("mp4.tmp");
@@ -168,10 +188,21 @@ pub async fn generate_preview_proxy(path: String) -> Result<String, String> {
             let mut args = vec![
                 "-y", "-hide_banner", "-loglevel", "error",
                 "-i", &path,
-                "-vf", "scale='min(iw,854)':'min(ih,854)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+                // Cap long side to 854 px (480p 16:9 / 480x854 9:16), cap FPS to 30 without upsampling lower FPS
+                "-vf", "scale='min(iw,854)':'min(ih,854)':force_original_aspect_ratio=decrease:force_divisible_by=2,fps='min(30,source_fps)'",
             ];
             args.extend_from_slice(v_args);
-            args.extend(["-g", "15", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-f", "mp4"]);
+            args.extend([
+                "-bf", "0",
+                "-g", "15",
+                "-maxrate", "1500k",
+                "-bufsize", "3000k",
+                "-pix_fmt", "yuv420p",
+                "-c:a", "aac",
+                "-b:a", "96k",
+                "-movflags", "+faststart",
+                "-f", "mp4",
+            ]);
             let mut child = crate::core::exec::low_priority_command(&ffmpeg)
                 .args(&args)
                 .arg(&tmp_path)
@@ -190,7 +221,7 @@ pub async fn generate_preview_proxy(path: String) -> Result<String, String> {
         let mut status = run_proxy(&enc_args)?;
         if used_hw && !is_cancelled() && (!status.success() || !tmp_path.exists()) {
             let _ = fs::remove_file(&tmp_path);
-            status = run_proxy(&["-c:v", "libx264", "-preset", "ultrafast", "-crf", "28"])?;
+            status = run_proxy(&["-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-sc_threshold", "0"])?;
         }
         if is_cancelled() {
             let _ = fs::remove_file(&tmp_path);

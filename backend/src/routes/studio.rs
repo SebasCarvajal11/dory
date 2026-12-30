@@ -197,6 +197,30 @@ pub async fn generate_proxy(Json(req): Json<PathReq>) -> Result<Json<String>, (S
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PathsReq {
+    pub paths: Vec<String>,
+}
+
+pub async fn lookup_proxies(Json(req): Json<PathsReq>) -> Json<std::collections::HashMap<String, String>> {
+    let found = crate::core::session::spawn_blocking_in_session(move || {
+        let mut map = std::collections::HashMap::new();
+        for p in req.paths {
+            let Ok(canon) = resolve_sandboxed_path(&p) else {
+                continue;
+            };
+            if let Some(out) = crate::studio::studio_media::lookup_existing_proxy(&canon.to_string_lossy()) {
+                map.insert(p, to_relative_key(Path::new(&out)));
+            }
+        }
+        map
+    })
+    .await
+    .unwrap_or_default();
+    Json(found)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SceneCutsReq {
     pub path: String,
     pub source_start: Option<f64>,
