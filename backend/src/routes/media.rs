@@ -16,7 +16,7 @@ use tokio_util::io::ReaderStream;
 use crate::core::exec::{resolve_sandboxed_path, to_relative_key, uploads_dir};
 use crate::core::job_control::{sanitize_filename_stem, unique_output_path};
 use crate::core::session::{
-    check_storage_budget, current_sid, max_upload_bytes, max_voiceover_bytes,
+    check_storage_budget_async, current_sid, max_upload_bytes, max_voiceover_bytes,
     spawn_blocking_in_session, try_acquire_probe_permit, try_acquire_upload_slot, ClientIp,
 };
 use crate::studio::editor_extras::probe_video_info_sync;
@@ -34,18 +34,18 @@ pub struct UploadedMedia {
 fn is_allowed_extension(ext: &str) -> bool {
     matches!(
         ext,
-        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v"
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "3gp"
             | "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "opus"
-            | "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+            | "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "heic" | "heif"
             | "srt" | "vtt" | "cube"
     )
 }
 
 fn detect_kind(ext: &str) -> &'static str {
     match ext.to_ascii_lowercase().as_str() {
-        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" => "video",
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "3gp" => "video",
         "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "opus" => "audio",
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" => "image",
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "heic" | "heif" => "image",
         "srt" | "vtt" => "srt",
         "cube" => "lut",
         _ => "video",
@@ -103,8 +103,8 @@ pub async fn upload_media(
             ));
         }
 
-        // Fast pre-flight quota check before writing bytes to disk
-        check_storage_budget(&sid, 0)?;
+        // Fast pre-flight quota check off the async runtime before writing bytes to disk
+        check_storage_budget_async(sid.clone(), 0).await?;
 
         let safe_stem = sanitize_filename_stem(stem, "media");
         let dest = unique_output_path(&dir, &safe_stem, &ext);
@@ -134,7 +134,7 @@ pub async fn upload_media(
             // Re-verify session, global quota, and free disk every ~16 MB
             if total.saturating_sub(last_budget_check) >= 16 * 1024 * 1024 {
                 last_budget_check = total;
-                check_storage_budget(&sid, chunk.len() as u64)?;
+                check_storage_budget_async(sid.clone(), chunk.len() as u64).await?;
             }
             file.write_all(&chunk)
                 .await
@@ -306,13 +306,20 @@ pub async fn serve_media_file(
     }
     if q.download {
         if let Some(name) = Path::new(&q.path).file_name().and_then(|n| n.to_str()) {
-            let safe_name: String = name
+            let cleaned: String = name
                 .chars()
                 .filter(|c| !matches!(c, '"' | '\\' | '\r' | '\n' | '\0'))
                 .take(120)
                 .collect();
-            if !safe_name.is_empty() {
-                if let Ok(hv) = HeaderValue::from_str(&format!("attachment; filename=\"{safe_name}\"")) {
+            if !cleaned.is_empty() {
+                // RFC 5987 filename* preserves Unicode accents/ñ while ASCII fallback stays safe
+                let ascii_fallback: String = cleaned
+                    .chars()
+                    .map(|c| if c.is_ascii() && !c.is_ascii_control() { c } else { '_' })
+                    .collect();
+                let utf8_encoded = encode_rfc5987(&cleaned);
+                let disp = format!("attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{utf8_encoded}");
+                if let Ok(hv) = HeaderValue::from_str(&disp) {
                     resp = resp.header(header::CONTENT_DISPOSITION, hv);
                 }
             }
@@ -352,7 +359,26 @@ pub async fn get_file_mtime(Json(req): Json<PathReq>) -> Result<Json<u64>, (Stat
     Ok(Json(mtime))
 }
 
+pub fn encode_rfc5987(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 2);
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 pub async fn delete_media(Json(req): Json<PathReq>) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let sid = current_sid();
+    if let Some(job) = crate::core::exec::current_heavy_job_for_session(&sid) {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("Hay un trabajo activo ({job}). Espera a que termine o cancélalo antes de eliminar archivos."),
+        ));
+    }
     let canon = resolve_sandboxed_path(&req.path).map_err(|e| (StatusCode::NOT_FOUND, e))?;
     let up = fs::canonicalize(uploads_dir()).unwrap_or_else(|_| uploads_dir());
     if !canon.starts_with(&up) {
@@ -377,9 +403,11 @@ pub async fn probe_media(Json(req): Json<PathReq>) -> Result<Json<crate::core::m
 }
 
 pub async fn upload_voiceover(
+    Extension(ClientIp(ip)): Extension<ClientIp>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let _slot = try_acquire_upload_slot(&ip)?;
     let sid = current_sid().ok_or_else(|| (StatusCode::BAD_REQUEST, "Sesión no inicializada.".to_string()))?;
     let max_voice = max_voiceover_bytes();
     if body.is_empty() {
@@ -391,7 +419,7 @@ pub async fn upload_voiceover(
             format!("La grabación supera el límite de {} MB.", max_voice / (1024 * 1024)),
         ));
     }
-    check_storage_budget(&sid, body.len() as u64)?;
+    check_storage_budget_async(sid, body.len() as u64).await?;
     let ext_hint = headers
         .get("x-file-ext")
         .and_then(|v| v.to_str().ok())

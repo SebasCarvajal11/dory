@@ -198,7 +198,10 @@ fn measure_voice_band_threshold(
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Error midiendo nivel de voz: {e}"))?;
-    set_active_pid(child.id());
+    if !set_active_pid(child.id()) {
+        let _ = child.wait();
+        return Err("Análisis de silencios cancelado.".to_string());
+    }
 
     let win = 400usize;
     let mut rms_db: Vec<f64> = Vec::with_capacity(2048);
@@ -308,7 +311,7 @@ pub fn detect_silence_smart_sync(
     };
 
     let filter = format!("highpass=f=120,lowpass=f=3400,silencedetect=noise={db:.1}dB:d={min_d:.2}");
-    let child = low_priority_command(&ffmpeg)
+    let mut child = low_priority_command(&ffmpeg)
         .args([
             "-hide_banner",
             "-ss", &format!("{safe_start:.3}"),
@@ -320,13 +323,21 @@ pub fn detect_silence_smart_sync(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Error analizando silencios: {e}"))?;
-    set_active_pid(child.id());
+    if !set_active_pid(child.id()) {
+        let _ = child.wait();
+        return Err("Análisis de silencios cancelado.".to_string());
+    }
     let out = child
         .wait_with_output()
         .map_err(|e| format!("Error analizando silencios: {e}"))?;
     clear_active_pid();
     if is_cancelled() {
         return Err("Análisis de silencios cancelado.".to_string());
+    }
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let detail = err.lines().last().unwrap_or("Error desconocido").trim();
+        return Err(format!("No se pudieron analizar los silencios: {detail}"));
     }
 
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -412,18 +423,53 @@ pub fn parse_srt_text(content: &str) -> Vec<SubtitleCue> {
     let parse_ts = |ts: &str| -> Option<f64> {
         let clean = ts.trim().replace(',', ".");
         let parts: Vec<&str> = clean.split(':').collect();
-        if parts.len() != 3 {
-            return None;
+        match parts.len() {
+            3 => {
+                let h: f64 = parts[0].parse().ok()?;
+                let m: f64 = parts[1].parse().ok()?;
+                let s: f64 = parts[2].parse().ok()?;
+                Some(h * 3600.0 + m * 60.0 + s)
+            }
+            2 => {
+                let m: f64 = parts[0].parse().ok()?;
+                let s: f64 = parts[1].parse().ok()?;
+                Some(m * 60.0 + s)
+            }
+            _ => None,
         }
-        let h: f64 = parts[0].parse().ok()?;
-        let m: f64 = parts[1].parse().ok()?;
-        let s: f64 = parts[2].parse().ok()?;
-        Some(h * 3600.0 + m * 60.0 + s)
+    };
+    let strip_inline_tags = |s: &str| -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut in_tag = false;
+        for ch in s.chars() {
+            if ch == '<' {
+                in_tag = true;
+            } else if ch == '>' {
+                in_tag = false;
+            } else if !in_tag {
+                out.push(ch);
+            }
+        }
+        out.trim().to_string()
     };
     let mut cues = Vec::new();
-    let normalized = content.replace("\r\n", "\n");
+    let normalized = content
+        .trim_start_matches('\u{FEFF}')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
     for block in normalized.split("\n\n") {
         let lines: Vec<&str> = block.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+        if lines.is_empty() {
+            continue;
+        }
+        let first_upper = lines[0].to_ascii_uppercase();
+        if first_upper.starts_with("WEBVTT")
+            || first_upper.starts_with("NOTE")
+            || first_upper.starts_with("STYLE")
+            || first_upper.starts_with("REGION")
+        {
+            continue;
+        }
         if lines.len() < 2 {
             continue;
         }
@@ -432,7 +478,12 @@ pub fn parse_srt_text(content: &str) -> Vec<SubtitleCue> {
         let mut sides = lines[ti].split("-->");
         let Some(start) = sides.next().and_then(parse_ts) else { continue };
         let Some(end) = sides.next().and_then(|s| s.split_whitespace().next()).and_then(parse_ts) else { continue };
-        let text = lines[ti + 1..].join("\n");
+        let text = lines[ti + 1..]
+            .iter()
+            .map(|l| strip_inline_tags(l))
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
         if text.is_empty() || end <= start {
             continue;
         }
@@ -449,11 +500,11 @@ pub fn parse_srt_text(content: &str) -> Vec<SubtitleCue> {
 
 pub fn format_srt(cues: &[SubtitleCue]) -> String {
     let fmt = |sec: f64| -> String {
-        let s = sec.max(0.0);
-        let h = (s / 3600.0).floor() as u32;
-        let m = ((s % 3600.0) / 60.0).floor() as u32;
-        let secs = (s % 60.0).floor() as u32;
-        let ms = ((s.fract()) * 1000.0).round() as u32;
+        let total_ms = (sec.max(0.0) * 1000.0).round() as u64;
+        let h = total_ms / 3_600_000;
+        let m = (total_ms / 60_000) % 60;
+        let secs = (total_ms / 1_000) % 60;
+        let ms = total_ms % 1_000;
         format!("{h:02}:{m:02}:{secs:02},{ms:03}")
     };
     cues.iter()

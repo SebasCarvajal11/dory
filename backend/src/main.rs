@@ -77,8 +77,9 @@ async fn main() {
         .route("/media/exists", post(routes::media::check_files_exist))
         .route("/media/mtime", post(routes::media::get_file_mtime))
         .route("/media/probe", post(routes::media::probe_media))
-        // Exports listing
+        // Exports listing & deletion
         .route("/exports", get(routes::exports::list_exports))
+        .route("/exports/delete", post(routes::exports::delete_export))
         // Studio engine
         .route("/studio/encoder-info", get(routes::studio::encoder_info))
         .route("/studio/proxy", post(routes::studio::generate_proxy))
@@ -130,14 +131,29 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("No se pudo abrir el puerto de DORY");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .expect("Error en el servidor DORY");
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .expect("Error en el servidor DORY");
 }
 
 async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).expect("No se pudo registrar SIGTERM");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = sigterm.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
     tracing::info!("Apagando servidor DORY limpiamente...");
     let _ = core::job_control::cancel_active_job();
 }

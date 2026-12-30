@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::http::StatusCode;
@@ -18,26 +18,146 @@ fn err_400(msg: impl Into<String>) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, msg.into())
 }
 
-fn remap_project_paths(mut project: StudioProject) -> StudioProject {
+fn sandbox_err(msg: String) -> (StatusCode, String) {
+    let status = if msg.starts_with("Acceso denegado") {
+        StatusCode::FORBIDDEN
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    (status, msg)
+}
+
+fn write_file_atomic(dest: &Path, content: &[u8]) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp_name = format!(
+        "{}.{}.tmp",
+        dest.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
+        crate::core::job_control::unique_stamp()
+    );
+    let tmp = dest.with_file_name(tmp_name);
+    if let Err(e) = fs::write(&tmp, content) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Error escribiendo archivo temporal: {e}"));
+    }
+    if let Err(e) = fs::rename(&tmp, dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Error guardando archivo: {e}"));
+    }
+    Ok(())
+}
+
+fn resolve_in_subdir_with_exts(
+    raw: &str,
+    subdir: &Path,
+    allowed_exts: &[&str],
+    label: &str,
+) -> Result<PathBuf, (StatusCode, String)> {
+    let canon = resolve_sandboxed_path(raw).map_err(sandbox_err)?;
+    let base = fs::canonicalize(subdir).unwrap_or_else(|_| subdir.to_path_buf());
+    if !canon.starts_with(&base) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            format!("Acceso denegado: {label} debe estar dentro de su carpeta permitida."),
+        ));
+    }
+    let fname_lower = canon
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !allowed_exts.iter().any(|ext| fname_lower.ends_with(ext)) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("Extensión no permitida para {label}."),
+        ));
+    }
+    Ok(canon)
+}
+
+fn resolve_with_exts(raw: &str, allowed_exts: &[&str], label: &str) -> Result<PathBuf, (StatusCode, String)> {
+    let canon = resolve_sandboxed_path(raw).map_err(sandbox_err)?;
+    let fname_lower = canon
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !allowed_exts.iter().any(|ext| fname_lower.ends_with(ext)) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("Extensión no permitida para {label}."),
+        ));
+    }
+    Ok(canon)
+}
+
+fn decode_text_utf8_or_latin1(bytes: &[u8]) -> String {
+    match String::from_utf8(bytes.to_vec()) {
+        Ok(s) => s,
+        Err(_) => bytes.iter().map(|&b| b as char).collect(),
+    }
+}
+
+fn remap_project_paths(mut project: StudioProject) -> Result<StudioProject, (StatusCode, String)> {
     for clip in &mut project.clips {
         if !clip.src.trim().is_empty() {
-            if let Ok(canon) = resolve_sandboxed_path(&clip.src) {
-                clip.src = canon.to_string_lossy().to_string();
-            }
+            let canon = resolve_sandboxed_path(&clip.src).map_err(|e| {
+                let st = if e.starts_with("Acceso denegado") {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                (
+                    st,
+                    format!(
+                        "El archivo del clip '{}' no es accesible en tu sesión ({e})",
+                        clip.name
+                    ),
+                )
+            })?;
+            clip.src = canon.to_string_lossy().to_string();
         }
         if let Some(mask) = clip.bg_mask_path.clone() {
-            if let Ok(canon) = resolve_sandboxed_path(&mask) {
+            if !mask.trim().is_empty() {
+                let canon = resolve_sandboxed_path(&mask).map_err(|e| {
+                    let st = if e.starts_with("Acceso denegado") {
+                        StatusCode::FORBIDDEN
+                    } else {
+                        StatusCode::BAD_REQUEST
+                    };
+                    (
+                        st,
+                        format!(
+                            "La máscara de fondo del clip '{}' no es accesible en tu sesión ({e})",
+                            clip.name
+                        ),
+                    )
+                })?;
                 clip.bg_mask_path = Some(canon.to_string_lossy().to_string());
             }
         }
     }
     if let Some(lut) = project.lut_path.clone() {
-        if let Ok(canon) = resolve_sandboxed_path(&lut) {
+        if !lut.trim().is_empty() {
+            let canon = resolve_with_exts(&lut, &[".cube"], "LUT")?;
             project.lut_path = Some(canon.to_string_lossy().to_string());
         }
     }
     if let Some(wm) = project.watermark.as_mut() {
-        if let Ok(canon) = resolve_sandboxed_path(&wm.path) {
+        if wm.enabled && !wm.path.trim().is_empty() {
+            let canon = resolve_sandboxed_path(&wm.path).map_err(|e| {
+                let st = if e.starts_with("Acceso denegado") {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                (st, format!("La marca de agua no es accesible en tu sesión ({e})"))
+            })?;
+            wm.path = canon.to_string_lossy().to_string();
+        } else if !wm.path.trim().is_empty() {
+            // Even if disabled, reject traversal/cross-session paths
+            let canon = resolve_sandboxed_path(&wm.path).map_err(sandbox_err)?;
             wm.path = canon.to_string_lossy().to_string();
         }
     }
@@ -45,7 +165,7 @@ fn remap_project_paths(mut project: StudioProject) -> StudioProject {
         // Always keep exports inside the server's sandboxed exports_dir
         opts.output_dir = None;
     }
-    project
+    Ok(project)
 }
 
 fn relativize_export_result(mut res: StudioExportResult) -> StudioExportResult {
@@ -240,7 +360,7 @@ pub async fn generate_sfx(Json(req): Json<SfxReq>) -> Result<Json<serde_json::Va
 }
 
 pub async fn load_lut(Json(req): Json<PathReq>) -> Result<Json<crate::studio::studio_filters::LutCubeData>, (StatusCode, String)> {
-    let canon = resolve_sandboxed_path(&req.path).map_err(err_400)?;
+    let canon = resolve_with_exts(&req.path, &[".cube"], "el archivo LUT")?;
     let data = crate::studio::studio_filters::load_lut_cube(canon.to_string_lossy().to_string())
         .await
         .map_err(err_400)?;
@@ -290,8 +410,9 @@ pub async fn detect_silence_smart(Json(req): Json<SilenceReq>) -> Result<Json<cr
 }
 
 pub async fn import_srt(Json(req): Json<PathReq>) -> Result<Json<Vec<SubtitleCue>>, (StatusCode, String)> {
-    let canon = resolve_sandboxed_path(&req.path).map_err(err_400)?;
-    let content = fs::read_to_string(&canon).map_err(|e| err_400(format!("Error leyendo SRT: {e}")))?;
+    let canon = resolve_with_exts(&req.path, &[".srt", ".vtt"], "el archivo de subtítulos")?;
+    let bytes = fs::read(&canon).map_err(|e| err_400(format!("Error leyendo SRT: {e}")))?;
+    let content = decode_text_utf8_or_latin1(&bytes);
     Ok(Json(parse_srt_text(&content)))
 }
 
@@ -323,14 +444,16 @@ pub struct ExportVideoReq {
 }
 
 pub async fn export_video(Json(req): Json<ExportVideoReq>) -> Result<Json<StudioExportResult>, (StatusCode, String)> {
-    let res = crate::studio::studio_export::export_studio_project(remap_project_paths(req.project))
+    let project = remap_project_paths(req.project)?;
+    let res = crate::studio::studio_export::export_studio_project(project)
         .await
         .map_err(err_400)?;
     Ok(Json(relativize_export_result(res)))
 }
 
 pub async fn export_gif(Json(req): Json<ExportVideoReq>) -> Result<Json<StudioExportResult>, (StatusCode, String)> {
-    let res = crate::studio::studio_export::export_studio_gif(remap_project_paths(req.project))
+    let project = remap_project_paths(req.project)?;
+    let res = crate::studio::studio_export::export_studio_gif(project)
         .await
         .map_err(err_400)?;
     Ok(Json(relativize_export_result(res)))
@@ -344,12 +467,10 @@ pub struct ExportAudioReq {
 }
 
 pub async fn export_audio(Json(req): Json<ExportAudioReq>) -> Result<Json<StudioExportResult>, (StatusCode, String)> {
-    let res = crate::studio::studio_export::export_studio_audio(
-        remap_project_paths(req.project),
-        req.format,
-    )
-    .await
-    .map_err(err_400)?;
+    let project = remap_project_paths(req.project)?;
+    let res = crate::studio::studio_export::export_studio_audio(project, req.format)
+        .await
+        .map_err(err_400)?;
     Ok(Json(relativize_export_result(res)))
 }
 
@@ -361,12 +482,10 @@ pub struct ExportThumbReq {
 }
 
 pub async fn export_thumbnail(Json(req): Json<ExportThumbReq>) -> Result<Json<StudioExportResult>, (StatusCode, String)> {
-    let res = crate::studio::studio_export::export_studio_thumbnail(
-        remap_project_paths(req.project),
-        req.time_sec,
-    )
-    .await
-    .map_err(err_400)?;
+    let project = remap_project_paths(req.project)?;
+    let res = crate::studio::studio_export::export_studio_thumbnail(project, req.time_sec)
+        .await
+        .map_err(err_400)?;
     Ok(Json(relativize_export_result(res)))
 }
 
@@ -402,8 +521,13 @@ pub async fn write_autosave(Json(req): Json<JsonBody>) -> Result<Json<serde_json
     if serde_json::from_str::<serde_json::Value>(&req.json).is_err() {
         return Err(err_400("JSON de proyecto inválido."));
     }
-    fs::write(autosave_path(), &req.json)
-        .map_err(|e| err_400(format!("Error guardando borrador: {e}")))?;
+    let json = req.json;
+    crate::core::session::spawn_blocking_in_session(move || {
+        write_file_atomic(&autosave_path(), json.as_bytes())
+    })
+    .await
+    .map_err(|e| err_400(e.to_string()))?
+    .map_err(err_400)?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -422,14 +546,18 @@ fn load_recents_list() -> Vec<RecentProject> {
 
 fn save_recents_list(list: &[RecentProject]) {
     if let Ok(txt) = serde_json::to_string_pretty(list) {
-        let _ = fs::write(recents_path(), txt);
+        let _ = write_file_atomic(&recents_path(), txt.as_bytes());
     }
 }
 
 pub async fn list_recents() -> Json<Vec<RecentProject>> {
     let list: Vec<RecentProject> = load_recents_list()
         .into_iter()
-        .filter(|r| resolve_sandboxed_path(&r.path).map(|c| c.is_file()).unwrap_or(false))
+        .filter(|r| {
+            resolve_in_subdir_with_exts(&r.path, &projects_dir(), &[".dory.json", ".json"], "el proyecto")
+                .map(|c| c.is_file())
+                .unwrap_or(false)
+        })
         .collect();
     Json(list)
 }
@@ -450,39 +578,55 @@ pub async fn save_project(Json(req): Json<SaveProjectReq>) -> Result<Json<String
     if serde_json::from_str::<serde_json::Value>(&req.json).is_err() {
         return Err(err_400("JSON de proyecto inválido."));
     }
+    let proj_dir = projects_dir();
     let dest = if let Some(cp) = req.current_path.as_deref().filter(|s| !s.trim().is_empty()) {
-        if let Ok(canon) = resolve_sandboxed_path(cp) {
-            canon
-        } else {
-            let stem = sanitize_filename_stem(req.suggested_name.as_deref().unwrap_or("Proyecto_Dory"), "Proyecto_Dory");
-            projects_dir().join(format!("{stem}.dory.json"))
+        let canon = resolve_in_subdir_with_exts(cp, &proj_dir, &[".dory.json"], "el proyecto")?;
+        let fname = canon.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if fname == "_autosave.dory.json" || fname == "_recents.json" {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "No se puede sobrescribir un archivo interno de sesión.".to_string(),
+            ));
         }
+        canon
     } else {
-        let stem = sanitize_filename_stem(req.suggested_name.as_deref().unwrap_or("Proyecto_Dory"), "Proyecto_Dory");
-        unique_output_path(&projects_dir(), &stem, "dory.json")
+        let stem = sanitize_filename_stem(
+            req.suggested_name.as_deref().unwrap_or("Proyecto_Dory"),
+            "Proyecto_Dory",
+        );
+        unique_output_path(&proj_dir, &stem, "dory.json")
     };
-    fs::write(&dest, &req.json).map_err(|e| err_400(format!("Error guardando proyecto: {e}")))?;
-    let rel = to_relative_key(&dest);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let name = dest
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("Proyecto.dory.json")
-        .trim_end_matches(".dory.json")
-        .to_string();
-    let mut list = load_recents_list();
-    list.retain(|r| r.path != rel);
-    list.insert(0, RecentProject { path: rel.clone(), name, updated_at: now });
-    list.truncate(12);
-    save_recents_list(&list);
+    let json = req.json;
+    let rel = crate::core::session::spawn_blocking_in_session(move || -> Result<String, String> {
+        write_file_atomic(&dest, json.as_bytes())?;
+        let rel = to_relative_key(&dest);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let raw_name = dest
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Proyecto.dory.json");
+        let name = raw_name
+            .strip_suffix(".dory.json")
+            .unwrap_or(raw_name)
+            .to_string();
+        let mut list = load_recents_list();
+        list.retain(|r| r.path != rel);
+        list.insert(0, RecentProject { path: rel.clone(), name, updated_at: now });
+        list.truncate(12);
+        save_recents_list(&list);
+        Ok(rel)
+    })
+    .await
+    .map_err(|e| err_400(e.to_string()))?
+    .map_err(err_400)?;
     Ok(Json(rel))
 }
 
 pub async fn open_project(Json(req): Json<PathReq>) -> Result<Json<String>, (StatusCode, String)> {
-    let canon = resolve_sandboxed_path(&req.path).map_err(err_400)?;
+    let canon = resolve_in_subdir_with_exts(&req.path, &projects_dir(), &[".dory.json", ".json"], "el proyecto")?;
     let txt = fs::read_to_string(&canon).map_err(|e| err_400(format!("Error abriendo proyecto: {e}")))?;
     Ok(Json(txt))
 }
@@ -494,7 +638,7 @@ pub struct RecordRecentReq {
 }
 
 pub async fn record_recent(Json(req): Json<RecordRecentReq>) -> Json<Vec<RecentProject>> {
-    let Ok(canon) = resolve_sandboxed_path(&req.path) else {
+    let Ok(canon) = resolve_in_subdir_with_exts(&req.path, &projects_dir(), &[".dory.json", ".json"], "el proyecto") else {
         return Json(load_recents_list());
     };
     let rel = to_relative_key(&canon);

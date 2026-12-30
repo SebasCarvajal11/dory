@@ -590,8 +590,8 @@ pub async fn get_export_encoder_info() -> Result<ExportEncoderInfo, String> {
             is_hardware,
             warning,
             codecs: available_export_codecs(&hw),
-            hw_hevc: hw.has_hevc_nvenc || hw.has_hevc_qsv || hw.has_hevc_amf,
-            hw_av1: hw.has_av1_nvenc || hw.has_av1_qsv || hw.has_av1_amf,
+            hw_hevc: false,
+            hw_av1: false,
             has_prores: hw.has_prores_ks,
             has_libx265: hw.has_libx265,
             has_svt_av1: hw.has_libsvtav1,
@@ -724,7 +724,7 @@ fn export_studio_sync(
     mode: StudioExportMode,
 ) -> Result<StudioExportResult, String> {
     export_studio_with_progress(p, mode, |pct| {
-        crate::state::emit_event("aura-export-progress", pct);
+        crate::state::emit_event("dory-export-progress", pct);
     })
 }
 
@@ -873,6 +873,34 @@ fn export_studio_with_progress(
     };
     let is_upscaling = first_v1_dims.is_some_and(|(ow, oh)| w > ow + 16 || h > oh + 16);
 
+    // Refuse to silently drop missing clips during export — fail clearly so users notice!
+    for c in &p.clips {
+        let is_hidden = hidden_tracks.get(c.track_id.as_str()).copied().unwrap_or(false);
+        let is_muted_tr = muted_tracks.get(c.track_id.as_str()).copied().unwrap_or(false);
+        let in_range = c.timeline_start + c.duration > out_start && c.timeline_start < out_end;
+        if !in_range || c.src.trim().is_empty() {
+            continue;
+        }
+        let needed_visual = matches!(c.kind.as_str(), "video" | "image") && !is_hidden && !matches!(mode, StudioExportMode::AudioMp3 | StudioExportMode::AudioM4a | StudioExportMode::AudioWav | StudioExportMode::AudioFlac);
+        let needed_audio = (c.kind == "audio" || (c.kind == "video" && c.has_embedded_audio)) && !c.muted && !is_muted_tr && !(c.kind == "video" && is_hidden) && !matches!(mode, StudioExportMode::Gif | StudioExportMode::Thumbnail(_));
+        if (needed_visual || needed_audio) && !Path::new(&c.src).exists() {
+            return Err(format!(
+                "Falta el archivo del clip '{}'. Vuelve a subirlo o elimínalo de la línea de tiempo antes de exportar.",
+                c.name
+            ));
+        }
+        if needed_visual {
+            if let Some(mp) = c.bg_mask_path.as_deref().filter(|s| !s.trim().is_empty()) {
+                if !Path::new(mp).exists() {
+                    return Err(format!(
+                        "Falta el recorte de fondo del clip '{}'. Vuelve a ejecutar «Quitar fondo» o restaura el fondo antes de exportar.",
+                        c.name
+                    ));
+                }
+            }
+        }
+    }
+
     let mut visual_clips: Vec<&StudioClip> = p.clips.iter().filter(|c| {
         matches!(c.kind.as_str(), "video" | "image")
             && !hidden_tracks.get(c.track_id.as_str()).copied().unwrap_or(false)
@@ -924,7 +952,7 @@ fn export_studio_with_progress(
                 if sl.span > MAX_REVERSED_SECS {
                     return Err(format!(
                         "El clip '{}' en reversa dura {:.1}s (máx. {}s para cuidar la memoria). Divídelo en tramos más cortos.",
-                        c.src, sl.span, MAX_REVERSED_SECS as u32
+                        c.name, sl.span, MAX_REVERSED_SECS as u32
                     ));
                 }
             }
@@ -940,7 +968,7 @@ fn export_studio_with_progress(
     }).collect();
 
     let stamp = unique_stamp();
-    let default_stem = sanitize_filename_stem(p.name.as_deref().unwrap_or("Aura_Studio"), "Aura_Studio");
+    let default_stem = sanitize_filename_stem(p.name.as_deref().unwrap_or("Dory_Studio"), "Dory_Studio");
     let proj_stem = opts
         .file_stem
         .as_deref()
@@ -1021,7 +1049,11 @@ fn export_studio_with_progress(
                 .stderr(Stdio::piped())
                 .spawn()
                 .map_err(|e| format!("Error iniciando copia directa: {e}"))?;
-            set_active_pid(child.id());
+            if !set_active_pid(child.id()) {
+                let _ = child.wait_with_output();
+                let _ = fs::remove_file(&out_path);
+                return Err("Exportación cancelada.".to_string());
+            }
             let output = child.wait_with_output().map_err(|e| e.to_string())?;
             clear_active_pid();
             if is_cancelled() {
@@ -1178,8 +1210,17 @@ fn export_studio_with_progress(
         let gf = geom_filter_for(c);
         if !gf.is_empty() { chain.push(','); chain.push_str(&gf); }
         if !is_img && c.reversed {
+            let rev_pix = if opts.bit_depth == 10
+                || base_ref_clip
+                    .and_then(|rc| rc.source_pix_fmt.as_deref())
+                    .is_some_and(|pf| pf.contains("10le") || pf.contains("10be") || pf.contains("p010"))
+            {
+                "yuv420p10le"
+            } else {
+                "yuv420p"
+            };
             // Apply crop/rotation BEFORE limiting size & reversing so portrait/rotated videos are never squashed
-            chain.push_str(&format!(",fps={fps_str},scale='min(iw,{w})':'min(ih,{h})':force_original_aspect_ratio=decrease:flags=lanczos,format=yuv420p,reverse,setpts=PTS-STARTPTS"));
+            chain.push_str(&format!(",fps={fps_str},scale='min(iw,{w})':'min(ih,{h})':force_original_aspect_ratio=decrease:flags=lanczos,format={rev_pix},reverse,setpts=PTS-STARTPTS"));
         }
         if let Some(ck) = chroma_filter_for(c) { chain.push(','); chain.push_str(&ck); }
 
@@ -1365,8 +1406,9 @@ fn export_studio_with_progress(
             if is_base_blur {
                 let bw = (((w / 6).max(64)) / 2) * 2;
                 let bh = (((h / 6).max(64)) / 2) * 2;
+                let bg_tf = if c.transition_in == "zoom" { "" } else { tf.as_str() };
                 fc.push(format!("{src_with_tail},split=2[b{i}][f{i}]"));
-                fc.push(format!("[b{i}]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},boxblur=6:1,scale={w}:{h}:flags=bilinear{alpha_stage}[bb{i}]"));
+                fc.push(format!("[b{i}]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},boxblur=6:1,scale={w}:{h}:flags=bilinear{alpha_stage}{bg_tf}[bb{i}]"));
                 fc.push(format!("[f{i}]{}{alpha_stage}{tf}[{lbl}]", scale_stage.trim_start_matches(',')));
                 fc.push(format!("{last_v}[bb{i}]overlay=0:0:enable='between(t,{ts_en:.3},{te_en:.3})':eof_action=pass[vbg{i}]"));
                 fc.push(format!("[vbg{i}][{lbl}]overlay=x='{ox}':y='{oy}':enable='between(t,{ts_en:.3},{te_en:.3})':eof_action=pass{eval_opt}[{out_lbl}]"));
@@ -1862,7 +1904,12 @@ fn export_studio_with_progress(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Error iniciando FFmpeg: {e}"))?;
-    set_active_pid(child.id());
+    if !set_active_pid(child.id()) {
+        let _ = child.wait();
+        let _ = fs::remove_file(&out_path);
+        on_progress(0u32);
+        return Err("Exportación cancelada.".to_string());
+    }
 
     let stderr_handle = child.stderr.take().map(|err| {
         std::thread::spawn(move || {
@@ -1900,12 +1947,12 @@ fn export_studio_with_progress(
         on_progress(0u32);
         return Err("Exportación cancelada.".to_string());
     }
-    on_progress(100u32);
     if !status.success() {
         let _ = fs::remove_file(&out_path);
         let detail = stderr_log.lines().last().unwrap_or("Error desconocido").trim();
         return Err(format!("Error al exportar el proyecto multipista: {detail}"));
     }
+    on_progress(100u32);
 
     let size_bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
     Ok(StudioExportResult {
@@ -2125,7 +2172,7 @@ mod tests {
             eprintln!("skipping e2e test: ffmpeg not installed");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("aura_e2e_{}", unique_stamp()));
+        let dir = std::env::temp_dir().join(format!("dory_e2e_{}", unique_stamp()));
         fs::create_dir_all(&dir).unwrap();
         let _guard = TempDirGuard(dir.clone());
 
@@ -2347,7 +2394,7 @@ mod tests {
             eprintln!("skipping e2e edge-case test: ffmpeg not installed");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("aura_e2e_edge_{}", unique_stamp()));
+        let dir = std::env::temp_dir().join(format!("dory_e2e_edge_{}", unique_stamp()));
         fs::create_dir_all(&dir).unwrap();
         let _guard = TempDirGuard(dir.clone());
 

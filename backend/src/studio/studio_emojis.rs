@@ -21,6 +21,14 @@ pub fn is_emoji_char(ch: char) -> bool {
     )
 }
 
+fn is_skin_tone(ch: char) -> bool {
+    matches!(ch as u32, 0x1F3FB..=0x1F3FF)
+}
+
+fn is_regional_indicator(ch: char) -> bool {
+    matches!(ch as u32, 0x1F1E6..=0x1F1FF)
+}
+
 pub fn extract_emojis_and_strip(input: &str) -> (String, Vec<String>) {
     let mut cleaned = String::with_capacity(input.len());
     let mut emojis: Vec<String> = Vec::new();
@@ -28,6 +36,16 @@ pub fn extract_emojis_and_strip(input: &str) -> (String, Vec<String>) {
     let mut i = 0;
     while i < chars.len() {
         let ch = chars[i];
+        // Flag sequence: pair of regional indicators
+        if is_regional_indicator(ch) && i + 1 < chars.len() && is_regional_indicator(chars[i + 1]) {
+            let seq = format!("{ch}{}", chars[i + 1]);
+            if !emojis.contains(&seq) {
+                emojis.push(seq);
+            }
+            i += 2;
+            continue;
+        }
+        // Keycap sequence: [0-9#*] + optional FE0F + 20E3
         let is_keycap_base = ch.is_ascii_digit() || ch == '#' || ch == '*';
         if is_keycap_base {
             let mut look = i + 1;
@@ -51,16 +69,32 @@ pub fn extract_emojis_and_strip(input: &str) -> (String, Vec<String>) {
             );
             if is_text_dingbat && !has_fe0f {
                 cleaned.push(ch);
-            } else {
-                let mut seq = String::new();
-                seq.push(ch);
-                if has_fe0f {
+                i += 1;
+                continue;
+            }
+            let mut seq = String::new();
+            seq.push(ch);
+            i += 1;
+            // Consume variation selector, skin tone modifiers, and ZWJ-joined emoji chains intact
+            loop {
+                while i < chars.len() && (chars[i] == '\u{FE0F}' || is_skin_tone(chars[i])) {
+                    if is_skin_tone(chars[i]) {
+                        seq.push(chars[i]);
+                    }
                     i += 1;
                 }
-                if !emojis.contains(&seq) {
-                    emojis.push(seq);
+                if i + 1 < chars.len() && chars[i] == '\u{200D}' && is_emoji_char(chars[i + 1]) {
+                    seq.push('\u{200D}');
+                    seq.push(chars[i + 1]);
+                    i += 2;
+                    continue;
                 }
+                break;
             }
+            if !emojis.contains(&seq) {
+                emojis.push(seq);
+            }
+            continue;
         } else if ch != '\u{FE0F}' && ch != '\u{200D}' && ch != '\u{20E3}' {
             cleaned.push(ch);
         }

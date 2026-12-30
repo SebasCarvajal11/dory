@@ -104,7 +104,7 @@ fn prune_stale_cache(cache_root: &Path) {
                 }
             } else if p.is_file() {
                 let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                let is_temp = name.starts_with("voice_") && name.ends_with(".webm")
+                let is_temp = name.starts_with("voice_")
                     || name.starts_with("rev_aud_") && name.ends_with(".m4a")
                     || name.starts_with("sub_tmp_")
                     || name.starts_with("sub_")
@@ -183,7 +183,10 @@ pub async fn generate_preview_proxy(path: String) -> Result<String, String> {
                 .stderr(Stdio::null())
                 .spawn()
                 .map_err(|e| format!("Error creando copia ligera: {e}"))?;
-            set_active_pid(child.id());
+            if !set_active_pid(child.id()) {
+                let _ = child.wait();
+                return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Cancelado").to_string());
+            }
             let st = child.wait().map_err(|e| format!("Error creando copia ligera: {e}"))?;
             clear_active_pid();
             Ok(st)
@@ -244,7 +247,10 @@ pub async fn detect_scene_cuts(
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("Error analizando escenas: {e}"))?;
-        set_active_pid(child.id());
+        if !set_active_pid(child.id()) {
+            let _ = child.wait_with_output();
+            return Err("Análisis de escenas cancelado.".to_string());
+        }
         let output = child.wait_with_output().map_err(|e| format!("Error analizando escenas: {e}"))?;
         clear_active_pid();
         if is_cancelled() {
@@ -484,9 +490,10 @@ fn extract_filmstrip_sync(path: &str, duration: f64, count: Option<u32>) -> Resu
 
     let fps = (n as f64 / duration.max(0.5)).clamp(0.02, 4.0);
     let expected = ((duration * fps).floor() as usize).clamp(1, n as usize);
+    let done_marker = dir.join(".done");
     let cached = collect_sorted_frames(&dir);
     let all_non_empty = cached.iter().all(|f| fs::metadata(f).map(|m| m.len() > 200).unwrap_or(false));
-    if !cached.is_empty() && all_non_empty && cached.len() >= expected {
+    if !cached.is_empty() && all_non_empty && (cached.len() >= expected || done_marker.exists()) {
         return Ok(cached);
     }
 
@@ -510,11 +517,12 @@ fn extract_filmstrip_sync(path: &str, duration: f64, count: Option<u32>) -> Resu
         .map_err(|e| format!("Error extrayendo miniaturas: {e}"))?;
 
     let fast_frames = if fast_status.success() { collect_sorted_frames(&dir) } else { Vec::new() };
-    if fast_frames.len() >= 2 || (fast_frames.len() == 1 && duration < 3.0) {
+    if fast_frames.len() >= expected || (fast_frames.len() >= 1 && duration < 3.0) {
+        let _ = fs::write(&done_marker, "fast");
         return Ok(fast_frames);
     }
 
-    // Fallback: full decode for clips with very sparse/single keyframes
+    // Fallback: full decode for clips with very sparse/single keyframes (long GOP)
     for f in &fast_frames {
         let _ = fs::remove_file(f);
     }
@@ -536,7 +544,11 @@ fn extract_filmstrip_sync(path: &str, duration: f64, count: Option<u32>) -> Resu
         }
         return Ok(Vec::new());
     }
-    Ok(collect_sorted_frames(&dir))
+    let full_frames = collect_sorted_frames(&dir);
+    if !full_frames.is_empty() {
+        let _ = fs::write(&done_marker, "full");
+    }
+    Ok(full_frames)
 }
 
 pub async fn extract_freeze_frame(path: String, time_sec: f64) -> Result<String, String> {
@@ -634,7 +646,10 @@ fn detect_beats_sync(path: &str, source_start: Option<f64>, source_duration: Opt
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Error leyendo audio para Beat Sync: {e}"))?;
-    set_active_pid(child.id());
+    if !set_active_pid(child.id()) {
+        let _ = child.wait();
+        return Err("Detección de ritmo cancelada.".to_string());
+    }
 
     // Stream PCM in fixed chunks to keep memory O(1) for long files
     let win = 400usize; // 50 ms at 8 kHz

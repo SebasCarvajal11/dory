@@ -182,14 +182,18 @@ if not ok_enc:
     raise RuntimeError("No se pudo codificar la imagen PNG recortada")
 encoded.tofile(dst)
 "#;
-        let child = low_priority_command(&py.to_string_lossy())
+        let mut child = low_priority_command(&py.to_string_lossy())
             .env("PYTHONIOENCODING", "utf-8")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .args(["-c", py_script, path, &out_str, &model_arg])
             .spawn()
             .map_err(|e| format!("Error ejecutando recorte de fondo: {e}"))?;
-        set_active_pid(child.id());
+        if !set_active_pid(child.id()) {
+            let _ = child.wait();
+            let _ = fs::remove_file(&out_png);
+            return Err("Recorte de fondo cancelado.".to_string());
+        }
         let out = child
             .wait_with_output()
             .map_err(|e| format!("Error ejecutando recorte de fondo: {e}"))?;
@@ -306,11 +310,15 @@ try:
 finally:
     if dec.stdout: dec.stdout.close()
     if enc.stdin: enc.stdin.close()
-    dec.wait()
-    enc.wait()
+    dec_rc = dec.wait()
+    enc_rc = enc.wait()
+if dec_rc != 0:
+    raise RuntimeError(f"FFmpeg decode falló (código {dec_rc})")
+if enc_rc != 0:
+    raise RuntimeError(f"FFmpeg encode falló (código {enc_rc})")
 "#;
 
-    let child = low_priority_command(&py.to_string_lossy())
+    let mut child = low_priority_command(&py.to_string_lossy())
         .env("PYTHONIOENCODING", "utf-8")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -324,7 +332,11 @@ finally:
         ])
         .spawn()
         .map_err(|e| format!("Error iniciando recorte de video: {e}"))?;
-    set_active_pid(child.id());
+    if !set_active_pid(child.id()) {
+        let _ = child.wait();
+        let _ = fs::remove_file(&out_mask);
+        return Err("Recorte de fondo cancelado.".to_string());
+    }
     let out = child
         .wait_with_output()
         .map_err(|e| format!("Error ejecutando recorte de video: {e}"))?;

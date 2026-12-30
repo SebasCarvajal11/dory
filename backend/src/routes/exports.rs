@@ -1,10 +1,14 @@
 use std::fs;
 use std::time::UNIX_EPOCH;
 
+use axum::http::StatusCode;
 use axum::Json;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::core::exec::{exports_dir, to_relative_key};
+use crate::core::exec::{
+    current_heavy_job_for_session, exports_dir, resolve_sandboxed_path, to_relative_key,
+};
+use crate::core::session::current_sid;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,4 +59,32 @@ pub async fn list_exports() -> Json<Vec<ExportItem>> {
     .await
     .unwrap_or_default();
     Json(items)
+}
+
+#[derive(Deserialize)]
+pub struct DeleteExportReq {
+    pub path: String,
+}
+
+pub async fn delete_export(
+    Json(req): Json<DeleteExportReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let sid = current_sid();
+    if let Some(job) = current_heavy_job_for_session(&sid) {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("Hay un trabajo activo ({job}). Espera a que termine o cancélalo antes de eliminar exportaciones."),
+        ));
+    }
+    let canon = resolve_sandboxed_path(&req.path).map_err(|e| (StatusCode::NOT_FOUND, e))?;
+    let exp = fs::canonicalize(exports_dir()).unwrap_or_else(|_| exports_dir());
+    if !canon.starts_with(&exp) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Solo se pueden borrar archivos de la carpeta de exportaciones.".to_string(),
+        ));
+    }
+    fs::remove_file(&canon)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("No se pudo eliminar: {e}")))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }

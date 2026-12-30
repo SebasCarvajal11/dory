@@ -114,7 +114,7 @@ pub fn session_root_dir(sid: &str) -> PathBuf {
 
 pub fn ensure_session_dirs(sid: &str) {
     let root = session_root_dir(sid);
-    for sub in ["uploads", "exports", "cache", "projects"] {
+    for sub in ["uploads", "exports", "assets", "cache", "projects"] {
         let _ = fs::create_dir_all(root.join(sub));
     }
 }
@@ -257,6 +257,16 @@ pub fn check_storage_budget(sid: &str, incoming_bytes: u64) -> Result<(), (Statu
     Ok(())
 }
 
+/// Non-blocking wrapper for async handlers so `WalkDir` and `df` never starve Tokio workers.
+pub async fn check_storage_budget_async(
+    sid: String,
+    incoming_bytes: u64,
+) -> Result<(), (StatusCode, String)> {
+    spawn_blocking_in_session(move || check_storage_budget(&sid, incoming_bytes))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}
+
 // ── Rate Limiter & Concurrency Guards ───────────────────────────────────────
 
 struct RateLimiter {
@@ -397,25 +407,39 @@ pub fn try_acquire_probe_permit() -> Result<OwnedSemaphorePermit, (StatusCode, S
 
 // ── HTTP Middleware ─────────────────────────────────────────────────────────
 
-pub fn extract_client_ip(headers: &axum::http::HeaderMap) -> String {
-    if let Some(real) = headers
-        .get("x-real-ip")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 64)
-    {
-        return real.to_string();
+fn trust_proxy_headers() -> bool {
+    std::env::var("DORY_TRUST_PROXY")
+        .ok()
+        .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
+fn is_valid_ip_str(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.parse::<std::net::IpAddr>().is_ok()
+}
+
+pub fn extract_client_ip(headers: &axum::http::HeaderMap, peer_ip: Option<std::net::IpAddr>) -> String {
+    let from_loopback = peer_ip.map(|ip| ip.is_loopback()).unwrap_or(false);
+    if trust_proxy_headers() || from_loopback {
+        if let Some(real) = headers
+            .get("x-real-ip")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| is_valid_ip_str(s))
+        {
+            return real.to_string();
+        }
+        // Use the rightmost valid IP appended by the reverse proxy rather than the
+        // client-spoofable leftmost entry in X-Forwarded-For.
+        if let Some(fwd) = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').rev().map(str::trim).find(|p| is_valid_ip_str(p)))
+        {
+            return fwd.to_string();
+        }
     }
-    if let Some(fwd) = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 64)
-    {
-        return fwd.to_string();
-    }
-    "unknown".to_string()
+    peer_ip.map(|ip| ip.to_string()).unwrap_or_else(|| "unknown".to_string())
 }
 
 fn extract_sid_cookie(headers: &axum::http::HeaderMap) -> Option<String> {
@@ -442,7 +466,11 @@ fn is_https_request(headers: &axum::http::HeaderMap) -> bool {
 
 pub async fn session_middleware(mut req: Request<Body>, next: Next) -> Response {
     let path = req.uri().path().to_string();
-    let ip = extract_client_ip(req.headers());
+    let peer_ip = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0.ip());
+    let ip = extract_client_ip(req.headers(), peer_ip);
 
     // Rate limiting per route category
     if path.ends_with("/health") {

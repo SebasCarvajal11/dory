@@ -3,10 +3,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::core::exec::{cache_dir, silent_command};
+use crate::core::exec::{assets_dir, silent_command};
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 static ACTIVE_PID: AtomicU32 = AtomicU32::new(0);
+static JOB_GEN: AtomicU64 = AtomicU64::new(0);
 static STAMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub fn is_cancelled() -> bool {
@@ -14,15 +15,26 @@ pub fn is_cancelled() -> bool {
 }
 
 pub fn reset_cancelled() {
-    CANCELLED.store(false, Ordering::Relaxed);
+    CANCELLED.store(false, Ordering::SeqCst);
 }
 
-pub fn set_active_pid(pid: u32) {
-    ACTIVE_PID.store(pid, Ordering::Relaxed);
+/// Atomically registers the spawned child PID unless cancellation was already requested.
+/// If already cancelled, immediately kills the child process group and returns `false`.
+pub fn set_active_pid(pid: u32) -> bool {
+    JOB_GEN.fetch_add(1, Ordering::SeqCst);
+    ACTIVE_PID.store(pid, Ordering::SeqCst);
+    if CANCELLED.load(Ordering::SeqCst) {
+        if ACTIVE_PID.swap(0, Ordering::SeqCst) == pid {
+            kill_pid(pid, JOB_GEN.load(Ordering::SeqCst));
+        }
+        return false;
+    }
+    true
 }
 
 pub fn clear_active_pid() {
-    ACTIVE_PID.store(0, Ordering::Relaxed);
+    ACTIVE_PID.store(0, Ordering::SeqCst);
+    JOB_GEN.fetch_add(1, Ordering::SeqCst);
 }
 
 pub fn cancel_active_job() -> Option<String> {
@@ -32,28 +44,48 @@ pub fn cancel_active_job() -> Option<String> {
     if caller_sid.is_some() && !crate::core::exec::is_heavy_job_owned_by(&caller_sid) {
         return None;
     }
-    CANCELLED.store(true, Ordering::Relaxed);
-    let pid = ACTIVE_PID.swap(0, Ordering::Relaxed);
+    CANCELLED.store(true, Ordering::SeqCst);
+    let pid = ACTIVE_PID.swap(0, Ordering::SeqCst);
+    let gen = JOB_GEN.load(Ordering::SeqCst);
     if pid != 0 {
-        kill_pid(pid);
+        kill_pid(pid, gen);
         return Some(format!("Proceso {pid} cancelado."));
     }
     crate::core::exec::current_heavy_job_for_session(&caller_sid)
         .map(|l| format!("Cancelación solicitada para: {l}."))
 }
 
-fn kill_pid(pid: u32) {
+fn kill_pid(pid: u32, gen: u64) {
     #[cfg(windows)]
     {
+        let _ = gen;
         let _ = silent_command("taskkill")
             .args(["/F", "/T", "/PID", &pid.to_string()])
             .output();
     }
     #[cfg(not(windows))]
     {
-        let _ = silent_command("kill")
-            .args(["-TERM", &pid.to_string()])
-            .output();
+        // Processes spawned via low_priority_command are placed in their own process group
+        // (pgid == pid), so signaling -pid terminates Python AND its FFmpeg children.
+        let pgid = format!("-{pid}");
+        let res = silent_command("kill").args(["-TERM", &pgid]).output();
+        if !res.map(|o| o.status.success()).unwrap_or(false) {
+            let _ = silent_command("kill")
+                .args(["-TERM", &pid.to_string()])
+                .output();
+        }
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            // Only escalate to SIGKILL if this exact job generation hasn't cleared/moved on
+            if JOB_GEN.load(Ordering::SeqCst) == gen && CANCELLED.load(Ordering::SeqCst) {
+                let res_k = silent_command("kill").args(["-KILL", &pgid]).output();
+                if !res_k.map(|o| o.status.success()).unwrap_or(false) {
+                    let _ = silent_command("kill")
+                        .args(["-KILL", &pid.to_string()])
+                        .output();
+                }
+            }
+        });
     }
 }
 
@@ -103,7 +135,7 @@ pub fn unique_output_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 }
 
 pub fn studio_media_subdir(name: &str) -> PathBuf {
-    let p = cache_dir().join(name);
+    let p = assets_dir().join(name);
     let _ = fs::create_dir_all(&p);
     p
 }

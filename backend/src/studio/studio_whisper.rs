@@ -147,7 +147,14 @@ pub async fn generate_auto_subtitles_batch(
                 .spawn()
             {
                 Ok(child) => {
-                    set_active_pid(child.id());
+                    if !set_active_pid(child.id()) {
+                        let _ = child.wait_with_output();
+                        let _ = fs::remove_file(&wav_path);
+                        for (_, w) in &temp_wavs {
+                            let _ = fs::remove_file(w);
+                        }
+                        return Err("Transcripción cancelada.".to_string());
+                    }
                     let r = match child.wait_with_output() {
                         Ok(o) => {
                             let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
@@ -669,7 +676,14 @@ print("DORY_SUBS_JSON:" + json.dumps(results, ensure_ascii=False))
             .spawn();
         let run_res = match py_child {
             Ok(mut child) => {
-                set_active_pid(child.id());
+                if !set_active_pid(child.id()) {
+                    let _ = child.wait();
+                    let _ = fs::remove_file(&manifest_path);
+                    for (_, w) in &temp_wavs {
+                        let _ = fs::remove_file(w);
+                    }
+                    return Err("Transcripción cancelada.".to_string());
+                }
                 let stdout_pipe = child.stdout.take();
                 let stderr_pipe = child.stderr.take();
                 let stdout_handle = std::thread::spawn(move || {

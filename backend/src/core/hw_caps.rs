@@ -80,12 +80,6 @@ pub fn encoder_diagnostic(hw: &CachedHardware) -> (String, bool, Option<String>)
     if hw.has_h264_nvenc {
         return ("Tarjeta gráfica NVIDIA".into(), true, None);
     }
-    if hw.has_h264_qsv {
-        return ("Gráficos integrados Intel".into(), true, None);
-    }
-    if hw.has_h264_amf {
-        return ("Tarjeta gráfica AMD".into(), true, None);
-    }
     let threads = cpu_thread_count();
     let label = if hw.has_libx264 {
         format!("Servidor Rust ({threads} núcleos CPU)")
@@ -97,10 +91,10 @@ pub fn encoder_diagnostic(hw: &CachedHardware) -> (String, bool, Option<String>)
 
 pub fn available_export_codecs(hw: &CachedHardware) -> Vec<String> {
     let mut out = vec!["h264".to_string()];
-    if hw.has_hevc_nvenc || hw.has_hevc_qsv || hw.has_hevc_amf || hw.has_libx265 {
+    if hw.has_libx265 {
         out.push("hevc".to_string());
     }
-    if hw.has_av1_nvenc || hw.has_av1_qsv || hw.has_av1_amf || hw.has_libsvtav1 {
+    if hw.has_libsvtav1 {
         out.push("av1".to_string());
     }
     if hw.has_prores_ks {

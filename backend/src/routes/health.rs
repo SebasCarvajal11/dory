@@ -12,7 +12,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use walkdir::WalkDir;
 
 use crate::core::exec::{
-    cache_dir, current_heavy_job_for_session, exports_dir, projects_dir, uploads_dir,
+    assets_dir, cache_dir, current_heavy_job_for_session, exports_dir, projects_dir, uploads_dir,
 };
 use crate::core::ffmpeg_bin::{ffmpeg_version, find_ffmpeg, find_ffprobe};
 use crate::core::job_control::cancel_active_job;
@@ -164,6 +164,7 @@ pub async fn get_cache_stats() -> Json<CacheStats> {
             ("cache", "Caché temporal de video", cache_dir()),
             ("uploads", "Archivos multimedia subidos", uploads_dir()),
             ("exports", "Videos y archivos exportados", exports_dir()),
+            ("assets", "Voces, fondos, congelados y SFX", assets_dir()),
             ("projects", "Proyectos guardados", projects_dir()),
         ];
         let mut total = 0u64;
@@ -199,7 +200,16 @@ pub struct ClearCacheReq {
     pub ids: Vec<String>,
 }
 
-pub async fn clear_cache(Json(req): Json<ClearCacheReq>) -> Json<serde_json::Value> {
+pub async fn clear_cache(
+    Json(req): Json<ClearCacheReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let sid = current_sid();
+    if let Some(job) = current_heavy_job_for_session(&sid) {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("Hay un trabajo activo ({job}). Espera a que termine o cancélalo antes de limpiar archivos."),
+        ));
+    }
     let freed = spawn_blocking_in_session(move || {
         let mut freed = 0u64;
         for id in req.ids {
@@ -220,7 +230,7 @@ pub async fn clear_cache(Json(req): Json<ClearCacheReq>) -> Json<serde_json::Val
     })
     .await
     .unwrap_or(0);
-    Json(serde_json::json!({ "freedBytes": freed }))
+    Ok(Json(serde_json::json!({ "freedBytes": freed })))
 }
 
 pub async fn list_system_fonts() -> Json<Vec<String>> {

@@ -78,7 +78,7 @@ fn auto_reframe_sync(
     let safe_dur = source_duration.max(0.5);
     let safe_speed = speed.clamp(0.5, 2.0);
     let py_script = r#"
-import json, sys
+import json, math, sys
 import cv2
 
 path = sys.argv[1]
@@ -97,13 +97,17 @@ step_sec = 0.4 if dur_s <= 60 else (0.75 if dur_s <= 240 else 1.2)
 samples = []
 last_x, last_y = 50.0, 48.0
 found_any = False
-fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+raw_fps = cap.get(cv2.CAP_PROP_FPS)
+fps = raw_fps if (raw_fps and math.isfinite(raw_fps) and 1.0 <= raw_fps <= 240.0) else 30.0
 if start_s > 0.1:
     cap.set(cv2.CAP_PROP_POS_MSEC, start_s * 1000.0)
 frame_idx = 0
 t = 0.0
 while t <= dur_s:
     target_idx = int(round(t * fps))
+    if target_idx - frame_idx > 300:
+        cap.set(cv2.CAP_PROP_POS_MSEC, (start_s + t) * 1000.0)
+        frame_idx = target_idx
     while frame_idx <= target_idx:
         if not cap.grab():
             frame_idx = -1
@@ -192,7 +196,7 @@ payload = [
 print("DORY_REFRAME_JSON:" + json.dumps(payload))
 "#;
 
-    let child = low_priority_command(&py.to_string_lossy())
+    let mut child = low_priority_command(&py.to_string_lossy())
         .env("PYTHONIOENCODING", "utf-8")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -212,7 +216,10 @@ print("DORY_REFRAME_JSON:" + json.dumps(payload))
         ])
         .spawn()
         .map_err(|e| format!("No se pudo iniciar el seguimiento de rostro: {e}"))?;
-    set_active_pid(child.id());
+    if !set_active_pid(child.id()) {
+        let _ = child.wait();
+        return Err("Seguimiento de rostro cancelado.".to_string());
+    }
     let output = child
         .wait_with_output()
         .map_err(|e| format!("No se pudo completar el seguimiento de rostro: {e}"))?;
