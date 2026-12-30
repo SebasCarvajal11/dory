@@ -104,6 +104,8 @@ import {
 import {
   AUTOSAVE_DISK_ONLY_KEY,
   AUTOSAVE_KEY,
+  AUTOSAVE_SID_KEY,
+  clearLocalAutosave,
   collectExportRequiredPaths,
   collectProjectPaths,
   hasAutosavedDraft,
@@ -239,6 +241,7 @@ export function EditorStudioWindow() {
   const futureRevsRef = useRef<number[]>([]);
   const diskOnlyRef = useRef(false);
   const autosaveHydratedRef = useRef(false);
+  const activeSidRef = useRef<string | null>(null);
   const busyOwnerRef = useRef<number>(0);
   const batchCancelRef = useRef(false);
   const batchProgressRef = useRef<{ active: boolean; basePct: number; weightPct: number }>({
@@ -376,20 +379,61 @@ export function EditorStudioWindow() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = "dark";
-    void api.listSystemFonts().then((f) => f.length > 0 && setFonts(f)).catch(() => {});
-    void api.checkWhisperAvailable().then(setHasWhisper).catch(() => {});
-    void api.checkOpencvAvailable().then(setHasOpencv).catch(() => {});
-    void api.checkBgModelAvailable().then(setHasBgModel).catch(() => {});
-    void api.listRecentStudioProjects().then(setRecentProjects).catch(() => {});
-    // Recover from AppData when localStorage is empty OR when project crossed the 2.5 MB disk-only threshold
-    const diskOnly = (() => { try { return localStorage.getItem(AUTOSAVE_DISK_ONLY_KEY) === "1"; } catch { return false; } })();
-    if (projectRef.current.clips.length === 0 || diskOnly) {
-      const startEpoch = projectEpochRef.current;
-      void api.readStudioAutosave().then((raw) => {
-        if (!raw) return;
-        if (projectEpochRef.current !== startEpoch) return;
-        if (!diskOnly && projectRef.current.clips.length > 0) return;
+    const startEpoch = projectEpochRef.current;
+    let cancelled = false;
+
+    void (async () => {
+      // Ensure the browser's session cookie matches the localStorage draft before hydrating or saving
+      try {
+        const sess = await api.ensureSession();
+        if (cancelled) return;
+        if (sess.sessionId) {
+          activeSidRef.current = sess.sessionId;
+          const storedSid = (() => {
+            try { return localStorage.getItem(AUTOSAVE_SID_KEY); } catch { return null; }
+          })();
+          if (storedSid !== sess.sessionId) {
+            const hadLocalDraft = storedSid !== null;
+            clearLocalAutosave();
+            try { localStorage.setItem(AUTOSAVE_SID_KEY, sess.sessionId); } catch {}
+            if (hadLocalDraft && projectEpochRef.current === startEpoch && projectRef.current.clips.length > 0) {
+              projectEpochRef.current += 1;
+              const resetRev = nextRevSeqRef.current++;
+              contentRevRef.current = resetRev;
+              savedRevRef.current = resetRev;
+              pastRevsRef.current = [];
+              futureRevsRef.current = [];
+              diskOnlyRef.current = false;
+              savedSnapshotRef.current = JSON.stringify(EMPTY_STUDIO_PROJECT);
+              projectRef.current = EMPTY_STUDIO_PROJECT;
+              setProject(EMPTY_STUDIO_PROJECT);
+              setPast([]);
+              setFuture([]);
+              setDirty(false);
+              setMissingPaths(new Set());
+              setProjectFilePath(null);
+              persistProjectPath(null);
+            }
+          }
+        }
+      } catch { /* proceed gracefully */ }
+      if (cancelled) return;
+
+      void api.listSystemFonts().then((f) => f.length > 0 && setFonts(f)).catch(() => {});
+      void api.checkWhisperAvailable().then(setHasWhisper).catch(() => {});
+      void api.checkOpencvAvailable().then(setHasOpencv).catch(() => {});
+      void api.checkBgModelAvailable().then(setHasBgModel).catch(() => {});
+      void api.listRecentStudioProjects().then(setRecentProjects).catch(() => {});
+
+      // Recover from server autosave when localStorage is empty OR when project crossed the 2.5 MB disk-only threshold
+      const diskOnly = (() => { try { return localStorage.getItem(AUTOSAVE_DISK_ONLY_KEY) === "1"; } catch { return false; } })();
+      if (projectRef.current.clips.length === 0 || diskOnly) {
+        const recEpoch = projectEpochRef.current;
         try {
+          const raw = await api.readStudioAutosave();
+          if (cancelled || !raw) return;
+          if (projectEpochRef.current !== recEpoch) return;
+          if (!diskOnly && projectRef.current.clips.length > 0) return;
           const parsed = JSON.parse(raw) as Partial<StudioProject>;
           if (Array.isArray(parsed.tracks) && Array.isArray(parsed.clips) && parsed.clips.length > 0) {
             const recovered = sanitizeProject(parsed);
@@ -414,13 +458,15 @@ export function EditorStudioWindow() {
             void verifyMediaPaths(recovered);
           }
         } catch { /* ignore corrupt disk draft */ }
-      }).catch(() => {}).finally(() => {
+        finally {
+          autosaveHydratedRef.current = true;
+        }
+      } else {
         autosaveHydratedRef.current = true;
-      });
-    } else {
-      autosaveHydratedRef.current = true;
-    }
-    void verifyMediaPaths(projectRef.current);
+        void verifyMediaPaths(projectRef.current);
+      }
+    })();
+
     const unlisten = safeListen<number>("aura-export-progress", (e) => {
     const bp = batchProgressRef.current;
     if (bp.active) {
@@ -446,6 +492,7 @@ export function EditorStudioWindow() {
       }
     });
     return () => {
+      cancelled = true;
       void unlisten.then((fn) => fn());
       void unlistenAi.then((fn) => fn());
       void unlistenOpenProj.then((fn) => fn());
@@ -477,15 +524,22 @@ export function EditorStudioWindow() {
       if (!autosaveHydratedRef.current) return;
       const json = JSON.stringify(project);
       void api.writeStudioAutosave(json).catch(() => {});
+      if (activeSidRef.current) {
+        try { localStorage.setItem(AUTOSAVE_SID_KEY, activeSidRef.current); } catch {}
+      }
       if (json.length < 2_500_000) {
         if (!diskOnlyRef.current) {
           try {
             localStorage.setItem(AUTOSAVE_KEY, json);
+            if (activeSidRef.current) localStorage.setItem(AUTOSAVE_SID_KEY, activeSidRef.current);
             localStorage.removeItem(AUTOSAVE_DISK_ONLY_KEY);
             autosaveWarnedRef.current = false;
           } catch {
             diskOnlyRef.current = true;
-            try { localStorage.setItem(AUTOSAVE_DISK_ONLY_KEY, "1"); } catch {}
+            try {
+              localStorage.setItem(AUTOSAVE_DISK_ONLY_KEY, "1");
+              if (activeSidRef.current) localStorage.setItem(AUTOSAVE_SID_KEY, activeSidRef.current);
+            } catch {}
             if (!autosaveWarnedRef.current) {
               autosaveWarnedRef.current = true;
               notify("El borrador ya es muy grande para memoria rápida, pero sigue respaldado en disco.", "info");
@@ -494,7 +548,10 @@ export function EditorStudioWindow() {
         }
       } else {
         diskOnlyRef.current = true;
-        try { localStorage.setItem(AUTOSAVE_DISK_ONLY_KEY, "1"); } catch {}
+        try {
+          localStorage.setItem(AUTOSAVE_DISK_ONLY_KEY, "1");
+          if (activeSidRef.current) localStorage.setItem(AUTOSAVE_SID_KEY, activeSidRef.current);
+        } catch {}
       }
     }, 2000);
     return () => window.clearTimeout(timer);
@@ -794,11 +851,10 @@ export function EditorStudioWindow() {
     persistProjectPath(null);
     projectRef.current = EMPTY_STUDIO_PROJECT;
     setProject(EMPTY_STUDIO_PROJECT);
-    try {
-      localStorage.removeItem(AUTOSAVE_KEY);
-      localStorage.removeItem(AUTOSAVE_DISK_ONLY_KEY);
-      localStorage.removeItem("aura-studio-autosave-dirty");
-    } catch {}
+    clearLocalAutosave();
+    if (activeSidRef.current) {
+      try { localStorage.setItem(AUTOSAVE_SID_KEY, activeSidRef.current); } catch {}
+    }
     void api.clearStudioAutosave().catch(() => {});
     notify("Nuevo proyecto vacío.");
   };

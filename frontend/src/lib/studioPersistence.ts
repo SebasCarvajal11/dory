@@ -19,8 +19,21 @@ import {
 
 export const AUTOSAVE_KEY = "aura-studio-autosave-v1";
 export const AUTOSAVE_DISK_ONLY_KEY = "aura-studio-autosave-disk-only-v1";
+export const AUTOSAVE_SID_KEY = "dory-studio-autosave-sid-v1";
 export const PROJECT_PATH_KEY = "aura-studio-project-path-v1";
 export const PRESETS_KEY = "aura-studio-presets-v1";
+
+export function clearLocalAutosave(): void {
+  try {
+    localStorage.removeItem(AUTOSAVE_KEY);
+    localStorage.removeItem(AUTOSAVE_DISK_ONLY_KEY);
+    localStorage.removeItem("aura-studio-autosave-dirty");
+    localStorage.removeItem(PROJECT_PATH_KEY);
+    localStorage.removeItem(AUTOSAVE_SID_KEY);
+  } catch {
+    // Non-fatal
+  }
+}
 
 function numOr(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
@@ -350,6 +363,13 @@ export function loadSavedPresets(): StudioLookPreset[] {
 
 export function loadAutosavedProject(): StudioProject {
   try {
+    // Drop legacy drafts created before session isolation (no owning session ID)
+    if (!localStorage.getItem(AUTOSAVE_SID_KEY)) {
+      if (localStorage.getItem(AUTOSAVE_KEY) || localStorage.getItem(AUTOSAVE_DISK_ONLY_KEY)) {
+        clearLocalAutosave();
+      }
+      return EMPTY_STUDIO_PROJECT;
+    }
     const raw = localStorage.getItem(AUTOSAVE_KEY);
     if (!raw) return EMPTY_STUDIO_PROJECT;
     const parsed = JSON.parse(raw) as Partial<StudioProject>;
@@ -529,6 +549,7 @@ export function relinkMediaPath(
 
 export function hasAutosavedDraft(): boolean {
   try {
+    if (!localStorage.getItem(AUTOSAVE_SID_KEY)) return false;
     const raw = localStorage.getItem(AUTOSAVE_KEY);
     if (!raw) return false;
     const parsed = JSON.parse(raw) as Partial<StudioProject>;

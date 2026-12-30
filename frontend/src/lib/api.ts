@@ -145,10 +145,21 @@ export function getCachedExports(): ExportListItem[] {
   return lastExportsListCache;
 }
 
+let sessionInitPromise: Promise<SessionInfo> | null = null;
+
 export const api = {
   // System / DORY backend
   getHealth: () => reqJson<HealthInfo>("/api/health"),
   getSessionInfo: () => reqJson<SessionInfo>("/api/session"),
+  ensureSession: () => {
+    if (!sessionInitPromise) {
+      sessionInitPromise = reqJson<SessionInfo>("/api/session").catch((err) => {
+        sessionInitPromise = null;
+        throw err;
+      });
+    }
+    return sessionInitPromise;
+  },
   listUploadedMedia: () => reqJson<UploadedMediaItem[]>("/api/media/list"),
   deleteUploadedMedia: (path: string) =>
     reqJson<{ ok: boolean }>("/api/media/delete", {

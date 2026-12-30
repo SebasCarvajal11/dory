@@ -446,7 +446,12 @@ export function StudioLeftPanel(p: StudioLeftPanelProps) {
             <div className="h-px bg-white/8" />
             <div className="flex items-center justify-between text-[11px] font-semibold text-white/65">
               <span>Biblioteca ({mediaAssets.length})</span>
-              {mediaAssets.length > 0 && <span className="text-[11px] font-normal text-[var(--studio-text-muted)]">Arrastra abajo</span>}
+              {mediaAssets.length > 0 && (
+                <span className="text-[11px] font-normal text-[var(--studio-text-muted)]">
+                  <span className="md:hidden">Toca + para añadir</span>
+                  <span className="hidden md:inline">Arrastra abajo</span>
+                </span>
+              )}
             </div>
             <div className="flex flex-col gap-1">
               {mediaAssets.length === 0 && (
