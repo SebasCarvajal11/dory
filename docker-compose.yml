@@ -10,11 +10,12 @@ services:
     cpus: 3.0
     pids_limit: 256
     ports:
-      - "8088:8088"
+      - "127.0.0.1:8088:8088"
     environment:
       - DORY_PORT=8088
       - DORY_DATA_DIR=/data
       - DORY_STATIC_DIR=/app/static
+      - DORY_TRUST_PROXY=true
       - DORY_MAX_UPLOAD_MB=500
       - DORY_MAX_VOICEOVER_MB=50
       - DORY_MAX_PROJECT_MB=10
