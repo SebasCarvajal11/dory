@@ -1,0 +1,343 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-30T16:24:00-05:00",
+  "title": "Design System: DORY Studio",
+  "extensions": {
+    "colorMeta": {
+      "cobalt-signal": {
+        "role": "primary",
+        "displayName": "Cobalt Signal",
+        "canonical": "#2563eb",
+        "tonalRamp": [
+          "#102046",
+          "#16306e",
+          "#1d4ed8",
+          "#2563eb",
+          "#3b82f6",
+          "#60a5fa",
+          "#93c5fd",
+          "#dbeafe"
+        ]
+      },
+      "cobalt-hover": {
+        "role": "primary",
+        "displayName": "Cobalt Hover",
+        "canonical": "#3b82f6",
+        "tonalRamp": [
+          "#11254d",
+          "#1a3b7d",
+          "#1f4fb8",
+          "#2563eb",
+          "#3b82f6",
+          "#60a5fa",
+          "#93c5fd",
+          "#e0f2fe"
+        ]
+      },
+      "cobalt-text": {
+        "role": "primary",
+        "displayName": "Cobalt Text",
+        "canonical": "#7cb3ff",
+        "tonalRamp": [
+          "#13284a",
+          "#1c3d72",
+          "#2858a1",
+          "#3b76d1",
+          "#5a96f0",
+          "#7cb3ff",
+          "#accfff",
+          "#e5f1ff"
+        ]
+      },
+      "playhead-coral": {
+        "role": "secondary",
+        "displayName": "Playhead Coral",
+        "canonical": "#ff4d2e",
+        "tonalRamp": [
+          "#3b120b",
+          "#641e12",
+          "#9e2d1a",
+          "#d93d22",
+          "#ff4d2e",
+          "#ff755c",
+          "#ffa694",
+          "#ffe4de"
+        ]
+      },
+      "studio-recess": {
+        "role": "neutral",
+        "displayName": "Studio Recess",
+        "canonical": "oklch(0.118 0.008 260)",
+        "tonalRamp": [
+          "#06070a",
+          "#0c0e13",
+          "#14171f",
+          "#1e222d",
+          "#2c3240",
+          "#454d60",
+          "#7c869c",
+          "#d9deea"
+        ]
+      },
+      "studio-bg": {
+        "role": "neutral",
+        "displayName": "Studio Bg",
+        "canonical": "oklch(0.148 0.009 260)",
+        "tonalRamp": [
+          "#08090c",
+          "#0f1117",
+          "#171a22",
+          "#222631",
+          "#313746",
+          "#4c5468",
+          "#838da3",
+          "#dde2ed"
+        ]
+      },
+      "studio-panel": {
+        "role": "neutral",
+        "displayName": "Studio Panel",
+        "canonical": "oklch(0.178 0.010 260)",
+        "tonalRamp": [
+          "#0a0c10",
+          "#13161d",
+          "#1c202a",
+          "#262c39",
+          "#373f50",
+          "#555f76",
+          "#8d97ad",
+          "#e2e6f0"
+        ]
+      },
+      "studio-elevated": {
+        "role": "neutral",
+        "displayName": "Studio Elevated",
+        "canonical": "oklch(0.214 0.011 260)",
+        "tonalRamp": [
+          "#0c0e12",
+          "#171a22",
+          "#212632",
+          "#2e3443",
+          "#40485c",
+          "#606b85",
+          "#96a0b5",
+          "#e7eaf2"
+        ]
+      },
+      "studio-hover": {
+        "role": "neutral",
+        "displayName": "Studio Hover",
+        "canonical": "oklch(0.252 0.012 260)",
+        "tonalRamp": [
+          "#0e1015",
+          "#1c2029",
+          "#282e3b",
+          "#353d4e",
+          "#49536a",
+          "#6b7791",
+          "#a0a9bd",
+          "#ebedf5"
+        ]
+      },
+      "text-primary": {
+        "role": "neutral",
+        "displayName": "Text Primary",
+        "canonical": "oklch(0.976 0.004 260)",
+        "tonalRamp": [
+          "#16181d",
+          "#2c303a",
+          "#484e5c",
+          "#6b7282",
+          "#9299a8",
+          "#bcc2cf",
+          "#dde1ea",
+          "#f5f7fb"
+        ]
+      },
+      "text-secondary": {
+        "role": "neutral",
+        "displayName": "Text Secondary",
+        "canonical": "oklch(0.820 0.009 260)",
+        "tonalRamp": [
+          "#171920",
+          "#2f3440",
+          "#4d5466",
+          "#70788c",
+          "#959db0",
+          "#b8bfcf",
+          "#d6dbe6",
+          "#eef0f6"
+        ]
+      },
+      "text-muted": {
+        "role": "neutral",
+        "displayName": "Text Muted",
+        "canonical": "oklch(0.700 0.011 260)",
+        "tonalRamp": [
+          "#171920",
+          "#2d323e",
+          "#495062",
+          "#697287",
+          "#8a93a8",
+          "#aab2c4",
+          "#cbd1de",
+          "#e9ecf2"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Hub section headings and empty-canvas title."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Modal titles, hero card labels, and mobile project name."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Primary control labels, list rows, and descriptions."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Tool grid captions, tab pills, and mobile dock actions."
+      },
+      "mono-data": {
+        "displayName": "Mono Data",
+        "purpose": "Tabular timecodes, byte counts, FPS, zoom, and shortcuts."
+      }
+    },
+    "shadows": [
+      {
+        "name": "specular-top",
+        "value": "inset 0 1px 0 oklch(1 0 0 / 0.09)",
+        "purpose": "Subtle inner top rim on dark panels and buttons."
+      },
+      {
+        "name": "card",
+        "value": "inset 0 1px 0 oklch(1 0 0 / 0.09), 0 1px 2px oklch(0 0 0 / 0.36)",
+        "purpose": "Cards, tool tiles, and floating transport bar."
+      },
+      {
+        "name": "float",
+        "value": "inset 0 1px 0 oklch(1 0 0 / 0.09), 0 26px 68px -16px oklch(0 0 0 / 0.78), 0 0 0 1px oklch(1 0 0 / 0.155)",
+        "purpose": "Modals, popovers, context menus, and toasts."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Fast exponential settle for sheets, buttons, and reveals."
+      },
+      {
+        "name": "spring-detent",
+        "value": "stiffness 480, damping 38, mass 0.78",
+        "purpose": "Segmented tab pills and active indicators."
+      },
+      {
+        "name": "spring-snappy",
+        "value": "stiffness 560, damping 36, mass 0.65",
+        "purpose": "Switches, toasts, and popovers."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "sm",
+        "value": "640px"
+      },
+      {
+        "name": "md",
+        "value": "768px"
+      },
+      {
+        "name": "lg",
+        "value": "1024px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Accent Button",
+      "kind": "button",
+      "refersTo": "button-accent",
+      "description": "Primary action CTA such as Exportar or Reconectar.",
+      "html": "<button class=\"ds-btn-accent\">Exportar</button>",
+      "css": ".ds-btn-accent { background: #2563eb; color: #fff; border: 0; border-radius: 9px; padding: 8px 14px; font-size: 12.5px; font-weight: 600; box-shadow: inset 0 1px 0 rgba(255,255,255,0.18), 0 2px 6px -2px rgba(0,0,0,0.45); cursor: pointer; transition: background-color 140ms ease, transform 140ms cubic-bezier(0.16,1,0.3,1); } .ds-btn-accent:hover { background: #3b82f6; } .ds-btn-accent:active { transform: scale(0.98); } .ds-btn-accent:focus-visible { outline: 2px solid #3b82f6; outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Neutral studio action button for refresh, cancel, and utility tasks.",
+      "html": "<button class=\"ds-btn-secondary\">Actualizar</button>",
+      "css": ".ds-btn-secondary { background: oklch(0.214 0.011 260); color: oklch(0.976 0.004 260); border: 1px solid oklch(1 0 0 / 0.155); border-radius: 9px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: pointer; transition: background-color 140ms ease, transform 140ms cubic-bezier(0.16,1,0.3,1); } .ds-btn-secondary:hover { background: oklch(0.252 0.012 260); } .ds-btn-secondary:active { transform: scale(0.985); } .ds-btn-secondary:focus-visible { outline: 2px solid #3b82f6; outline-offset: 2px; }"
+    },
+    {
+      "name": "Studio Card",
+      "kind": "card",
+      "refersTo": "card-studio",
+      "description": "Standard elevated container for Settings sections and project cards.",
+      "html": "<div class=\"ds-card\"><div class=\"ds-card-title\">Almacenamiento</div><div class=\"ds-card-meta\">24.5 MB · Sesión aislada</div></div>",
+      "css": ".ds-card { background: oklch(0.178 0.010 260); color: oklch(0.976 0.004 260); border: 1px solid oklch(1 0 0 / 0.085); border-radius: 12px; padding: 16px; box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.09), 0 1px 2px oklch(0 0 0 / 0.36); } .ds-card-title { font-size: 13px; font-weight: 600; } .ds-card-meta { margin-top: 4px; font-size: 11.5px; color: oklch(0.700 0.011 260); font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Mobile Dock Item (Active)",
+      "kind": "nav",
+      "refersTo": "dock-item-active",
+      "description": "Active bottom navigation tab with top cobalt indicator bar.",
+      "html": "<button class=\"ds-dock-item\"><span class=\"ds-dock-bar\"></span><span>Medios</span></button>",
+      "css": ".ds-dock-item { position: relative; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 60px; padding: 8px 12px; border: 0; border-radius: 12px; background: color-mix(in srgb, #2563eb 18%, transparent); color: #7cb3ff; font-size: 11px; font-weight: 600; cursor: pointer; } .ds-dock-bar { position: absolute; top: 0; width: 24px; height: 2px; border-radius: 0 0 999px 999px; background: #3b82f6; }"
+    },
+    {
+      "name": "Unavailable Media Card",
+      "kind": "custom",
+      "refersTo": "card-studio",
+      "description": "Calm recovery overlay shown inside preview when a clip file is missing from the session.",
+      "html": "<div class=\"ds-missing\"><div class=\"ds-missing-title\">Video no disponible</div><div class=\"ds-missing-sub\">clip.mp4</div><button class=\"ds-missing-btn\">Reconectar</button></div>",
+      "css": ".ds-missing { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 20px; border-radius: 12px; background: oklch(0.148 0.009 260 / 0.94); border: 1px solid oklch(1 0 0 / 0.125); text-align: center; } .ds-missing-title { font-size: 13px; font-weight: 600; color: oklch(0.976 0.004 260); } .ds-missing-sub { font-size: 11px; color: oklch(0.700 0.011 260); } .ds-missing-btn { margin-top: 4px; background: #2563eb; color: #fff; border: 0; border-radius: 9px; padding: 7px 14px; font-size: 12px; font-weight: 600; cursor: pointer; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Pocket Grading Suite",
+    "overview": "DORY Studio is a quiet, precision-first dark room engineered so student footage remains the brightest, truest surface on screen. Every surface recedes through disciplined neutral obsidian steps (oklch hue 260) separated by whisper hairlines and subtle top specular edges rather than loud borders or decorative glows.\n\nOn phones, the chrome borrows the immediate thumb clarity of modern mobile editors—clean hero action, calm 4×2 tool grid, tactile bottom dock with top active indicator, and compact bottom sheets—without importing rainbow icon noise or fake features.",
+    "keyCharacteristics": [
+      "Neutral dark obsidian canvas (oklch hue 260) keeping video color judgment accurate day or night.",
+      "Single unified DoryMark emblem paired with DORY / STUDIO typography across Hub, Editor, Favicon, and PWA.",
+      "DORY Cobalt Signal for interactive focus and primary actions; Playhead Coral strictly for live time/recording markers.",
+      "Tabular monospace numerals (JetBrains Mono Variable) for timecodes, storage sizes, zoom percentages, and progress.",
+      "Calm, neutral unavailable-media and empty states with a single clear recovery action."
+    ],
+    "rules": [
+      {
+        "name": "The Accessible Ink Rule",
+        "body": "On dark studio panels, accent-colored text and icons always use Cobalt Text (#7cb3ff), never Cobalt Signal (#2563eb).",
+        "section": "colors"
+      },
+      {
+        "name": "The Coral Scarcity Rule",
+        "body": "Playhead Coral (#ff4d2e) marks live position or live recording only—never generic buttons, tags, or decorative accents.",
+        "section": "colors"
+      }
+    ],
+    "dos": [
+      "Do use Cobalt Text (#7cb3ff) for text and icons on dark surfaces so contrast stays above 4.5:1.",
+      "Do keep all mobile form inputs at >= 16px (< 768px) to prevent iOS Safari auto-zoom.",
+      "Do label every control with its real user action in plain Spanish (Exportar, Reconectar, Crear video).",
+      "Do reuse DoryMark and --studio-* semantic tokens across every surface and modal.",
+      "Do format timecodes, sizes, zoom ratios, and progress percentages with JetBrains Mono Variable and tabular-nums."
+    ],
+    "donts": [
+      "Don't use raw #2563eb (text-[var(--accent)]) or low-alpha text-white/40–50 on dark backgrounds.",
+      "Don't reintroduce legacy AuraMark emblems, #111622 hardcoded panes, or raw enum labels like ORIGINAL in primary buttons.",
+      "Don't stack duplicate modal headers or nest dark boxes inside primary cobalt cards.",
+      "Don't decorate quick-tool grids with rainbow icon colors that compete with footage and selection states.",
+      "Don't use harsh red full-bleed panels for missing session media; use calm neutral framing with a clear Reconectar action."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "4a1ffa729d4994be32b3a176b9c7c0ce8f2fe668c0f04e4585e922f512832564"
+  }
+}
