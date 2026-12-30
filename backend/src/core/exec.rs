@@ -134,11 +134,6 @@ pub fn resolve_sandboxed_path(raw: &str) -> Result<PathBuf, String> {
     Ok(canon)
 }
 
-/// Resolves a path that may be either an existing sandboxed file OR a relative key under uploads/exports/cache.
-pub fn resolve_optional_media_path(raw: &str) -> Option<PathBuf> {
-    resolve_sandboxed_path(raw).ok()
-}
-
 /// Converts an absolute path inside the active session into a clean forward-slash relative path key
 /// suitable for URLs and portable projects.
 pub fn to_relative_key(path: &Path) -> String {
@@ -193,10 +188,6 @@ pub fn try_acquire_heavy_job(label: &str) -> Result<HeavyJobGuard, String> {
     })
 }
 
-pub fn current_heavy_job() -> Option<String> {
-    HEAVY_JOB.lock().ok().and_then(|g| g.as_ref().map(|j| j.label.clone()))
-}
-
 pub fn current_heavy_job_for_session(sid: &Option<String>) -> Option<String> {
     HEAVY_JOB.lock().ok().and_then(|g| {
         let j = g.as_ref()?;
@@ -216,6 +207,3 @@ pub fn is_heavy_job_owned_by(sid: &Option<String>) -> bool {
         .unwrap_or(false)
 }
 
-pub fn is_ffmpeg_available() -> bool {
-    crate::core::ffmpeg_bin::find_ffmpeg().is_some()
-}

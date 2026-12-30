@@ -4,20 +4,13 @@ use crate::core::exec::silent_command;
 
 #[derive(Clone, Debug)]
 pub struct CachedHardware {
-    pub has_hevc_nvenc: bool,
     pub has_h264_nvenc: bool,
-    pub has_av1_nvenc: bool,
-    pub has_hevc_qsv: bool,
     pub has_h264_qsv: bool,
-    pub has_av1_qsv: bool,
     pub has_h264_amf: bool,
-    pub has_hevc_amf: bool,
-    pub has_av1_amf: bool,
     pub has_libx265: bool,
     pub has_libx264: bool,
     pub has_libsvtav1: bool,
     pub has_prores_ks: bool,
-    pub has_h264_mf: bool,
 }
 
 static HW_CACHE: OnceLock<CachedHardware> = OnceLock::new();
@@ -31,20 +24,13 @@ pub fn cpu_thread_count() -> usize {
 pub fn hw_caps(ffmpeg: &str) -> CachedHardware {
     HW_CACHE
         .get_or_init(|| CachedHardware {
-            has_hevc_nvenc: test_encoder(ffmpeg, "hevc_nvenc"),
             has_h264_nvenc: test_encoder(ffmpeg, "h264_nvenc"),
-            has_av1_nvenc: test_encoder(ffmpeg, "av1_nvenc"),
-            has_hevc_qsv: test_encoder(ffmpeg, "hevc_qsv"),
             has_h264_qsv: test_encoder(ffmpeg, "h264_qsv"),
-            has_av1_qsv: test_encoder(ffmpeg, "av1_qsv"),
             has_h264_amf: test_encoder(ffmpeg, "h264_amf"),
-            has_hevc_amf: test_encoder(ffmpeg, "hevc_amf"),
-            has_av1_amf: test_encoder(ffmpeg, "av1_amf"),
             has_libx265: test_encoder(ffmpeg, "libx265"),
             has_libx264: test_encoder(ffmpeg, "libx264"),
             has_libsvtav1: test_encoder(ffmpeg, "libsvtav1"),
             has_prores_ks: test_encoder(ffmpeg, "prores_ks"),
-            has_h264_mf: test_encoder(ffmpeg, "h264_mf"),
         })
         .clone()
 }

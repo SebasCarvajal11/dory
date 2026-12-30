@@ -1,6 +1,12 @@
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use crate::core::exec::silent_command;
+
+const AI_PROBE_TTL_OK: Duration = Duration::from_secs(300);
+const AI_PROBE_TTL_MISSING: Duration = Duration::from_secs(15);
+static AI_PROBE_CACHE: Mutex<Option<(Instant, AiRuntimeProbe)>> = Mutex::new(None);
 
 /// Returns the isolated Python executable inside Docker (`/opt/venv/bin/python`)
 /// or falls back to system `python3` / `python`.
@@ -70,6 +76,7 @@ pub fn find_python_for_modules(modules: &[&str]) -> Option<PathBuf> {
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct AiRuntimeProbe {
     pub python_bin: Option<PathBuf>,
     pub has_whisper: bool,
@@ -77,9 +84,30 @@ pub struct AiRuntimeProbe {
     pub has_onnxruntime: bool,
 }
 
-/// Probes all AI Python capabilities in a single subprocess to avoid spawning
-/// multiple heavy Python interpreters per `/api/studio/ai/status` request.
+/// Probes all AI Python capabilities in a single subprocess and caches the result
+/// in memory so `/api/studio/ai/status` stays instant instead of spawning Python each time.
 pub fn probe_ai_runtime() -> AiRuntimeProbe {
+    if let Ok(guard) = AI_PROBE_CACHE.lock() {
+        if let Some((at, ref cached)) = *guard {
+            let ttl = if cached.python_bin.is_some() {
+                AI_PROBE_TTL_OK
+            } else {
+                AI_PROBE_TTL_MISSING
+            };
+            if at.elapsed() < ttl {
+                return cached.clone();
+            }
+        }
+    }
+
+    let fresh = probe_ai_runtime_uncached();
+    if let Ok(mut guard) = AI_PROBE_CACHE.lock() {
+        *guard = Some((Instant::now(), fresh.clone()));
+    }
+    fresh
+}
+
+fn probe_ai_runtime_uncached() -> AiRuntimeProbe {
     let Some(py) = find_python_bin() else {
         return AiRuntimeProbe {
             python_bin: None,

@@ -27,16 +27,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && fc-cache -fv
 
 # Isolated Python AI runtime: Whisper (subtitles), OpenCV 4.x (reframe + Haar cascades),
-# ONNX U2Net (bg remove), Pillow (emojis). Pinned versions keep builds reproducible
-# and prevent OpenCV 5.x from dropping cv2.CascadeClassifier / Haar XML files.
+# ONNX U2Net (bg remove), Pillow (emojis). Full transitive lockfile keeps ARM64 builds
+# reproducible and prevents OpenCV 5.x from dropping cv2.CascadeClassifier / Haar XML files.
+COPY requirements.lock /tmp/requirements.lock
 RUN python3 -m venv /opt/venv \
   && /opt/venv/bin/pip install --no-cache-dir pip==26.3.1 \
-  && /opt/venv/bin/pip install --no-cache-dir \
-       numpy==2.4.6 \
-       pillow==13.0.0 \
-       opencv-python-headless==4.14.0.94 \
-       onnxruntime==1.32.0 \
-       faster-whisper==1.2.1 \
+  && /opt/venv/bin/pip install --no-cache-dir --no-deps -r /tmp/requirements.lock \
+  && rm -f /tmp/requirements.lock \
   && /opt/venv/bin/python -c "import os, cv2, numpy, PIL, onnxruntime, faster_whisper; hc = cv2.data.haarcascades; assert hasattr(cv2, 'CascadeClassifier'); assert all(os.path.isfile(os.path.join(hc, n)) and not cv2.CascadeClassifier(os.path.join(hc, n)).empty() for n in ('haarcascade_frontalface_default.xml', 'haarcascade_profileface.xml'))"
 
 # Pre-download lightweight U2Netp ONNX model (~4.5 MB) for instant background removal

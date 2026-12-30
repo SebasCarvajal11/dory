@@ -135,10 +135,6 @@ fn cache_dir_for(path: &str, mtime: u64, count: u32) -> PathBuf {
     studio_cache_root().join(format!("{:016x}", hasher.finish()))
 }
 
-pub fn get_file_mtime(path: String) -> u64 {
-    if Path::new(&path).exists() { file_mtime_secs(&path) } else { 0 }
-}
-
 pub async fn generate_preview_proxy(path: String) -> Result<String, String> {
     crate::core::session::spawn_blocking_in_session(move || {
         if !Path::new(&path).exists() {
