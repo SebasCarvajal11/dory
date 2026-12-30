@@ -569,7 +569,7 @@ fn build_atempo(speed: f64) -> String {
 }
 
 pub async fn get_export_encoder_info() -> Result<ExportEncoderInfo, String> {
-    tokio::task::spawn_blocking(|| {
+    crate::core::session::spawn_blocking_in_session(|| {
         let Some(ffmpeg) = find_ffmpeg_bin() else {
             return Ok(ExportEncoderInfo {
                 label: "Motor de video no disponible".into(),
@@ -682,13 +682,13 @@ enum StudioExportMode {
 }
 
 pub async fn export_studio_project(project: StudioProject) -> Result<StudioExportResult, String> {
-    tokio::task::spawn_blocking(move || export_studio_sync(project, StudioExportMode::Mp4))
+    crate::core::session::spawn_blocking_in_session(move || export_studio_sync(project, StudioExportMode::Mp4))
         .await
         .map_err(|e| e.to_string())?
 }
 
 pub async fn export_studio_gif(project: StudioProject) -> Result<StudioExportResult, String> {
-    tokio::task::spawn_blocking(move || export_studio_sync(project, StudioExportMode::Gif))
+    crate::core::session::spawn_blocking_in_session(move || export_studio_sync(project, StudioExportMode::Gif))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -703,7 +703,7 @@ pub async fn export_studio_audio(
         "flac" => StudioExportMode::AudioFlac,
         _ => StudioExportMode::AudioMp3,
     };
-    tokio::task::spawn_blocking(move || export_studio_sync(project, mode))
+    crate::core::session::spawn_blocking_in_session(move || export_studio_sync(project, mode))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -712,7 +712,7 @@ pub async fn export_studio_thumbnail(
     project: StudioProject,
     time_sec: f64,
 ) -> Result<StudioExportResult, String> {
-    tokio::task::spawn_blocking(move || {
+    crate::core::session::spawn_blocking_in_session(move || {
         export_studio_sync(project, StudioExportMode::Thumbnail(time_sec))
     })
     .await
@@ -739,6 +739,10 @@ fn export_studio_with_progress(
         StudioExportMode::Thumbnail(_) => "captura de miniatura",
         StudioExportMode::Mp4 => "exportación de video",
     })?;
+    if let Some(sid) = crate::core::session::current_sid() {
+        crate::core::session::check_storage_budget(&sid, 16 * 1024 * 1024)
+            .map_err(|(_, msg)| msg)?;
+    }
     let opts = p.export_options.clone().unwrap_or_default();
     let ffmpeg = find_ffmpeg_bin().ok_or("FFmpeg no está instalado.")?;
     let hidden_tracks: HashMap<&str, bool> = p.tracks.iter().map(|t| (t.id.as_str(), t.hidden)).collect();

@@ -7,9 +7,11 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use axum::extract::DefaultBodyLimit;
+use axum::http::{header, HeaderValue, Method};
+use axum::middleware;
 use axum::routing::{get, post};
 use axum::Router;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
@@ -22,11 +24,9 @@ async fn main() {
         )
         .init();
 
-    // Ensure workspace directories exist on startup
-    let _ = core::exec::uploads_dir();
-    let _ = core::exec::exports_dir();
-    let _ = core::exec::cache_dir();
-    let _ = core::exec::projects_dir();
+    // Ensure root sessions workspace exists & start TTL janitor
+    let _ = core::session::sessions_root_dir();
+    core::session::spawn_janitor();
 
     let static_dir = std::env::var("DORY_STATIC_DIR")
         .ok()
@@ -35,28 +35,48 @@ async fn main() {
         .unwrap_or_else(|| PathBuf::from("../frontend/dist"));
     let index_file = static_dir.join("index.html");
 
+    // Restrict CORS to explicitly configured origins (same-origin requests work automatically)
+    let allowed_origins: Vec<HeaderValue> = std::env::var("DORY_ALLOWED_ORIGINS")
+        .unwrap_or_else(|_| "http://localhost:5173,http://127.0.0.1:5173".to_string())
+        .split(',')
+        .filter_map(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() { None } else { HeaderValue::from_str(trimmed).ok() }
+        })
+        .collect();
     let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
+        .allow_origin(AllowOrigin::list(allowed_origins))
+        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
+        .allow_headers([header::CONTENT_TYPE, header::RANGE, header::HeaderName::from_static("x-file-ext")])
+        .allow_credentials(true);
+
+    let max_upload = core::session::max_upload_bytes() as usize;
+    let max_voice = core::session::max_voiceover_bytes() as usize;
 
     let api = Router::new()
-        // Health, SSE events, cache, fonts, jobs
+        // Health, session, SSE events, cache, fonts, jobs
         .route("/health", get(routes::health::health_check))
+        .route("/session", get(routes::health::session_info))
         .route("/events", get(routes::health::sse_events))
         .route("/fonts", get(routes::health::list_system_fonts))
         .route("/cache", get(routes::health::get_cache_stats))
         .route("/cache/clear", post(routes::health::clear_cache))
         .route("/job/cancel", post(routes::health::cancel_job))
-        // Media storage & Range streaming
-        .route("/media/upload", post(routes::media::upload_media))
+        // Media storage & Range streaming (custom body limits per endpoint)
+        .route(
+            "/media/upload",
+            post(routes::media::upload_media).layer(DefaultBodyLimit::max(max_upload + 4 * 1024 * 1024)),
+        )
+        .route(
+            "/media/voiceover",
+            post(routes::media::upload_voiceover).layer(DefaultBodyLimit::max(max_voice)),
+        )
         .route("/media/list", get(routes::media::list_media))
         .route("/media/file", get(routes::media::serve_media_file))
         .route("/media/delete", post(routes::media::delete_media))
         .route("/media/exists", post(routes::media::check_files_exist))
         .route("/media/mtime", post(routes::media::get_file_mtime))
         .route("/media/probe", post(routes::media::probe_media))
-        .route("/media/voiceover", post(routes::media::upload_voiceover))
         // Exports listing
         .route("/exports", get(routes::exports::list_exports))
         // Studio engine
@@ -83,12 +103,13 @@ async fn main() {
         .route("/studio/projects/recents", get(routes::studio::list_recents).post(routes::studio::record_recent))
         .route("/studio/projects/save", post(routes::studio::save_project))
         .route("/studio/projects/open", post(routes::studio::open_project))
-        // Studio AI engines (Whisper, OpenCV Auto-Reframe, ONNX U2Net Bg Remove)
+        // Studio AI engines (Whisper + MDX-Net Vocals, OpenCV Auto-Reframe, ONNX U2Net Bg Remove)
         .route("/studio/ai/status", get(routes::studio::ai_status))
         .route("/studio/subtitles/auto", post(routes::studio::auto_subtitles_batch))
         .route("/studio/reframe/faces", post(routes::studio::reframe_faces))
         .route("/studio/bg/remove", post(routes::studio::bg_remove))
-        .layer(DefaultBodyLimit::max(512 * 1024 * 1024)); // 512 MB upload limit
+        .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
+        .layer(middleware::from_fn(core::session::session_middleware));
 
     let app = Router::new()
         .nest("/api", api)

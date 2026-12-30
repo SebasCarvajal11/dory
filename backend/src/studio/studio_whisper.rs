@@ -35,7 +35,7 @@ pub async fn generate_auto_subtitles_batch(
     language: String,
     max_words: Option<u32>,
 ) -> Result<Vec<WhisperClipResult>, String> {
-    tokio::task::spawn_blocking(move || {
+    crate::core::session::spawn_blocking_in_session(move || {
         if clips.is_empty() {
             return Ok(Vec::new());
         }

@@ -5,12 +5,23 @@ services:
       dockerfile: Dockerfile
     container_name: dory-app
     restart: unless-stopped
+    mem_limit: 8g
+    memswap_limit: 8g
+    cpus: 3.0
+    pids_limit: 256
     ports:
       - "8088:8088"
     environment:
       - DORY_PORT=8088
       - DORY_DATA_DIR=/data
       - DORY_STATIC_DIR=/app/static
+      - DORY_MAX_UPLOAD_MB=500
+      - DORY_MAX_VOICEOVER_MB=50
+      - DORY_MAX_PROJECT_MB=10
+      - DORY_MAX_SESSION_MB=2048
+      - DORY_MAX_GLOBAL_MB=12288
+      - DORY_MIN_FREE_DISK_MB=4096
+      - DORY_SESSION_TTL_DAYS=7
       - RUST_LOG=dory_backend=info,tower_http=info
     volumes:
       - dory_data:/data

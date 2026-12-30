@@ -6,6 +6,8 @@ use tokio::sync::broadcast;
 pub struct SseEvent {
     pub event: String,
     pub payload: serde_json::Value,
+    #[serde(skip)]
+    pub sid: Option<String>,
 }
 
 static EVENT_BUS: OnceLock<broadcast::Sender<SseEvent>> = OnceLock::new();
@@ -22,6 +24,7 @@ pub fn emit_event<T: Serialize>(event: &str, payload: T) {
         let _ = event_tx().send(SseEvent {
             event: event.to_string(),
             payload: value,
+            sid: crate::core::session::current_sid(),
         });
     }
 }

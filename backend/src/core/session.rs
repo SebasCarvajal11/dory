@@ -1,0 +1,616 @@
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use axum::body::Body;
+use axum::http::{header, HeaderValue, Request, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use walkdir::WalkDir;
+
+use crate::core::exec::data_dir;
+
+pub const SESSION_COOKIE_NAME: &str = "dory_sid";
+
+tokio::task_local! {
+    static TASK_SID: String;
+}
+
+std::thread_local! {
+    static BLOCKING_SID: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+struct BlockingSidGuard {
+    prev: Option<String>,
+}
+
+impl Drop for BlockingSidGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        BLOCKING_SID.with(|cell| {
+            *cell.borrow_mut() = prev;
+        });
+    }
+}
+
+pub fn current_sid() -> Option<String> {
+    if let Ok(sid) = TASK_SID.try_with(Clone::clone) {
+        return Some(sid);
+    }
+    BLOCKING_SID.with(|cell| cell.borrow().clone())
+}
+
+pub fn spawn_blocking_in_session<F, R>(f: F) -> tokio::task::JoinHandle<R>
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    let sid = current_sid();
+    tokio::task::spawn_blocking(move || {
+        let prev = BLOCKING_SID.with(|cell| cell.borrow_mut().replace(sid.clone().unwrap_or_default()));
+        // If there was no session, keep None instead of empty string
+        if sid.is_none() {
+            BLOCKING_SID.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+        }
+        let _guard = BlockingSidGuard { prev };
+        f()
+    })
+}
+
+pub fn is_valid_sid(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn generate_sid() -> String {
+    let mut bytes = [0u8; 16];
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        if let Ok(mut f) = fs::File::open("/dev/urandom") {
+            let _ = f.read_exact(&mut bytes);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        let t = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let h1 = RandomState::new().build_hasher().finish() ^ (t as u64);
+        let h2 = RandomState::new().build_hasher().finish() ^ ((t >> 64) as u64);
+        bytes[..8].copy_from_slice(&h1.to_le_bytes());
+        bytes[8..].copy_from_slice(&h2.to_le_bytes());
+    }
+    // Safety net: never return all-zero sid
+    if bytes.iter().all(|&b| b == 0) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(1);
+        bytes = nanos.to_le_bytes();
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn sessions_root_dir() -> PathBuf {
+    let p = data_dir().join("sessions");
+    let _ = fs::create_dir_all(&p);
+    p
+}
+
+pub fn session_root_dir(sid: &str) -> PathBuf {
+    let p = sessions_root_dir().join(sid);
+    let _ = fs::create_dir_all(&p);
+    p
+}
+
+pub fn ensure_session_dirs(sid: &str) {
+    let root = session_root_dir(sid);
+    for sub in ["uploads", "exports", "cache", "projects"] {
+        let _ = fs::create_dir_all(root.join(sub));
+    }
+}
+
+fn touch_last_seen_throttled(sid: &str) {
+    static LAST_TOUCH: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    let map = LAST_TOUCH.get_or_init(|| Mutex::new(HashMap::new()));
+    let now = Instant::now();
+    let should_write = if let Ok(mut g) = map.lock() {
+        if g.len() > 5_000 {
+            g.retain(|_, t| now.duration_since(*t) < Duration::from_secs(600));
+        }
+        match g.get(sid) {
+            Some(prev) if now.duration_since(*prev) < Duration::from_secs(60) => false,
+            _ => {
+                g.insert(sid.to_string(), now);
+                true
+            }
+        }
+    } else {
+        false
+    };
+    if should_write {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = fs::write(session_root_dir(sid).join("_last_seen"), ts.to_string());
+    }
+}
+
+// ── Limits & Quotas (env-configurable) ──────────────────────────────────────
+
+fn env_u64(name: &str, default_val: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(default_val)
+}
+
+pub fn max_upload_bytes() -> u64 {
+    env_u64("DORY_MAX_UPLOAD_MB", 500) * 1024 * 1024
+}
+
+pub fn max_voiceover_bytes() -> u64 {
+    env_u64("DORY_MAX_VOICEOVER_MB", 50) * 1024 * 1024
+}
+
+pub fn max_project_bytes() -> u64 {
+    env_u64("DORY_MAX_PROJECT_MB", 10) * 1024 * 1024
+}
+
+pub fn max_session_bytes() -> u64 {
+    env_u64("DORY_MAX_SESSION_MB", 2048) * 1024 * 1024
+}
+
+pub fn max_global_bytes() -> u64 {
+    env_u64("DORY_MAX_GLOBAL_MB", 12 * 1024) * 1024 * 1024
+}
+
+pub fn min_free_disk_bytes() -> u64 {
+    env_u64("DORY_MIN_FREE_DISK_MB", 4 * 1024) * 1024 * 1024
+}
+
+pub fn session_ttl_secs() -> u64 {
+    env_u64("DORY_SESSION_TTL_DAYS", 7) * 86_400
+}
+
+pub fn dir_size_bytes(path: &Path) -> u64 {
+    if !path.is_dir() {
+        return 0;
+    }
+    WalkDir::new(path)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| e.metadata().ok().map(|m| m.len()))
+        .sum()
+}
+
+pub fn session_used_bytes(sid: &str) -> u64 {
+    dir_size_bytes(&session_root_dir(sid))
+}
+
+pub fn global_sessions_used_bytes() -> u64 {
+    dir_size_bytes(&sessions_root_dir())
+}
+
+/// Returns free disk space (bytes) on the filesystem backing `data_dir()`.
+/// Returns `None` if unavailable (e.g., Windows dev box without `df`).
+pub fn free_disk_bytes() -> Option<u64> {
+    #[cfg(not(windows))]
+    {
+        let dir = data_dir();
+        let out = std::process::Command::new("df")
+            .args(["-PB1", &dir.to_string_lossy()])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let line = text.lines().nth(1)?;
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 4 {
+            return cols[3].parse::<u64>().ok();
+        }
+    }
+    None
+}
+
+pub fn check_storage_budget(sid: &str, incoming_bytes: u64) -> Result<(), (StatusCode, String)> {
+    if let Some(free) = free_disk_bytes() {
+        let min_free = min_free_disk_bytes();
+        if free.saturating_sub(incoming_bytes) < min_free {
+            return Err((
+                StatusCode::INSUFFICIENT_STORAGE,
+                "El servidor tiene poco espacio libre en disco. Intenta liberar exportaciones o espera a la limpieza automática.".to_string(),
+            ));
+        }
+    }
+    let ses_used = session_used_bytes(sid);
+    let max_ses = max_session_bytes();
+    if ses_used.saturating_add(incoming_bytes) > max_ses {
+        let mb = max_ses / (1024 * 1024);
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("Límite de tu sesión alcanzado ({mb} MB). Borra archivos o exportaciones en Ajustes → Almacenamiento."),
+        ));
+    }
+    let global_used = global_sessions_used_bytes();
+    let max_global = max_global_bytes();
+    if global_used.saturating_add(incoming_bytes) > max_global {
+        return Err((
+            StatusCode::INSUFFICIENT_STORAGE,
+            "Se alcanzó la cuota temporal de almacenamiento compartido del servidor. Intenta más tarde.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+// ── Rate Limiter & Concurrency Guards ───────────────────────────────────────
+
+struct RateLimiter {
+    buckets: HashMap<String, VecDeque<Instant>>,
+}
+
+impl RateLimiter {
+    fn new() -> Self {
+        Self {
+            buckets: HashMap::new(),
+        }
+    }
+
+    fn allow(&mut self, key: &str, limit: usize, window: Duration) -> bool {
+        let now = Instant::now();
+        if self.buckets.len() > 10_000 {
+            self.buckets.retain(|_, q| {
+                while q.front().map(|t| now.duration_since(*t) > window).unwrap_or(false) {
+                    q.pop_front();
+                }
+                !q.is_empty()
+            });
+            if self.buckets.len() > 10_000 {
+                self.buckets.clear();
+            }
+        }
+        let q = self.buckets.entry(key.to_string()).or_default();
+        while q.front().map(|t| now.duration_since(*t) > window).unwrap_or(false) {
+            q.pop_front();
+        }
+        if q.len() >= limit {
+            return false;
+        }
+        q.push_back(now);
+        true
+    }
+}
+
+static RATE_LIMITER: OnceLock<Mutex<RateLimiter>> = OnceLock::new();
+static UPLOAD_SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
+static PROBE_SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
+static SSE_GLOBAL_SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
+static UPLOAD_PER_IP: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+static SSE_PER_IP: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+
+fn limiter() -> &'static Mutex<RateLimiter> {
+    RATE_LIMITER.get_or_init(|| Mutex::new(RateLimiter::new()))
+}
+
+pub fn check_rate_limit(bucket: &str, ip: &str, limit: usize, window: Duration) -> bool {
+    let key = format!("{bucket}:{ip}");
+    limiter()
+        .lock()
+        .map(|mut rl| rl.allow(&key, limit, window))
+        .unwrap_or(true)
+}
+
+pub struct IpSlotGuard {
+    map: &'static Mutex<HashMap<String, usize>>,
+    ip: String,
+    _global: Option<OwnedSemaphorePermit>,
+}
+
+impl Drop for IpSlotGuard {
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.map.lock() {
+            if let Some(c) = g.get_mut(&self.ip) {
+                *c = c.saturating_sub(1);
+                if *c == 0 {
+                    g.remove(&self.ip);
+                }
+            }
+        }
+    }
+}
+
+pub fn try_acquire_upload_slot(ip: &str) -> Result<IpSlotGuard, (StatusCode, String)> {
+    let sem = UPLOAD_SEM.get_or_init(|| Arc::new(Semaphore::new(4)));
+    let permit = sem.clone().try_acquire_owned().map_err(|_| {
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Hay varias subidas en curso en el servidor. Espera unos segundos.".to_string(),
+        )
+    })?;
+    let map = UPLOAD_PER_IP.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut g) = map.lock() {
+        let count = g.entry(ip.to_string()).or_insert(0);
+        if *count >= 2 {
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                "Ya tienes 2 subidas activas simultáneamente.".to_string(),
+            ));
+        }
+        *count += 1;
+    }
+    Ok(IpSlotGuard {
+        map,
+        ip: ip.to_string(),
+        _global: Some(permit),
+    })
+}
+
+pub fn try_acquire_sse_slot(ip: &str) -> Result<IpSlotGuard, (StatusCode, String)> {
+    let sem = SSE_GLOBAL_SEM.get_or_init(|| Arc::new(Semaphore::new(64)));
+    let permit = sem.clone().try_acquire_owned().map_err(|_| {
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Demasiadas conexiones de progreso abiertas.".to_string(),
+        )
+    })?;
+    let map = SSE_PER_IP.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut g) = map.lock() {
+        let count = g.entry(ip.to_string()).or_insert(0);
+        if *count >= 8 {
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                "Demasiadas pestañas conectadas desde tu IP.".to_string(),
+            ));
+        }
+        *count += 1;
+    }
+    Ok(IpSlotGuard {
+        map,
+        ip: ip.to_string(),
+        _global: Some(permit),
+    })
+}
+
+pub fn try_acquire_probe_permit() -> Result<OwnedSemaphorePermit, (StatusCode, String)> {
+    let sem = PROBE_SEM.get_or_init(|| Arc::new(Semaphore::new(4)));
+    sem.clone().try_acquire_owned().map_err(|_| {
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Servidor ocupado analizando archivos. Intenta en unos segundos.".to_string(),
+        )
+    })
+}
+
+// ── HTTP Middleware ─────────────────────────────────────────────────────────
+
+pub fn extract_client_ip(headers: &axum::http::HeaderMap) -> String {
+    if let Some(real) = headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 64)
+    {
+        return real.to_string();
+    }
+    if let Some(fwd) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 64)
+    {
+        return fwd.to_string();
+    }
+    "unknown".to_string()
+}
+
+fn extract_sid_cookie(headers: &axum::http::HeaderMap) -> Option<String> {
+    let cookie_hdr = headers.get(header::COOKIE)?.to_str().ok()?;
+    for part in cookie_hdr.split(';') {
+        let kv = part.trim();
+        if let Some(val) = kv.strip_prefix(&format!("{SESSION_COOKIE_NAME}=")) {
+            let trimmed = val.trim();
+            if is_valid_sid(trimmed) {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn is_https_request(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().eq_ignore_ascii_case("https"))
+        .unwrap_or(false)
+}
+
+pub async fn session_middleware(mut req: Request<Body>, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let ip = extract_client_ip(req.headers());
+
+    // Rate limiting per route category
+    if path.ends_with("/health") {
+        // Health check stays unrestricted for Docker healthchecks
+    } else if path.contains("/media/file") {
+        if !check_rate_limit("media_file", &ip, 600, Duration::from_secs(60)) {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Demasiadas solicitudes de archivo. Espera un momento.",
+            )
+                .into_response();
+        }
+    } else if path.contains("/media/upload") || path.contains("/media/voiceover") {
+        if !check_rate_limit("upload", &ip, 20, Duration::from_secs(60)) {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Límite de subidas por minuto alcanzado. Espera unos segundos.",
+            )
+                .into_response();
+        }
+    } else if !path.ends_with("/events") {
+        if !check_rate_limit("api", &ip, 240, Duration::from_secs(60)) {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Demasiadas solicitudes. Espera un momento.",
+            )
+                .into_response();
+        }
+    }
+
+    // Resolve or mint session cookie (skip minting for /health probes)
+    let existing = extract_sid_cookie(req.headers());
+    let (sid, is_new) = if let Some(s) = existing {
+        (s, false)
+    } else if path.ends_with("/health") {
+        return next.run(req).await;
+    } else {
+        if !check_rate_limit("new_session", &ip, 30, Duration::from_secs(3600)) {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Se crearon demasiadas sesiones desde tu IP. Intenta más tarde.",
+            )
+                .into_response();
+        }
+        (generate_sid(), true)
+    };
+
+    ensure_session_dirs(&sid);
+    touch_last_seen_throttled(&sid);
+
+    let secure_flag = if is_https_request(req.headers()) {
+        "; Secure"
+    } else {
+        ""
+    };
+    req.extensions_mut().insert(ClientIp(ip));
+
+    let mut resp = TASK_SID.scope(sid.clone(), next.run(req)).await;
+    if is_new {
+        let cookie = format!(
+            "{SESSION_COOKIE_NAME}={sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000{secure_flag}"
+        );
+        if let Ok(hv) = HeaderValue::from_str(&cookie) {
+            resp.headers_mut().append(header::SET_COOKIE, hv);
+        }
+    }
+    resp.headers_mut()
+        .insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    resp
+}
+
+#[derive(Clone, Debug)]
+pub struct ClientIp(pub String);
+
+// ── Background TTL Janitor ──────────────────────────────────────────────────
+
+pub fn cleanup_orphan_temps() {
+    let sessions_dir = sessions_root_dir();
+    if let Ok(entries) = fs::read_dir(&sessions_dir) {
+        for e in entries.filter_map(Result::ok) {
+            let cache = e.path().join("cache");
+            if let Ok(files) = fs::read_dir(&cache) {
+                for f in files.filter_map(Result::ok) {
+                    let name = f.file_name().to_string_lossy().to_string();
+                    if name.starts_with("sub_tmp_")
+                        || name.starts_with("sub_batch_")
+                        || name.ends_with(".tmp")
+                    {
+                        let _ = fs::remove_file(f.path());
+                    }
+                }
+            }
+            let uploads = e.path().join("uploads");
+            if let Ok(files) = fs::read_dir(&uploads) {
+                for f in files.filter_map(Result::ok) {
+                    let name = f.file_name().to_string_lossy().to_string();
+                    if name.ends_with(".part") || name.ends_with(".tmp") {
+                        let _ = fs::remove_file(f.path());
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn sweep_stale_sessions() {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let ttl = session_ttl_secs();
+    let cache_ttl = 24 * 3600u64;
+    let mut removed_sessions = 0u32;
+    let mut cleared_caches = 0u32;
+
+    let Ok(entries) = fs::read_dir(sessions_root_dir()) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let sid = entry.file_name().to_string_lossy().to_string();
+        if !is_valid_sid(&sid) {
+            continue;
+        }
+        let last_seen = fs::read_to_string(dir.join("_last_seen"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .or_else(|| {
+                fs::metadata(&dir)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+            })
+            .unwrap_or(now);
+
+        let age = now.saturating_sub(last_seen);
+        if age > ttl {
+            if fs::remove_dir_all(&dir).is_ok() {
+                removed_sessions += 1;
+            }
+        } else if age > cache_ttl {
+            let cache = dir.join("cache");
+            if cache.is_dir() && dir_size_bytes(&cache) > 0 {
+                if fs::remove_dir_all(&cache).is_ok() {
+                    let _ = fs::create_dir_all(&cache);
+                    cleared_caches += 1;
+                }
+            }
+        }
+    }
+    if removed_sessions > 0 || cleared_caches > 0 {
+        tracing::info!(removed_sessions, cleared_caches, "DORY session janitor sweep completed");
+    }
+}
+
+pub fn spawn_janitor() {
+    cleanup_orphan_temps();
+    sweep_stale_sessions();
+    tokio::spawn(async {
+        let mut interval = tokio::time::interval(Duration::from_secs(1800));
+        interval.tick().await; // skip immediate first tick
+        loop {
+            interval.tick().await;
+            let _ = tokio::task::spawn_blocking(sweep_stale_sessions).await;
+        }
+    });
+}

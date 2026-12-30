@@ -140,7 +140,7 @@ pub fn get_file_mtime(path: String) -> u64 {
 }
 
 pub async fn generate_preview_proxy(path: String) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || {
+    crate::core::session::spawn_blocking_in_session(move || {
         if !Path::new(&path).exists() {
             return Err("El archivo de video no existe.".to_string());
         }
@@ -215,7 +215,7 @@ pub async fn detect_scene_cuts(
     source_duration: Option<f64>,
     threshold: Option<f64>,
 ) -> Result<Vec<f64>, String> {
-    tokio::task::spawn_blocking(move || {
+    crate::core::session::spawn_blocking_in_session(move || {
         if !Path::new(&path).exists() {
             return Err("El archivo de video no existe.".to_string());
         }
@@ -274,7 +274,7 @@ pub async fn extract_reversed_audio(
     source_start: f64,
     source_duration: f64,
 ) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || {
+    crate::core::session::spawn_blocking_in_session(move || {
         if !Path::new(&path).exists() {
             return Err("El archivo de audio no existe.".to_string());
         }
@@ -333,7 +333,7 @@ pub async fn extract_reversed_audio(
 }
 
 pub async fn extract_waveform(path: String, samples: Option<u32>) -> Result<Vec<f32>, String> {
-    tokio::task::spawn_blocking(move || extract_waveform_sync(&path, samples))
+    crate::core::session::spawn_blocking_in_session(move || extract_waveform_sync(&path, samples))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -454,7 +454,7 @@ pub async fn extract_filmstrip(
     duration: f64,
     count: Option<u32>,
 ) -> Result<Vec<String>, String> {
-    tokio::task::spawn_blocking(move || extract_filmstrip_sync(&path, duration, count))
+    crate::core::session::spawn_blocking_in_session(move || extract_filmstrip_sync(&path, duration, count))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -540,7 +540,7 @@ fn extract_filmstrip_sync(path: &str, duration: f64, count: Option<u32>) -> Resu
 }
 
 pub async fn extract_freeze_frame(path: String, time_sec: f64) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || {
+    crate::core::session::spawn_blocking_in_session(move || {
         if !Path::new(&path).exists() {
             return Err("El video no existe.".to_string());
         }
@@ -568,7 +568,7 @@ pub async fn extract_freeze_frame(path: String, time_sec: f64) -> Result<String,
 }
 
 pub async fn save_voiceover_file(bytes: Vec<u8>, ext: String) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || {
+    crate::core::session::spawn_blocking_in_session(move || {
         if bytes.len() < 64 {
             return Err("La grabación de voz está vacía.".to_string());
         }
@@ -607,7 +607,7 @@ pub async fn detect_beats(
     source_start: Option<f64>,
     source_duration: Option<f64>,
 ) -> Result<Vec<f64>, String> {
-    tokio::task::spawn_blocking(move || detect_beats_sync(&path, source_start, source_duration))
+    crate::core::session::spawn_blocking_in_session(move || detect_beats_sync(&path, source_start, source_duration))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -725,7 +725,7 @@ pub async fn detect_hook_window(
     source_duration: f64,
     window_sec: Option<f64>,
 ) -> Result<HookWindow, String> {
-    tokio::task::spawn_blocking(move || {
+    crate::core::session::spawn_blocking_in_session(move || {
         detect_hook_sync(&path, source_start, source_duration, window_sec.unwrap_or(3.0))
     })
     .await

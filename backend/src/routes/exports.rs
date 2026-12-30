@@ -17,7 +17,7 @@ pub struct ExportItem {
 }
 
 pub async fn list_exports() -> Json<Vec<ExportItem>> {
-    let items = tokio::task::spawn_blocking(|| {
+    let items = crate::core::session::spawn_blocking_in_session(|| {
         let dir = exports_dir();
         let mut out = Vec::new();
         if let Ok(entries) = fs::read_dir(&dir) {

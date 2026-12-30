@@ -63,7 +63,9 @@ export function getApiBase(): string {
 function ensureEventSource(): EventSource | null {
   if (typeof window === "undefined" || typeof EventSource === "undefined") return null;
   if (!sharedEventSource) {
-    sharedEventSource = new EventSource(`${getApiBase()}/api/events`);
+    sharedEventSource = new EventSource(`${getApiBase()}/api/events`, {
+      withCredentials: true,
+    });
     sharedEventSource.addEventListener("aura-export-progress", (e) => {
       const listeners = eventListeners.get("aura-export-progress");
       if (!listeners || listeners.size === 0) return;

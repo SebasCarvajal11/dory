@@ -43,6 +43,8 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    // Establish isolated session cookie before launching parallel API calls
+    void api.getSessionInfo().catch(() => {});
     const check = () => {
       api
         .getHealth()

@@ -125,6 +125,7 @@ pub struct WaveformReq {
 }
 
 pub async fn extract_waveform(Json(req): Json<WaveformReq>) -> Result<Json<Vec<f32>>, (StatusCode, String)> {
+    let _permit = crate::core::session::try_acquire_probe_permit()?;
     let canon = resolve_sandboxed_path(&req.path).map_err(err_400)?;
     let peaks = crate::studio::studio_media::extract_waveform(
         canon.to_string_lossy().to_string(),
@@ -144,6 +145,7 @@ pub struct FilmstripReq {
 }
 
 pub async fn extract_filmstrip(Json(req): Json<FilmstripReq>) -> Result<Json<Vec<String>>, (StatusCode, String)> {
+    let _permit = crate::core::session::try_acquire_probe_permit()?;
     let canon = resolve_sandboxed_path(&req.path).map_err(err_400)?;
     let frames = crate::studio::studio_media::extract_filmstrip(
         canon.to_string_lossy().to_string(),
@@ -167,6 +169,7 @@ pub struct FreezeReq {
 }
 
 pub async fn extract_freeze_frame(Json(req): Json<FreezeReq>) -> Result<Json<String>, (StatusCode, String)> {
+    let _permit = crate::core::session::try_acquire_probe_permit()?;
     let canon = resolve_sandboxed_path(&req.path).map_err(err_400)?;
     let out = crate::studio::studio_media::extract_freeze_frame(
         canon.to_string_lossy().to_string(),
@@ -266,7 +269,7 @@ fn default_true() -> bool {
 
 pub async fn detect_silence_smart(Json(req): Json<SilenceReq>) -> Result<Json<crate::studio::editor_extras::SmartSilenceResult>, (StatusCode, String)> {
     let canon = resolve_sandboxed_path(&req.path).map_err(err_400)?;
-    let res = tokio::task::spawn_blocking(move || {
+    let res = crate::core::session::spawn_blocking_in_session(move || {
         detect_silence_smart_sync(
             &canon.to_string_lossy(),
             req.trim_start,
@@ -392,6 +395,13 @@ pub struct JsonBody {
 }
 
 pub async fn write_autosave(Json(req): Json<JsonBody>) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let max_len = crate::core::session::max_project_bytes() as usize;
+    if req.json.len() > max_len {
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "El proyecto supera el tamaño máximo permitido (10 MB).".to_string()));
+    }
+    if serde_json::from_str::<serde_json::Value>(&req.json).is_err() {
+        return Err(err_400("JSON de proyecto inválido."));
+    }
     fs::write(autosave_path(), &req.json)
         .map_err(|e| err_400(format!("Error guardando borrador: {e}")))?;
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -433,6 +443,13 @@ pub struct SaveProjectReq {
 }
 
 pub async fn save_project(Json(req): Json<SaveProjectReq>) -> Result<Json<String>, (StatusCode, String)> {
+    let max_len = crate::core::session::max_project_bytes() as usize;
+    if req.json.len() > max_len {
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "El proyecto supera el tamaño máximo permitido (10 MB).".to_string()));
+    }
+    if serde_json::from_str::<serde_json::Value>(&req.json).is_err() {
+        return Err(err_400("JSON de proyecto inválido."));
+    }
     let dest = if let Some(cp) = req.current_path.as_deref().filter(|s| !s.trim().is_empty()) {
         if let Ok(canon) = resolve_sandboxed_path(cp) {
             canon
@@ -477,13 +494,18 @@ pub struct RecordRecentReq {
 }
 
 pub async fn record_recent(Json(req): Json<RecordRecentReq>) -> Json<Vec<RecentProject>> {
+    let Ok(canon) = resolve_sandboxed_path(&req.path) else {
+        return Json(load_recents_list());
+    };
+    let rel = to_relative_key(&canon);
+    let safe_name = sanitize_filename_stem(&req.name, "Proyecto");
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let mut list = load_recents_list();
-    list.retain(|r| r.path != req.path);
-    list.insert(0, RecentProject { path: req.path, name: req.name, updated_at: now });
+    list.retain(|r| r.path != rel);
+    list.insert(0, RecentProject { path: rel, name: safe_name, updated_at: now });
     list.truncate(12);
     save_recents_list(&list);
     Json(list)
@@ -492,7 +514,7 @@ pub async fn record_recent(Json(req): Json<RecordRecentReq>) -> Json<Vec<RecentP
 // ── AI Engines (Whisper, OpenCV Auto-Reframe, ONNX U2Net Bg Remove) ─────────
 
 pub async fn ai_status() -> Json<serde_json::Value> {
-    let status = tokio::task::spawn_blocking(|| {
+    let status = crate::core::session::spawn_blocking_in_session(|| {
         use crate::core::python_runtime::{
             available_ram_mb, find_onnx_model, find_python_bin, find_python_for_module,
             find_vocal_model, recommended_whisper_model,

@@ -14,6 +14,7 @@ import { getApiBase, triggerBrowserDownload } from "./tauriWindow";
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   const fullUrl = url.startsWith("/api/") ? `${getApiBase()}${url}` : url;
   const res = await fetch(fullUrl, {
+    credentials: "same-origin",
     ...init,
     headers: {
       ...(init?.body instanceof FormData || init?.body instanceof Uint8Array
@@ -55,6 +56,17 @@ export interface HealthInfo {
   activeJob: string | null;
 }
 
+export interface SessionInfo {
+  sessionId: string;
+  usedBytes: number;
+  maxSessionBytes: number;
+  globalUsedBytes: number;
+  maxGlobalBytes: number;
+  freeDiskBytes: number | null;
+  maxUploadBytes: number;
+  ttlDays: number;
+}
+
 export interface ExportListItem {
   name: string;
   path: string;
@@ -76,6 +88,7 @@ export async function uploadFileToServer(file: File): Promise<UploadedMediaItem>
       const form = new FormData();
       form.append("file", file, file.name);
       xhr.open("POST", `${getApiBase()}/api/media/upload`);
+      xhr.withCredentials = true;
       xhr.upload.onprogress = (ev) => {
         if (ev.lengthComputable && ev.total > 0) {
           const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
@@ -135,6 +148,7 @@ export function getCachedExports(): ExportListItem[] {
 export const api = {
   // System / DORY backend
   getHealth: () => reqJson<HealthInfo>("/api/health"),
+  getSessionInfo: () => reqJson<SessionInfo>("/api/session"),
   listUploadedMedia: () => reqJson<UploadedMediaItem[]>("/api/media/list"),
   deleteUploadedMedia: (path: string) =>
     reqJson<{ ok: boolean }>("/api/media/delete", {

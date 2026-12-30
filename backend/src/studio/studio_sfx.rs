@@ -125,7 +125,7 @@ fn synth_samples(kind: &str) -> (Vec<i16>, &'static str, f64) {
 }
 
 pub async fn generate_sfx_asset(kind: String) -> Result<SfxAsset, String> {
-    tokio::task::spawn_blocking(move || {
+    crate::core::session::spawn_blocking_in_session(move || {
         let safe = match kind.as_str() {
             "pop" | "click" | "bass-hit" | "riser" => kind.as_str(),
             _ => "whoosh",

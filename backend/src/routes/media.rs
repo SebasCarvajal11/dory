@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::extract::{Multipart, Query};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::Extension;
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
@@ -14,6 +15,10 @@ use tokio_util::io::ReaderStream;
 
 use crate::core::exec::{resolve_sandboxed_path, to_relative_key, uploads_dir};
 use crate::core::job_control::{sanitize_filename_stem, unique_output_path};
+use crate::core::session::{
+    check_storage_budget, current_sid, max_upload_bytes, max_voiceover_bytes,
+    spawn_blocking_in_session, try_acquire_probe_permit, try_acquire_upload_slot, ClientIp,
+};
 use crate::studio::editor_extras::probe_video_info_sync;
 
 #[derive(Serialize)]
@@ -26,19 +31,49 @@ pub struct UploadedMedia {
     pub kind: String,
 }
 
+fn is_allowed_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v"
+            | "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "opus"
+            | "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+            | "srt" | "vtt" | "cube"
+    )
+}
+
 fn detect_kind(ext: &str) -> &'static str {
     match ext.to_ascii_lowercase().as_str() {
         "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" => "video",
         "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "opus" => "audio",
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" => "image",
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" => "image",
         "srt" | "vtt" => "srt",
         "cube" => "lut",
         _ => "video",
     }
 }
 
-pub async fn upload_media(mut multipart: Multipart) -> Result<Json<UploadedMedia>, (StatusCode, String)> {
+struct PartialFileGuard {
+    path: std::path::PathBuf,
+    committed: bool,
+}
+
+impl Drop for PartialFileGuard {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+pub async fn upload_media(
+    Extension(ClientIp(ip)): Extension<ClientIp>,
+    mut multipart: Multipart,
+) -> Result<Json<UploadedMedia>, (StatusCode, String)> {
+    let _slot = try_acquire_upload_slot(&ip)?;
+    let sid = current_sid().ok_or_else(|| (StatusCode::BAD_REQUEST, "Sesión no inicializada.".to_string()))?;
+    let max_file = max_upload_bytes();
     let dir = uploads_dir();
+
     while let Some(mut field) = multipart
         .next_field()
         .await
@@ -59,33 +94,59 @@ pub async fn upload_media(mut multipart: Multipart) -> Result<Json<UploadedMedia
         let ext = p
             .extension()
             .and_then(|s| s.to_str())
-            .unwrap_or("mp4")
+            .unwrap_or("")
             .to_ascii_lowercase();
+        if !is_allowed_extension(&ext) {
+            return Err((
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                format!("Tipo de archivo no permitido (.{ext}). Sube video, audio, imagen, .srt o .cube."),
+            ));
+        }
+
+        // Fast pre-flight quota check before writing bytes to disk
+        check_storage_budget(&sid, 0)?;
+
         let safe_stem = sanitize_filename_stem(stem, "media");
-        let safe_ext = ext
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .take(10)
-            .collect::<String>();
-        let final_ext = if safe_ext.is_empty() { "bin".to_string() } else { safe_ext };
-        let dest = unique_output_path(&dir, &safe_stem, &final_ext);
+        let dest = unique_output_path(&dir, &safe_stem, &ext);
+        let mut guard = PartialFileGuard {
+            path: dest.clone(),
+            committed: false,
+        };
 
         let mut file = tokio::fs::File::create(&dest)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error creando archivo: {e}")))?;
 
         let mut total = 0u64;
+        let mut last_budget_check = 0u64;
         while let Some(chunk) = field
             .chunk()
             .await
             .map_err(|e| (StatusCode::BAD_REQUEST, format!("Error leyendo archivo: {e}")))?
         {
-            total += chunk.len() as u64;
+            total = total.saturating_add(chunk.len() as u64);
+            if total > max_file {
+                return Err((
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    format!("El archivo supera el límite máximo de {} MB.", max_file / (1024 * 1024)),
+                ));
+            }
+            // Re-verify session, global quota, and free disk every ~16 MB
+            if total.saturating_sub(last_budget_check) >= 16 * 1024 * 1024 {
+                last_budget_check = total;
+                check_storage_budget(&sid, chunk.len() as u64)?;
+            }
             file.write_all(&chunk)
                 .await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error escribiendo archivo: {e}")))?;
         }
-        let _ = file.flush().await;
+        if total == 0 {
+            return Err((StatusCode::BAD_REQUEST, "El archivo está vacío.".to_string()));
+        }
+        file.flush()
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Error finalizando archivo: {e}")))?;
+        guard.committed = true;
 
         let rel = to_relative_key(&dest);
         let name = dest
@@ -99,7 +160,7 @@ pub async fn upload_media(mut multipart: Multipart) -> Result<Json<UploadedMedia
             url,
             name,
             size_bytes: total,
-            kind: detect_kind(&final_ext).to_string(),
+            kind: detect_kind(&ext).to_string(),
         }));
     }
     Err((StatusCode::BAD_REQUEST, "No se recibió ningún archivo.".to_string()))
@@ -118,7 +179,7 @@ pub fn encode_query(input: &str) -> String {
 }
 
 pub async fn list_media() -> Json<Vec<UploadedMedia>> {
-    let items = tokio::task::spawn_blocking(|| {
+    let items = spawn_blocking_in_session(|| {
         let dir = uploads_dir();
         let mut out = Vec::new();
         if let Ok(entries) = fs::read_dir(&dir) {
@@ -233,7 +294,9 @@ pub async fn serve_media_file(
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, read_len.to_string())
-        .header(header::CACHE_CONTROL, "public, max-age=3600");
+        .header(header::CACHE_CONTROL, "private, max-age=3600")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CONTENT_SECURITY_POLICY, "default-src 'none'; sandbox");
 
     if status == StatusCode::PARTIAL_CONTENT {
         resp = resp.header(
@@ -243,8 +306,15 @@ pub async fn serve_media_file(
     }
     if q.download {
         if let Some(name) = Path::new(&q.path).file_name().and_then(|n| n.to_str()) {
-            if let Ok(hv) = HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")) {
-                resp = resp.header(header::CONTENT_DISPOSITION, hv);
+            let safe_name: String = name
+                .chars()
+                .filter(|c| !matches!(c, '"' | '\\' | '\r' | '\n' | '\0'))
+                .take(120)
+                .collect();
+            if !safe_name.is_empty() {
+                if let Ok(hv) = HeaderValue::from_str(&format!("attachment; filename=\"{safe_name}\"")) {
+                    resp = resp.header(header::CONTENT_DISPOSITION, hv);
+                }
             }
         }
     }
@@ -294,10 +364,11 @@ pub async fn delete_media(Json(req): Json<PathReq>) -> Result<Json<serde_json::V
 }
 
 pub async fn probe_media(Json(req): Json<PathReq>) -> Result<Json<crate::core::models::VideoInfo>, (StatusCode, String)> {
+    let _permit = try_acquire_probe_permit()?;
     let canon = resolve_sandboxed_path(&req.path).map_err(|e| (StatusCode::NOT_FOUND, e))?;
     let canon_str = canon.to_string_lossy().to_string();
     let orig = req.path.clone();
-    let mut info = tokio::task::spawn_blocking(move || probe_video_info_sync(&canon_str))
+    let mut info = spawn_blocking_in_session(move || probe_video_info_sync(&canon_str))
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
@@ -309,6 +380,18 @@ pub async fn upload_voiceover(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let sid = current_sid().ok_or_else(|| (StatusCode::BAD_REQUEST, "Sesión no inicializada.".to_string()))?;
+    let max_voice = max_voiceover_bytes();
+    if body.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "Audio vacío.".to_string()));
+    }
+    if body.len() as u64 > max_voice {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("La grabación supera el límite de {} MB.", max_voice / (1024 * 1024)),
+        ));
+    }
+    check_storage_budget(&sid, body.len() as u64)?;
     let ext_hint = headers
         .get("x-file-ext")
         .and_then(|v| v.to_str().ok())

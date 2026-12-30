@@ -2,16 +2,25 @@ use std::convert::Infallible;
 use std::fs;
 use std::path::Path;
 
+use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::Extension;
 use axum::Json;
 use futures_util::stream::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio_stream::wrappers::BroadcastStream;
 use walkdir::WalkDir;
 
-use crate::core::exec::{cache_dir, current_heavy_job, exports_dir, projects_dir, uploads_dir};
+use crate::core::exec::{
+    cache_dir, current_heavy_job_for_session, exports_dir, projects_dir, uploads_dir,
+};
 use crate::core::ffmpeg_bin::{ffmpeg_version, find_ffmpeg, find_ffprobe};
 use crate::core::job_control::cancel_active_job;
+use crate::core::session::{
+    current_sid, free_disk_bytes, global_sessions_used_bytes, max_global_bytes, max_session_bytes,
+    max_upload_bytes, session_ttl_secs, session_used_bytes, spawn_blocking_in_session,
+    try_acquire_sse_slot, ClientIp,
+};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +37,7 @@ pub struct HealthResponse {
 pub async fn health_check() -> Json<HealthResponse> {
     let ff = find_ffmpeg().is_some();
     let fp = find_ffprobe().is_some();
+    let sid = current_sid();
     Json(HealthResponse {
         status: "ok",
         service: "DORY Rust Backend",
@@ -35,22 +45,79 @@ pub async fn health_check() -> Json<HealthResponse> {
         ffmpeg_available: ff,
         ffprobe_available: fp,
         ffmpeg_version: if ff { ffmpeg_version() } else { None },
-        active_job: current_heavy_job(),
+        active_job: current_heavy_job_for_session(&sid),
     })
 }
 
-pub async fn sse_events() -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionInfoResponse {
+    pub session_id: String,
+    pub used_bytes: u64,
+    pub max_session_bytes: u64,
+    pub global_used_bytes: u64,
+    pub max_global_bytes: u64,
+    pub free_disk_bytes: Option<u64>,
+    pub max_upload_bytes: u64,
+    pub ttl_days: u64,
+}
+
+pub async fn session_info() -> Json<SessionInfoResponse> {
+    let sid = current_sid().unwrap_or_default();
+    let short = sid.chars().take(8).collect::<String>();
+    let info = spawn_blocking_in_session(move || {
+        let used_bytes = if sid.is_empty() { 0 } else { session_used_bytes(&sid) };
+        let global_used_bytes = global_sessions_used_bytes();
+        let free = free_disk_bytes();
+        SessionInfoResponse {
+            session_id: short,
+            used_bytes,
+            max_session_bytes: max_session_bytes(),
+            global_used_bytes,
+            max_global_bytes: max_global_bytes(),
+            free_disk_bytes: free,
+            max_upload_bytes: max_upload_bytes(),
+            ttl_days: session_ttl_secs() / 86_400,
+        }
+    })
+    .await
+    .unwrap_or(SessionInfoResponse {
+        session_id: String::new(),
+        used_bytes: 0,
+        max_session_bytes: max_session_bytes(),
+        global_used_bytes: 0,
+        max_global_bytes: max_global_bytes(),
+        free_disk_bytes: None,
+        max_upload_bytes: max_upload_bytes(),
+        ttl_days: session_ttl_secs() / 86_400,
+    });
+    Json(info)
+}
+
+pub async fn sse_events(
+    Extension(ClientIp(ip)): Extension<ClientIp>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, (StatusCode, String)> {
+    let slot = try_acquire_sse_slot(&ip)?;
+    let my_sid = current_sid();
     let rx = crate::state::event_tx().subscribe();
-    let stream = BroadcastStream::new(rx).filter_map(|msg| async move {
-        match msg {
-            Ok(ev) => {
-                let data = serde_json::to_string(&ev.payload).unwrap_or_default();
-                Some(Ok(Event::default().event(ev.event).data(data)))
+    let stream = BroadcastStream::new(rx).filter_map(move |msg| {
+        let _keep_alive_slot = &slot;
+        let sid_filter = my_sid.clone();
+        async move {
+            match msg {
+                Ok(ev) => {
+                    // Deliver session-scoped events exclusively to the owning session
+                    if ev.sid.is_some() && ev.sid != sid_filter {
+                        return None;
+                    }
+                    let data = serde_json::to_string(&ev.payload).unwrap_or_default();
+                    Some(Ok(Event::default().event(ev.event).data(data)))
+                }
+                Err(_) => None,
             }
-            Err(_) => None,
         }
     });
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
 pub async fn cancel_job() -> Json<serde_json::Value> {
@@ -92,7 +159,7 @@ pub struct CacheStats {
 }
 
 pub async fn get_cache_stats() -> Json<CacheStats> {
-    let stats = tokio::task::spawn_blocking(|| {
+    let stats = spawn_blocking_in_session(|| {
         let defs = [
             ("cache", "Caché temporal de video", cache_dir()),
             ("uploads", "Archivos multimedia subidos", uploads_dir()),
@@ -133,7 +200,7 @@ pub struct ClearCacheReq {
 }
 
 pub async fn clear_cache(Json(req): Json<ClearCacheReq>) -> Json<serde_json::Value> {
-    let freed = tokio::task::spawn_blocking(move || {
+    let freed = spawn_blocking_in_session(move || {
         let mut freed = 0u64;
         for id in req.ids {
             let target = match id.as_str() {
@@ -157,7 +224,7 @@ pub async fn clear_cache(Json(req): Json<ClearCacheReq>) -> Json<serde_json::Val
 }
 
 pub async fn list_system_fonts() -> Json<Vec<String>> {
-    let fonts = tokio::task::spawn_blocking(|| {
+    let fonts = spawn_blocking_in_session(|| {
         let mut set = std::collections::BTreeSet::new();
         for base in [
             "DejaVu Sans",

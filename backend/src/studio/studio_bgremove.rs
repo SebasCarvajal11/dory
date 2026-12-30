@@ -73,7 +73,7 @@ pub async fn remove_clip_background(
     source_start: f64,
     source_duration: f64,
 ) -> Result<BgRemoveResult, String> {
-    tokio::task::spawn_blocking(move || {
+    crate::core::session::spawn_blocking_in_session(move || {
         remove_bg_sync(&path, is_image, source_start, source_duration)
     })
     .await

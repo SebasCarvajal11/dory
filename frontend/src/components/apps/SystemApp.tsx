@@ -9,7 +9,7 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
-import { api, type ExportListItem, type HealthInfo, type UploadedMediaItem } from "../../lib/api";
+import { api, type ExportListItem, type HealthInfo, type SessionInfo, type UploadedMediaItem } from "../../lib/api";
 import { formatBytes } from "../../lib/format";
 import { DORY_WALLPAPERS, type WallpaperId } from "../desktop/apps";
 
@@ -26,6 +26,7 @@ export function SystemApp({
   onChangeWallpaper: (id: WallpaperId) => void;
 }) {
   const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [session, setSession] = useState<SessionInfo | null>(null);
   const [aiStatus, setAiStatus] = useState<{
     hasWhisper: boolean;
     hasOpencv: boolean;
@@ -40,14 +41,16 @@ export function SystemApp({
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const [h, ai, c, u, e] = await Promise.all([
+      const [h, s, ai, c, u, e] = await Promise.all([
         api.getHealth(),
+        api.getSessionInfo().catch(() => null),
         api.getPythonRuntimeInfo().catch(() => null),
         api.getAuraCacheStats(),
         api.listUploadedMedia(),
         api.listExports(),
       ]);
       setHealth(h);
+      setSession(s);
       setAiStatus(ai);
       setCache(c);
       setUploads(u);
@@ -196,14 +199,38 @@ export function SystemApp({
         <div className="mb-3 flex items-center justify-between">
           <div className="flex items-center gap-2 text-[13px] font-semibold text-white/90">
             <HardDrive size={15} className="text-sky-300" />
-            <span>Almacenamiento en el servidor</span>
+            <span>Almacenamiento de tu sesión</span>
           </div>
           {cache && (
             <span className="font-mono text-[12px] text-white/70">
-              Total: {formatBytes(cache.totalBytes)}
+              {formatBytes(session?.usedBytes ?? cache.totalBytes)}
+              {session ? ` / ${formatBytes(session.maxSessionBytes)}` : ""}
             </span>
           )}
         </div>
+        {session && (
+          <div className="mb-3 rounded-lg border border-white/8 bg-white/[0.03] px-3 py-2 text-[11.5px] text-white/65">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Sesión aislada <code className="font-mono text-sky-300">#{session.sessionId || "local"}</code>
+              </span>
+              {session.freeDiskBytes !== null && (
+                <span>Disco libre servidor: {formatBytes(session.freeDiskBytes)}</span>
+              )}
+            </div>
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+              <div
+                className="h-full rounded-full bg-sky-400 transition-all"
+                style={{
+                  width: `${Math.min(100, Math.round((session.usedBytes / Math.max(1, session.maxSessionBytes)) * 100))}%`,
+                }}
+              />
+            </div>
+            <p className="mt-1.5 text-[11px] text-white/45">
+              Tus videos y proyectos están separados de otros dispositivos. Limpiar aquí solo afecta a tu sesión. Retención automática: {session.ttlDays} días sin uso.
+            </p>
+          </div>
+        )}
         <div className="space-y-2">
           {cache?.buckets.map((b) => (
             <div

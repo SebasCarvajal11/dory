@@ -38,7 +38,7 @@ pub async fn auto_reframe_faces(
     rotation: Option<i32>,
     flip_h: Option<bool>,
 ) -> Result<Vec<ReframePoint>, String> {
-    tokio::task::spawn_blocking(move || {
+    crate::core::session::spawn_blocking_in_session(move || {
         auto_reframe_sync(
             &path,
             source_start,

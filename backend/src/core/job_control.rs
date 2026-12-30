@@ -26,13 +26,19 @@ pub fn clear_active_pid() {
 }
 
 pub fn cancel_active_job() -> Option<String> {
+    let caller_sid = crate::core::session::current_sid();
+    // During graceful server shutdown (caller_sid is None), always cancel active PID.
+    // During HTTP requests, strictly allow only the owning session to cancel its own job.
+    if caller_sid.is_some() && !crate::core::exec::is_heavy_job_owned_by(&caller_sid) {
+        return None;
+    }
     CANCELLED.store(true, Ordering::Relaxed);
     let pid = ACTIVE_PID.swap(0, Ordering::Relaxed);
     if pid != 0 {
         kill_pid(pid);
         return Some(format!("Proceso {pid} cancelado."));
     }
-    crate::core::exec::current_heavy_job()
+    crate::core::exec::current_heavy_job_for_session(&caller_sid)
         .map(|l| format!("Cancelación solicitada para: {l}."))
 }
 

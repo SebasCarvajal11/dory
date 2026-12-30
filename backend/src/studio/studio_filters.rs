@@ -15,7 +15,7 @@ pub struct LutCubeData {
 }
 
 pub async fn load_lut_cube(path: String) -> Result<LutCubeData, String> {
-    tokio::task::spawn_blocking(move || {
+    crate::core::session::spawn_blocking_in_session(move || {
         let p = Path::new(&path);
         if !p.exists() {
             return Err("El archivo LUT .cube no existe.".to_string());
