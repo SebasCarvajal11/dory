@@ -148,9 +148,9 @@ export function SystemApp({
         </div>
       )}
 
-      {/* Fondo de pantalla */}
+      {/* Tema ambiental */}
       <section className="aura-card mb-4 p-4">
-        <h3 className="mb-3 text-[13px] font-semibold text-white/90">Fondo del escritorio</h3>
+        <h3 className="mb-3 text-[13px] font-semibold text-white/90">Tema ambiental</h3>
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           {DORY_WALLPAPERS.map((w) => {
             const active = wallpaper === w.id;

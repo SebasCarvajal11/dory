@@ -18,6 +18,7 @@ import { StudioSlideshowModal } from "../components/StudioSlideshowModal";
 import { StudioThumbnailModal } from "../components/StudioThumbnailModal";
 import { StudioTimeline, type TimelineDropIndicator } from "../components/StudioTimeline";
 import { StudioTitlebar } from "../components/StudioTitlebar";
+import type { StudioLaunchKind } from "../components/home/DoryHomeHub";
 import {
   MobileStudioBottomBar,
   MobileStudioSheet,
@@ -138,7 +139,19 @@ import {
   type StudioWatermark,
 } from "../types/studio";
 
-export function EditorStudioWindow() {
+export interface StudioLaunchIntent {
+  nonce: number;
+  kind: StudioLaunchKind;
+  recentPath?: string;
+}
+
+export function EditorStudioWindow({
+  launchIntent,
+  hideWindowControls = false,
+}: {
+  launchIntent?: StudioLaunchIntent | null;
+  hideWindowControls?: boolean;
+} = {}) {
   const win = useMemo(() => getSafeWindow(), []);
   const toastTimerRef = useRef<number | null>(null);
   const [project, setProject] = useState<StudioProject>(loadAutosavedProject);
@@ -3045,6 +3058,74 @@ export function EditorStudioWindow() {
   }, [executeOpenRecentProject]);
   openRecentRef.current = openRecentProject;
 
+  const handledLaunchNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!launchIntent || handledLaunchNonceRef.current === launchIntent.nonce) return;
+    handledLaunchNonceRef.current = launchIntent.nonce;
+    const openLeftSurface = (nextTab: StudioLeftTab) => {
+      setTab(nextTab);
+      if (nextTab !== "color") setCompareColor(false);
+      if (viewport.isMobile) setMobileSheet("left");
+      else if (viewport.isTablet) setTabletDrawer("left");
+    };
+    switch (launchIntent.kind) {
+      case "resume":
+        break;
+      case "new-video":
+        openLeftSurface("media");
+        break;
+      case "slideshow": {
+        const photos = projectRef.current.clips.filter((c) => c.kind === "image");
+        if (photos.length > 0) {
+          setSlideshowModalOpen(true);
+        } else {
+          openLeftSurface("media");
+          notify("Sube tus fotos en Medios y luego toca Presentación.", "info");
+        }
+        break;
+      }
+      case "voiceover":
+        openLeftSurface("audio");
+        break;
+      case "subtitles":
+        openLeftSurface("subtitles");
+        break;
+      case "autocut":
+        if (projectRef.current.clips.some((c) => c.kind === "video")) {
+          notify("Selecciona un video en la cinta y toca Silencios.", "info");
+        } else {
+          openLeftSurface("media");
+          notify("Sube un video para recortar silencios automáticamente.", "info");
+        }
+        break;
+      case "color":
+        openLeftSurface("color");
+        break;
+      case "text":
+        openLeftSurface("text");
+        break;
+      case "audio":
+        openLeftSurface("audio");
+        break;
+      case "thumbnail":
+        if (projectRef.current.clips.some((c) => c.kind === "video" || c.kind === "image")) {
+          setThumbnailModalOpen(true);
+        } else {
+          openLeftSurface("media");
+          notify("Añade un video primero para crear su portada.", "info");
+        }
+        break;
+      case "open-project-dialog":
+        void openProjectFile();
+        break;
+      case "open-recent":
+        if (launchIntent.recentPath) {
+          openRecentRef.current(launchIntent.recentPath);
+        }
+        break;
+    }
+  }, [launchIntent, notify, openProjectFile, viewport.isMobile, viewport.isTablet]);
+
   const detectScenesForClip = useCallback(async (clipId?: string) => {
     const cur = projectRef.current;
     const id = clipId ?? selectedClipId;
@@ -4804,6 +4885,7 @@ export function EditorStudioWindow() {
           onMinimize={() => void win.minimize()}
           onToggleMaximize={() => void win.toggleMaximize()}
           onClose={requestCloseStudio}
+          hideWindowControls={hideWindowControls}
         />
       )}
 

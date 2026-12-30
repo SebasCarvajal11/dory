@@ -29,6 +29,7 @@ interface StudioTitlebarProps {
   onMinimize: () => void;
   onToggleMaximize: () => void;
   onClose: () => void;
+  hideWindowControls?: boolean;
 }
 
 export function StudioTitlebar(p: StudioTitlebarProps) {
@@ -233,25 +234,30 @@ export function StudioTitlebar(p: StudioTitlebarProps) {
           {p.busy === "export" || p.busy === "batch" ? `${p.exportPct}%` : p.hasRange ? "Exportar rango" : "Exportar"}
         </button>
         <span className="w-px h-4 bg-[var(--studio-border)] mx-0.5 lg:mx-1 shrink-0" aria-hidden="true" />
+        {!p.hideWindowControls && (
+          <>
+            <button
+              type="button"
+              aria-label="Minimizar ventana"
+              onClick={p.onMinimize}
+              className="w-8 h-8 lg:w-7 lg:h-7 rounded-[6px] flex items-center justify-center text-[var(--studio-text-secondary)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)] transition-colors cursor-pointer"
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Maximizar o restaurar ventana"
+              onClick={p.onToggleMaximize}
+              className="w-8 h-8 lg:w-7 lg:h-7 rounded-[6px] flex items-center justify-center text-[var(--studio-text-secondary)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)] transition-colors cursor-pointer"
+            >
+              <Square className="w-2.5 h-2.5" />
+            </button>
+          </>
+        )}
         <button
           type="button"
-          aria-label="Minimizar ventana"
-          onClick={p.onMinimize}
-          className="w-8 h-8 lg:w-7 lg:h-7 rounded-[6px] flex items-center justify-center text-[var(--studio-text-secondary)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)] transition-colors cursor-pointer"
-        >
-          <Minus className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          aria-label="Maximizar o restaurar ventana"
-          onClick={p.onToggleMaximize}
-          className="w-8 h-8 lg:w-7 lg:h-7 rounded-[6px] flex items-center justify-center text-[var(--studio-text-secondary)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-text)] transition-colors cursor-pointer"
-        >
-          <Square className="w-2.5 h-2.5" />
-        </button>
-        <button
-          type="button"
-          aria-label="Cerrar Dory Studio"
+          aria-label={p.hideWindowControls ? "Volver al inicio" : "Cerrar Dory Studio"}
+          title={p.hideWindowControls ? "Volver al inicio" : "Cerrar Dory Studio"}
           onClick={p.onClose}
           className="w-8 h-8 lg:w-7 lg:h-7 rounded-[6px] flex items-center justify-center text-[var(--studio-text-secondary)] hover:bg-[var(--danger-fill)] hover:text-white transition-colors cursor-pointer"
         >
